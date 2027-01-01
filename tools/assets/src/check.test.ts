@@ -178,13 +178,13 @@ describe('assets:check on a runtime folder', () => {
         /characters\/test\.gltf: "body_lod0" material "mat_body": 49 px\/m is below the 50 px\/m minimum for lod0/,
       ],
       [
-        'G1: a single file over 6 MB',
+        'G1: a single file over 6 MiB',
         (pack) =>
           writeFile(
             path.join(root, path.posix.dirname(pack.gltf), 'test.bin'),
             new Uint8Array(6 * 1024 * 1024 + 1),
           ),
-        /characters\/test\.bin is 6\.00 MB, over the 6\.00 MB single-file limit/,
+        /characters\/test\.bin is 6\.00 MiB, over the 6\.00 MiB single-file limit/,
       ],
       [
         'a target with no checks',
