@@ -423,6 +423,25 @@ describe('runWatched on fake timers', () => {
       expect(opens()).toBe(0);
     });
 
+    // An action that throws before it has returned anything fails the helper the same way.
+    it('leaves no timer armed when the action throws before it has returned anything', async () => {
+      const failure = new Error('the action threw at once');
+      const outcome = await runWatched(
+        given(pipe),
+        () => {
+          throw failure;
+        },
+        1000,
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(outcome).toBe(failure);
+      expect(vi.getTimerCount()).toBe(0);
+      await pass(10_000);
+      expect(opens()).toBe(0);
+    });
+
     // A path goes to the system as it is written: `..` means the parent of what the part before it
     // really is, and a link can make that another folder than the text names.
     it.each([

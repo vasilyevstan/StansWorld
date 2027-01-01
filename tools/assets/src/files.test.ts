@@ -255,6 +255,23 @@ describe('diskReader and the file it looked at', () => {
     await expect(diskReader(root)('a/z.bin')).rejects.toThrow('close failed');
   });
 
+  // The file is closed in a `finally`, so a close that fails after a read that failed is the error
+  // the caller gets (and the read's is not): a failed close is never hidden.
+  it('fails with the error of the close when the read through the open file and then the close fail', async () => {
+    const closeFailure = Object.assign(new Error('EIO: the close failed'), { code: 'EIO' });
+    await opening((handle) => {
+      const close = handle.close;
+      handle.readFile = (async () => {
+        throw Object.assign(new Error('EACCES: the read failed'), { code: 'EACCES' });
+      }) as never;
+      handle.close = async () => {
+        await close();
+        throw closeFailure;
+      };
+    });
+    await expect(readRegular(path.join(root, 'a/z.bin'))).rejects.toBe(closeFailure);
+  });
+
   it('does not answer before the file is closed', async () => {
     let closeStarted: () => void = () => {};
     const started = new Promise<void>((resolve) => {

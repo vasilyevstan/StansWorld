@@ -700,8 +700,11 @@ describe('a file that is replaced after its folder was listed', () => {
     await mkdir(file);
   }
 
-  /** Opening `file` and looking at it work, but reading it through the open file fails with `failure`; the file itself is untouched. */
-  async function readFails(file: string, failure: Error) {
+  /**
+   * Opening `file` and looking at it work, but reading it through the open file fails with `failure`;
+   * the file itself is untouched. With `closeFailure`, closing it fails as well, after it was closed.
+   */
+  async function readFails(file: string, failure: Error, closeFailure?: Error) {
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
     vi.mocked(open).mockImplementation((async (target: string, ...rest: [number]) => {
       const handle = await actual.open(target, ...rest);
@@ -709,6 +712,13 @@ describe('a file that is replaced after its folder was listed', () => {
         handle.readFile = (async () => {
           throw failure;
         }) as never;
+        if (closeFailure) {
+          const close = handle.close.bind(handle);
+          handle.close = (async () => {
+            await close();
+            throw closeFailure;
+          }) as never;
+        }
       }
       return handle;
     }) as never);
@@ -808,7 +818,7 @@ describe('a file that is replaced after its folder was listed', () => {
   // What the read through the open file fails with is what the copy is refused with: the name is
   // not read instead (it still names a file here), nothing is copied for it, and a file that cannot
   // be read is never copied as an empty one.
-  it.each(['ENOENT', 'EACCES'])(
+  it.each(['ENOENT', 'EACCES', 'EIO'])(
     'is refused by name, with the reason and the error it came from, when it cannot be read once it is open (%s)',
     async (code) => {
       const old = await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
@@ -826,6 +836,24 @@ describe('a file that is replaced after its folder was listed', () => {
       expect(await exists(at('tree', victim))).toBe(false);
     },
   );
+
+  // A close that fails after a read that failed is not hidden either: the file is closed in a
+  // `finally`, so the error of the close is the one the copy is refused with (as after a read that
+  // worked), and the error of the read is not.
+  it('is refused with the error of the close when the read through the open file and then the close fail', async () => {
+    const old = await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const victim = binOf(old.pack);
+    const readFailure = Object.assign(new Error('EACCES: the read failed'), { code: 'EACCES' });
+    const closeFailure = Object.assign(new Error('EIO: the close failed'), { code: 'EIO' });
+    await readFails(at('base', victim), readFailure, closeFailure);
+
+    const refused = assemble(built, at('out'), at('tree'), at('base'));
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(EIO/);
+    expect(await causeOf(refused)).toBe(closeFailure);
+    expect(await exists(at('tree', victim))).toBe(false);
+  });
 
   // A link that took the place of a listed file is refused whatever it points at: what the copy
   // would read is not the file that was listed, and the bytes at the end of a link are not looked at.
