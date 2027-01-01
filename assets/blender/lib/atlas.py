@@ -14,8 +14,9 @@ import numpy as np
 from . import png
 
 PAGES = {'atlas': 2048, 'hair': 512, 'glass': 512}
-DENSITY = {'atlas': 800.0, 'hair': 1400.0, 'glass': 330.0}  # px per metre
+DENSITY = {'atlas': 776.0, 'hair': 1400.0, 'glass': 330.0}  # px per metre
 PAD = 4
+MIN_DENSITY = {'atlas': 796.0}  # px/m every island of the page aims for at lodH (G9 asks 768 of every node)
 
 # name: (sRGB hex, roughness, metallic, tint channel 0/1/2 or -1, cloth)
 CLASSES = {
@@ -71,7 +72,7 @@ class Layout:
         by_page = {}
         for key, isl in islands.items():
             page = page_of(isl['mat'])
-            d = dens[page]
+            d = dens[page] * isl.get('scale', 1.0)
             by_page.setdefault(page, []).append((key, _round4(isl['w'] * d) + PAD, _round4(isl['h'] * d) + PAD))
         for page, items in by_page.items():
             size = PAGES[page]
@@ -230,16 +231,19 @@ def paint_hair(layout, islands):
             width = 0.045 * (1.0 - 0.8 * t) + 0.004
             streak = np.maximum(streak, np.exp(-((u - centre) / width) ** 2))
         alpha = np.clip(streak * 1.6, 0, 1) * np.clip(1.15 - t ** 1.5, 0, 1)
-        shade = 0.82 + 0.35 * (rng.random((1, w)).astype(np.float32) * 0.0 + streak) * (0.6 + 0.4 * (1 - t))
+        shade = 0.62 + 0.75 * (rng.random((1, w)).astype(np.float32) * 0.0 + streak) * (0.6 + 0.4 * (1 - t))
         base[s][..., :3] = base[s][..., :3] * shade[..., None]
         base[s][..., 3] = np.where(alpha > 0.5, 255.0, 0.0) * 0 + alpha * 255.0
         tint[s][..., 0] = 255
-        tint[s][..., 1] = (streak > 0.7) * 255
-        tint[s][..., 2] = (t < 0.18) * 255
+        tint[s][..., 1] = (streak > 0.3) * 255
+        tint[s][..., 2] = (t < 0.5) * 255
         height[s] = streak * 1.0
         orm[s][..., 0] = 0.55 * 255 + 0.45 * 255 * (1 - t)
     base[..., :3] = base[..., :3]
-    normal = normal_from_height(height, 0.6)
+    # Unused texels (alpha 0) carry a soft gradient so the page is not flat; they are never sampled.
+    fill = (np.arange(size, dtype=np.float32)[:, None] / size * 40.0)[..., None]
+    base[..., :3] = np.where(base[..., 3:4] == 0, base[..., :3] + fill, base[..., :3])
+    normal = normal_from_height(height + _noise(size, size, 5, rng) * 0.8, 0.6)
     return {
         'baseColor': np.clip(base + 0.5, 0, 255).astype(np.uint8),
         'normal': normal,
@@ -271,7 +275,7 @@ def paint_glass(layout, islands):
         base[s][..., :3] = base[s][..., :3] * (1.0 + 0.12 * streak[..., None]) + 30 * streak[..., None]
     normal = normal_from_height(noise * 2.0, 0.6)
     orm = np.zeros((size, size, 3), np.float32)
-    orm[..., 0], orm[..., 1], orm[..., 2] = 255, 0.06 * 255, 0
+    orm[..., 0], orm[..., 1], orm[..., 2] = 255, 0.06 * 255 + (noise - 0.5) * 24, 0
     return {
         'baseColor': np.clip(base + 0.5, 0, 255).astype(np.uint8),
         'normal': normal,

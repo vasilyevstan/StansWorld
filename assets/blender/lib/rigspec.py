@@ -25,6 +25,7 @@ HEAD_TOP = HEIGHT
 HEAD_CENTER = (0.0, 0.0, 1.0)
 SHOULDER_Z = 0.69
 SHOULDER_X = 0.17
+BIND_POSE = 'A30'  # named bind pose; M1c-4 derives its one T-pose from it with one deterministic function
 ARM_ANGLE = math.radians(30.0)  # A-pose: arms hang 30 degrees off the vertical
 UPPER_ARM, FOREARM, HAND = 0.17, 0.15, 0.10
 KNEE_Z = 0.20
@@ -176,6 +177,7 @@ def kept_joints(band):
 def check_spec():
     """Structural self-check of the table (also covered by the Node tests)."""
     spec = load_spec()
+    assert spec['bindPose'] == BIND_POSE and round(math.degrees(ARM_ANGLE)) == 30
     names = [j['name'] for j in spec['joints']]
     assert len(names) == 64 and names == sorted(names) and len(set(names)) == 64
     seen = set()

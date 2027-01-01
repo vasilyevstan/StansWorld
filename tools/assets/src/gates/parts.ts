@@ -7,13 +7,22 @@ import {
   nodesOf,
   triangleCount,
 } from '../gltfJson';
-import { type LodBand, lodNodeName } from '../lod';
+import { type LodBand, bandOfNode, lodNodeName } from '../lod';
 
 export interface PartsConfig {
   /** Every node that must sit under `Parts`: the catalog nodes plus fixed ones such as the body. */
   required: string[];
   /** The LOD children every part must have (`<node>_<band>`). */
   bands: readonly LodBand[];
+  /** Detail nodes per part (catalog `detail`; the body and the hair list theirs in the target). */
+  detail?: Record<string, readonly string[]>;
+  /** The bands that carry the detail nodes (`<node>__<detail>_<band>`); the lower bands bake them into the part mesh. */
+  detailBands?: readonly LodBand[];
+}
+
+/** The detail child of a part: `<node>__<detail>_<band>`. */
+export function detailNodeName(node: string, detail: string, band: LodBand): string {
+  return `${node}__${detail}_${band}`;
 }
 
 /**
@@ -59,6 +68,9 @@ export function checkParts(json: GltfJson, config: PartsConfig): string[] {
     }
     const actual = new Map(childrenOf(json, index).map((i) => [nodeName(json, i), i]));
     const expected = new Set(config.bands.map((band) => lodNodeName(name, band)));
+    for (const detail of config.detail?.[name] ?? []) {
+      for (const band of config.detailBands ?? []) expected.add(detailNodeName(name, detail, band));
+    }
     for (const childName of expected) {
       if (!actual.has(childName)) findings.push(`"${name}" has no "${childName}"`);
     }
@@ -75,6 +87,15 @@ export function checkParts(json: GltfJson, config: PartsConfig): string[] {
         findings.push(`"${childName}" is hidden (zero scale)`);
       } else if (!isIdentityTransform(child)) {
         findings.push(`"${childName}" has a non-identity transform`);
+      }
+      const band = bandOfNode(childName);
+      const main = band ? actual.get(lodNodeName(name, band)) : undefined;
+      if (band && main !== undefined && childName.startsWith(`${name}__`)) {
+        if (child.skin !== nodesOf(json)[main].skin) {
+          findings.push(
+            `"${childName}" is not skinned on the same skin as "${lodNodeName(name, band)}"`,
+          );
+        }
       }
     }
   }

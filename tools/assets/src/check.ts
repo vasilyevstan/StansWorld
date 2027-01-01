@@ -31,6 +31,8 @@ export interface PackChecks {
   rig: RigContract;
   /** G9: minimum texel density per material and band. */
   density: DensityRule[];
+  /** Target-specific gates on the glTF JSON (each lives in its own file under `gates/`). */
+  extra?: (json: GltfJson) => string[];
 }
 
 /** G3, G2, G8 (bindings) and the structural half of G5 on glTF JSON; the same function runs at build time and in CI. */
@@ -41,6 +43,7 @@ export function checkPackStructure(json: GltfJson, checks: PackChecks): string[]
     ...judgeTriangles(counts, checks.bands),
     ...checkMaterialBindings(json),
     ...checkRigStructure(json, checks.rig),
+    ...(checks.extra?.(json) ?? []),
   ];
 }
 

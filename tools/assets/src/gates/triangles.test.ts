@@ -70,4 +70,14 @@ describe('G2 triangle bands', () => {
     const counts = measureTriangles(build(1_500), ['body'], bands);
     expect(counts).toEqual({ lod0: 1_500, lod1: 500, lod2: 120 });
   });
+
+  it('adds the detail nodes of a part to its band', () => {
+    const json = characterJson(
+      [{ node: 'body', details: ['eyes', 'lips'] }],
+      ['lod0', 'lod1', 'lod2'],
+      100,
+      ['lod0'],
+    );
+    expect(measureTriangles(json, ['body'], bands)).toEqual({ lod0: 300, lod1: 100, lod2: 100 });
+  });
 });

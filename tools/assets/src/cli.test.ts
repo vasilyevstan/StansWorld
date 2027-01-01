@@ -95,7 +95,9 @@ describe('assets build', () => {
   });
 
   it('asks for a target it knows', async () => {
-    await expect(main(['build'])).rejects.toThrow('a target is required; targets: fixture, cosmonaut');
+    await expect(main(['build'])).rejects.toThrow(
+      'a target is required; targets: fixture, cosmonaut',
+    );
     await expect(main(['build', 'toString'])).rejects.toThrow('unknown target "toString"');
     expect(buildTarget).not.toHaveBeenCalled();
   });

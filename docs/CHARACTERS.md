@@ -82,19 +82,19 @@ One 64-joint humanoid rig serves every archetype (`assets/blender/characters/hum
 are computed from the bind-pose proportions in `assets/blender/lib/rigspec.py`). Joint ids are stable and
 parents come before children. Bind pose is an A-pose (arms 30° off vertical); Z up, the character faces −Y.
 
-| Joints | What |
-|---|---|
-| j00–j05 | root, pelvis, spine1, spine2, neck, head |
+| Joints  | What                                             |
+| ------- | ------------------------------------------------ |
+| j00–j05 | root, pelvis, spine1, spine2, neck, head         |
 | j06–j13 | clavicle, upper arm, forearm, hand (left, right) |
-| j14–j21 | thigh, shin, foot, toe (left, right) |
-| j22–j25 | eyelids (upper and lower, each eye) |
-| j26–j29 | ear chains (2 per side) |
-| j30–j33 | tail chain |
-| j34–j36 | hair-tail chain |
-| j37–j40 | coat-skirt cloth joints |
-| j41–j42 | antenna chain |
-| j43 | cape hinge |
-| j44–j63 | fingers: 5 per hand, 2 joints each |
+| j14–j21 | thigh, shin, foot, toe (left, right)             |
+| j22–j25 | eyelids (upper and lower, each eye)              |
+| j26–j29 | ear chains (2 per side)                          |
+| j30–j33 | tail chain                                       |
+| j34–j36 | hair-tail chain                                  |
+| j37–j40 | coat-skirt cloth joints                          |
+| j41–j42 | antenna chain                                    |
+| j43     | cape hinge                                       |
+| j44–j63 | fingers: 5 per hand, 2 joints each               |
 
 `lodH` and `lod0` use all 64 joints, `lod1` keeps 40, `lod2` keeps 24 (the table's `lods` and `remap`
 give the dropped joints' targets). The frozen per-band sets are in `cosmonaut.rig.json`.
@@ -139,3 +139,37 @@ ponytail, afro), the suit, boots and backpack, a long coat and a field helmet. B
 and stays refused there. The last two exist
 for the three hard fit pairs (tall afro with the dome, ponytail with a helmet, coat with a
 backpack); M3 and M5 append the rest.
+
+## The Small Cosmonaut at four bands (M1c-1)
+
+`assets/blender/characters/cosmonaut.py` builds the male Small Cosmonaut (friendly chibi, 3.0 heads, bare body
+1.200 m, 1.262 m with the dome) at `lodH`, `lod0`, `lod1` and `lod2` on the draft rig. Bind pose `A30`
+(arms 30° off vertical) is named in `humanoid_rig.json` (`bindPose`); the fit gate of M1c-4 derives its T-pose
+from it with one deterministic function.
+
+- **Body regions.** Each body band mesh has 7 primitives in catalogue region order (head, torso, arms, hands,
+  hips, legs, feet), each non-empty, all on the one atlas material (seven Blender material slots on one
+  material; the export keeps one primitive per slot). The optimiser must not merge them
+  (`optimiseRegions.test.ts`); `gates/bodyRegions.ts` checks order, emptiness and the single material.
+- **Detail nodes.** `catalog.json` items take an optional `detail: string[]` (lower_snake_case, unique). A detail
+  is a child of its part named `<node>__<detail>_<band>`, on the same skin, visible and non-empty, at `lodH` and
+  `lod0`; `lod1` and `lod2` bake them into the part. Any other child is an orphan (G3). The body's face details
+  (eyes, eyelids, brows, nose, lips, ears) and the hair cards and flyaways are listed in `targets.ts`.
+- **Materials.** Per band exactly one opaque atlas (`cosmo_atlas`, one page), one alpha-tested (`cosmo_hair`) and
+  one glass (`cosmo_glass`); `gates/submissions.ts` fails a fourth material or a second atlas page. Merging the
+  visible parts into three submissions is the client's job (M2b/M3), proven in M1d.
+- **Height.** `gates/bodyHeight.ts` is a ratio gate (positions share one scene scale): bare body ÷ whole lodH
+  composition × 1.262. Blender asserts and prints the absolute `HEIGHT bare=… total=…`.
+
+| Measured (real optimised pack)       | lodH            | lod0            | lod1          | lod2        |
+| ------------------------------------ | --------------- | --------------- | ------------- | ----------- |
+| Triangles (budget)                   | 35,934 (40,000) | 10,770 (12,000) | 3,706 (4,000) | 988 (1,000) |
+| Bones                                | 64              | 64              | 40            | 24          |
+| Atlas texel density, min px/m (rule) | 772 (768)       | 701 (384)       | 760 (720)     | 752 (720)   |
+| Glass / hair min px/m                | 324 / 1,524     | 321 / 1,535     | 318 / 1,606   | 319 / 1,531 |
+
+Triangles exclude the `hair_03_short_cropped` node (used under helmets). Blender counts before welding are
+36,306 / 10,938 / 3,718 / 992. Pack: 13 files, 2,494,964 bytes (glTF 249 KB, bin 551 KB, 11 KTX2 textures).
+Height 1.2000 m bare, 1.2625 m with the dome. Atlas page 2048² painted at 776 px/m, 88.6 % of the page used
+(2,040 of 2,048 rows): the opaque atlas is full at this density, so the wardrobe of M3 and M5 needs more pages
+or a lower density (2048² at 768 px/m holds about 7.1 m² of surface). Glass 512², 25 % used; hair 512², 1.4 %.

@@ -1,6 +1,6 @@
 /** The part of `packages/characters/catalog.json` the asset gates need. */
 export interface CatalogShape {
-  items: Record<string, { id: number; node: string; hairMode?: string }[]>;
+  items: Record<string, { id: number; node: string; hairMode?: string; detail?: string[] }[]>;
   haircuts: { id: number; nodes: { full: string; cropped?: string } }[];
   archetypes: { id: number; preset: Record<string, unknown> & { haircut: number } }[];
 }

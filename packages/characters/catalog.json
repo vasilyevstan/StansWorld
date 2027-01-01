@@ -120,6 +120,18 @@
         "id": 1,
         "name": "Cosmonaut suit top",
         "node": "top_01_cosmonaut_suit",
+        "detail": [
+          "collar",
+          "cuffs",
+          "belt",
+          "chest_panel",
+          "patches",
+          "hoses",
+          "zip",
+          "elbow_pads",
+          "pockets",
+          "fingers"
+        ],
         "hides": ["torso", "arms", "hands"],
         "layer": 1
       }
@@ -129,6 +141,7 @@
         "id": 1,
         "name": "Cosmonaut suit bottom",
         "node": "bottom_01_cosmonaut_suit",
+        "detail": ["hems", "knee_pads", "pockets"],
         "hides": ["hips", "legs"],
         "layer": 1
       }
@@ -147,6 +160,7 @@
         "id": 1,
         "name": "Cosmonaut boots",
         "node": "shoes_01_cosmonaut_boots",
+        "detail": ["soles", "treads", "buckles"],
         "hides": ["feet"],
         "layer": 1
       }
@@ -156,6 +170,7 @@
         "id": 1,
         "name": "Cosmonaut dome",
         "node": "headwear_01_cosmonaut_dome",
+        "detail": ["rim", "lamps", "connectors"],
         "hides": [],
         "layer": 3,
         "hairMode": "full",
@@ -183,6 +198,7 @@
         "id": 1,
         "name": "Cosmonaut backpack",
         "node": "back_01_cosmonaut_backpack",
+        "detail": ["valves", "straps", "antenna"],
         "hides": [],
         "layer": 3
       }

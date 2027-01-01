@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import bpy
+import mathutils
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -306,7 +307,7 @@ def build_suit_top(b):
         px, pz = 0.105 * s, 0.53
         pillbox(pockets, (px, suit_y(px, pz) - 0.001, pz), (0.032, 0.036, 0.006), S(12), 'suit_main', 'torso',
                 axis_dir=(0, -1, 0), front=(0, 0, 1), p=4.0)
-        pillbox(pockets, (px, suit_y(px, pz + 0.022) - 0.005, pz + 0.022), (0.006, 0.034, 0.003), S(8), 'suit_trim',
+        pillbox(pockets, (px, suit_y(px, pz + 0.022) - 0.005, pz + 0.022), (0.006, 0.034, 0.003), S(8), 'suit_accent',
                 'torso', axis_dir=(0, -1, 0), front=(0, 0, 1), p=3.0)
     hoses = out.d('hoses')
     for s in (1, -1):
@@ -333,7 +334,7 @@ def build_suit_top(b):
         epos = np.array([el[0] + 0.004 * s, 0.062, el[2]])
         pillbox(pads, epos, (0.034, 0.030, 0.0085), S(12), 'suit_dark', 'arms', axis_dir=(0, 1, 0), front=(0, 0, 1), p=4.0)
         rim = [epos + np.array([0.030 * math.cos(a), 0.0078, 0.034 * math.sin(a)]) for a in np.linspace(0, 2 * math.pi, 13)]
-        path_tube(pads, rim, 0.0032, S(6), 'suit_trim', 'arms', cap=False)
+        path_tube(pads, rim, 0.0032, S(6), 'suit_accent', 'arms', cap=False)
         path_tube(pads, [epos + (-0.026, 0.0095, 0), epos + (0.026, 0.0095, 0)], 0.0022, S(6), 'metal', 'arms')
         ellipsoid(sh, wr + d * 0.032, (0.030, 0.043, 0.036), S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
         base = 44 if side == 'l' else 54
@@ -371,9 +372,9 @@ def build_suit_bottom(b):
         kp = np.array([knee[0], -0.0625, knee[2] + 0.006])
         pillbox(pads, kp, (0.050, 0.042, 0.0105), S(20), 'suit_dark', 'legs', axis_dir=(0, -1, 0), front=(0, 0, 1), p=4.0)
         rim = [kp + np.array([0.040 * math.cos(a), -0.0102, 0.046 * math.sin(a)]) for a in np.linspace(0, 2 * math.pi, 17)]
-        path_tube(pads, rim, 0.0038, S(8), 'suit_trim', 'legs', cap=False)
+        path_tube(pads, rim, 0.0038, S(8), 'suit_accent', 'legs', cap=False)
         path_tube(pads, [kp + (-0.036, -0.0122, 0), kp + (0.036, -0.0122, 0)], 0.0026, S(6), 'metal', 'legs')
-        pillbox(pockets, (s * 0.1555, -0.01, 0.285), (0.042, 0.012, 0.0085), S(12), 'suit_trim', 'legs',
+        pillbox(pockets, (s * 0.1555, -0.01, 0.285), (0.042, 0.012, 0.0085), S(12), 'suit_accent', 'legs',
                 axis_dir=(s, 0, 0), front=(0, 0, 1))
         pillbox(pockets, (s * 0.1600, -0.01, 0.300), (0.036, 0.0055, 0.0035), S(8), 'suit_main', 'legs',
                 axis_dir=(s, 0, 0), front=(0, 0, 1), p=3.0)
@@ -634,6 +635,23 @@ def face_features(base, layout, parts):
     dot(0.0, 0.945, 0.012, atlas.rgb('#d49b78'), 0.5)
 
 
+def island_quality(shape):
+    """Per island: sqrt(UV area in metres / surface area), below 1 where the surface is stretched over the island."""
+    pts = shape.points()
+    area, uv_area = {}, {}
+    for face, uvs, label in zip(shape.faces, shape.uvs, shape.labels):
+        for k in range(1, len(face) - 1):
+            a, b, c = (pts[face[0]], pts[face[k]], pts[face[k + 1]])
+            area[label] = area.get(label, 0.0) + 0.5 * float(np.linalg.norm(np.cross(b - a, c - a)))
+            (u0, v0), (u1, v1), (u2, v2) = uvs[0], uvs[k], uvs[k + 1]
+            uv_area[label] = uv_area.get(label, 0.0) + 0.5 * abs((u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0))
+    quality = {}
+    for label, isl in shape.islands.items():
+        if area.get(label, 0.0) > 0 and uv_area.get(label, 0.0) > 0:
+            quality[label] = math.sqrt(uv_area[label] * isl['w'] * isl['h'] / area[label])
+    return quality
+
+
 def prepare(out_dir):
     """Build lodH, pack every island, paint the three pages and write them; cached for the process."""
     global _ASSETS
@@ -643,8 +661,11 @@ def prepare(out_dir):
     islands = {}
     for node, out in parts.items():
         for shape in [out.main, *out.det.values()]:
+            quality = island_quality(shape)
             for label, isl in shape.islands.items():
-                islands[f'{node}|{label}'] = isl
+                # An island whose surface is larger than its UV footprint is scaled up so every island reaches the density.
+                need = atlas.MIN_DENSITY.get(atlas.page_of(isl['mat']), 0.0) / atlas.DENSITY[atlas.page_of(isl['mat'])]
+                islands[f'{node}|{label}'] = dict(isl, scale=max(1.0, need / quality.get(label, 1.0)))
     layout = atlas.Layout.pack(islands)
     pages = {
         'atlas': atlas.paint_atlas(layout, islands, post=lambda base: face_features(base, layout, parts)),
@@ -783,6 +804,17 @@ def build_character(bands=('lodH', 'lod0'), assets=None, suffix='', location=(0,
     return arm, objects, stats
 
 
+def measure_height(objects):
+    """Bare body height (the body mesh) and the height with every part, in metres, in the bind pose."""
+    def top_bottom(objs):
+        zs = [(o.matrix_world @ mathutils.Vector(c)).z for o in objs for c in o.bound_box]
+        return min(zs), max(zs)
+    body = [o for o in objects if o.name.startswith('body_lod')]
+    low, high = top_bottom(body)
+    low_all, high_all = top_bottom(objects)
+    return high - low, high_all - min(low, low_all)
+
+
 def main():
     from lib import cli, export, scene
     args = cli.parse_args(lambda parser: parser.add_argument('--out', required=True))
@@ -799,6 +831,10 @@ def main():
     for page, (rows, area) in assets.layout.fill.items():
         size = atlas.PAGES[page]
         print(f'ATLAS {page} {size}px rows_used={rows} fill={area / (size * size):.3f} density={atlas.DENSITY[page]}')
+    bare, total = measure_height(objects['lodH'])
+    print(f'HEIGHT bare={bare:.4f} total={total:.4f}')
+    assert abs(bare - 1.2) <= 0.05 and abs(total - 1.262) <= 0.02, (bare, total)
+    print(f'BINDPOSE {rigspec.BIND_POSE}')
     export.export_glb(out_dir / 'cosmonaut.glb')
     (out_dir / 'cosmonaut.materials.json').write_text(json.dumps(assets.materials_json, indent=2, sort_keys=True) + '\n')
     print('COSMONAUT_OK', out_dir / 'cosmonaut.glb')

@@ -1,10 +1,15 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { PackChecks } from './check';
+import { checkBodyHeight } from './gates/bodyHeight';
+import { checkBodyRegions } from './gates/bodyRegions';
+import { checkSubmissionClasses } from './gates/submissions';
 import type { RigContract } from './gates/rig';
 import { parseRigContract } from './gates/rigContract';
 import humanoidRig from '../../../assets/blender/characters/humanoid_rig.json';
 import { repoRoot } from './paths';
+import catalog from '../../../packages/characters/catalog.json';
+import type { CatalogShape } from './catalog';
 
 export interface Target {
   name: string;
@@ -35,8 +40,24 @@ const COSMONAUT_PARTS = [
   'back_01_cosmonaut_backpack',
   'hair_03_short',
 ];
-// Bands built so far; lod1 and lod2 are added with their builders.
-const COSMONAUT_BANDS = ['lodH', 'lod0'] as const;
+// The catalog also lists the cropped hair; it is built for the helmet but the preset does not wear it.
+const COSMONAUT_REQUIRED = [...COSMONAUT_PARTS, 'hair_03_short_cropped'];
+const COSMONAUT_BANDS = ['lodH', 'lod0', 'lod1', 'lod2'] as const;
+// Bands that carry named detail nodes; lod1 and lod2 bake them into the part mesh and the maps.
+// The bare body is 1.200 m; with the dome the character is this tall (recorded, plan 5.3).
+const COSMONAUT_TOTAL_HEIGHT = 1.262;
+const COSMONAUT_DETAIL_BANDS = ['lodH', 'lod0'] as const;
+// Detail nodes come from the catalog items; the body and the hair are not items.
+const COSMONAUT_DETAIL: Record<string, string[]> = {
+  ...Object.fromEntries(
+    Object.values((catalog as CatalogShape).items)
+      .flat()
+      .filter((item) => item.detail)
+      .map((item) => [item.node, item.detail as string[]]),
+  ),
+  body: ['eyes', 'eyelids', 'brows', 'nose', 'lips', 'ears'],
+  hair_03_short: ['cards', 'flyaways'],
+};
 
 export const TARGETS: Record<string, Target> = {
   fixture: {
@@ -71,10 +92,25 @@ export const TARGETS: Record<string, Target> = {
     rigLods: { lod1: humanoidRig.lods.lod1, lod2: humanoidRig.lods.lod2 },
     quantiseTexcoord: 14,
     checks: {
-      parts: { required: COSMONAUT_PARTS, bands: COSMONAUT_BANDS },
+      parts: {
+        required: COSMONAUT_REQUIRED,
+        bands: COSMONAUT_BANDS,
+        detail: COSMONAUT_DETAIL,
+        detailBands: COSMONAUT_DETAIL_BANDS,
+      },
       composition: COSMONAUT_PARTS,
       bands: COSMONAUT_BANDS,
-      density: [],
+      // Measured minimums: atlas 772 lodH, 701 lod0, 760 lod1, 752 lod2; glass 318 to 324; hair 1524 to 1606.
+      density: [
+        { material: /^cosmo_atlas$/, min: { lodH: 768, lod0: 384, lod1: 720, lod2: 720 } },
+        { material: /^cosmo_glass$/, min: { lodH: 300, lod0: 300, lod1: 300, lod2: 300 } },
+        { material: /^cosmo_hair$/, min: { lodH: 1400, lod0: 1400, lod1: 1400, lod2: 1400 } },
+      ],
+      extra: (json) => [
+        ...checkBodyRegions(json, COSMONAUT_BANDS),
+        ...checkSubmissionClasses(json, COSMONAUT_PARTS, COSMONAUT_BANDS),
+        ...checkBodyHeight(json, COSMONAUT_PARTS, COSMONAUT_TOTAL_HEIGHT),
+      ],
     },
   },
 };
