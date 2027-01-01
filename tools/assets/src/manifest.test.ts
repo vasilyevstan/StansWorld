@@ -398,6 +398,10 @@ describe('mergePack', () => {
     expect(manifest.textures).not.toHaveProperty([old.textures.baseColor]);
     expect(manifest.files).toHaveProperty([next.textures.baseColor]);
     expect(Object.keys(manifest.textures)).toHaveLength(4);
+    // The build deletes what mergePack reports as obsolete; the hash chain must then hold, which
+    // also shows that the replaced pack's own files carry their new entries.
+    for (const file of obsolete) await rm(path.join(root, file));
+    expect(await verifyFiles(root, manifest)).toEqual([]);
   });
 
   it('keeps a file that another pack still uses when one pack is replaced', async () => {
