@@ -144,9 +144,23 @@ describe('spawnPosition', () => {
     ];
     const ids = [...Array.from({ length: 4096 }, (_, i) => i), 2 ** 32, 2 ** 40 + 7];
     ids.push(Number.MAX_SAFE_INTEGER);
+    const interior = { x: 512, z: 300 };
     for (const capsule of capsules) {
       for (const id of ids) {
         const p = spawnPosition(world, capsule, id);
+        // The same radius, and an angle from the same 16-step ring, as for a capsule far from any
+        // edge: a candidate outside the world is skipped, never clamped onto another point.
+        const ref = spawnPosition(world, interior, id);
+        const dr =
+          Math.hypot(p.x - capsule.x, p.z - capsule.z) - Math.hypot(ref.x - 512, ref.z - 300);
+        const steps =
+          (Math.atan2(p.z - capsule.z, p.x - capsule.x) - Math.atan2(ref.z - 300, ref.x - 512)) /
+          (Math.PI / 8);
+        expect(
+          Math.abs(dr),
+          `ring radius, capsule ${capsule.x},${capsule.z} id ${id}`,
+        ).toBeLessThan(0.025);
+        expect(Math.abs(steps - Math.round(steps)) * (Math.PI / 8)).toBeLessThan(0.015);
         const r = Math.hypot(p.x - capsule.x, p.z - capsule.z);
         expect(r >= 2 && r <= 4, `capsule ${capsule.x},${capsule.z} id ${id} r ${r}`).toBe(true);
         expect((p.x * 64) % 1 === 0 && (p.z * 64) % 1 === 0).toBe(true);
