@@ -126,3 +126,9 @@ def negative_controls():
     front_only = _sphere(0.18, 32, 16, 1.0, keep=lambda c: c[1] < 0.0)
     must_fail(enforce, 'control', *measure(front_only, full, z_min))  # nothing of the head lies in the region
     must_fail(enforce, 'control', *measure(np.zeros((0, 3, 3)), full, z_min))
+    for sign in (1, -1):  # a lateral hole that only an oblique view sees
+        side = _sphere(0.20, 32, 16, 1.0, keep=lambda c: not (sign * c[0] > 0.165 and c[1] > 0.0 and 1.0 < c[2] < 1.1))
+        visible, bare = measure(head, side, z_min)
+        assert check('control', visible, bare) and visible[0] == 0, 'an oblique-only hole is missed or seen from the back'
+    small = _sphere(0.20, 32, 16, 1.0, keep=lambda c: not (c[1] > 0.10 and abs(c[0]) < 0.03 and 1.0 < c[2] < 1.04))
+    assert run(small), 'a small hole (about 600 px) is tolerated'
