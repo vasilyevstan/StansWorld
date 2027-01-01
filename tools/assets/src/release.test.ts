@@ -733,7 +733,7 @@ describe('a file that is replaced after its folder was listed', () => {
     });
   }, 20_000);
 
-  it('is refused by name, with the reason, when it is gone', async () => {
+  it('is refused by name, with the reason and the error it came from, when it is gone', async () => {
     const old = await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
     const built = await build(at('out'));
     await onceListed(at('base', 'characters'), () => rm(at('base', binOf(old.pack))));
@@ -741,6 +741,7 @@ describe('a file that is replaced after its folder was listed', () => {
     const refused = assemble(built, at('out'), at('tree'), at('base'));
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(ENOENT/);
+    await expect(refused).rejects.toMatchObject({ cause: { code: 'ENOENT' } });
   });
 
   // The copy makes a new file and writes through nothing that is there, a link included.
