@@ -149,6 +149,23 @@ describe('G2: refreshSleeper never sends FORGET(expired)', () => {
     expect(w.take()).toEqual([{ type: 'FORGET', id: bob.id, reason: ForgetReason.expired }]);
   });
 
+  it('a rename of a listed sleeper after it expired (before the purge) still reaches the client, without a FORGET', () => {
+    const bob = fx.character(2, 'Bob', centre.x, centre.z);
+    start();
+    const w = joinAt(1, 901);
+    w.take();
+    fx.clock.advance(fx.room.config.ttlMs);
+    fx.store.updateCharacter(bob.id, { name: 'Bobby' });
+    interest.changed(bob.id);
+    mono += 10_000;
+    interest.tick();
+    const seen = w.take();
+    expect(forgets(seen)).toEqual([]);
+    expect(sleepersOf(seen)).toEqual([
+      expect.objectContaining({ id: bob.id, revision: bob.revision + 1 }),
+    ]);
+  });
+
   it('a refresh of an expired sleeper nobody knows admits nothing and sends nothing', () => {
     const bob = fx.character(2, 'Bob', centre.x, centre.z);
     fx.clock.advance(fx.room.config.ttlMs);
