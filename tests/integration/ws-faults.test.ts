@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { dequantise, quantise, type ServerMessage } from '@stansworld/protocol';
 import { lookCode, ORIGIN } from './harness';
-import { startWs, tryUpgrade, type WsClient, type WsFixture } from './ws-harness';
+import { startWs, rawUpgrade, tryUpgrade, type WsClient, type WsFixture } from './ws-harness';
 
 // Faults inside the net layer and its wiring: each must be contained, and the server must go on.
 
@@ -97,6 +98,26 @@ describe('a farewell that cannot be written', () => {
 });
 
 describe('stop always finishes its cleanup', () => {
+  it('when room.shutdown throws and a later step fails too, it rejects with the first error', async () => {
+    const { client, ids } = await fx.player('Ada');
+    const c = await fx.connect(client);
+    const { server, store, room, net } = fx.app;
+    vi.spyOn(room, 'shutdown').mockImplementationOnce(() => {
+      throw new Error('save failed');
+    });
+    vi.spyOn(net, 'closeAll').mockRejectedValueOnce(new Error('close failed'));
+    const stopped = fx.app.stop();
+    try {
+      await expect(stopped).rejects.toThrow('save failed');
+      expect(fx.app.stop()).toBe(stopped);
+      expect(() => store.getCharacter(ids[0])).toThrow();
+    } finally {
+      c.socket.destroy();
+      server.closeAllConnections();
+      server.close();
+      fx.tmp.remove();
+    }
+  });
   it('when net.closeAll rejects, the store is still closed', async () => {
     const { client, ids } = await fx.player('Ada');
     const c = await fx.connect(client);
@@ -215,5 +236,51 @@ describe('a failing listener or logger never turns a saved write into an error',
     } finally {
       await down.stop();
     }
+  });
+});
+
+describe('hostile upgrade targets', () => {
+  const targets = ['//', '///', 'http://', 'http://[::1', '//host:99999/ws'];
+
+  it.each(targets)('%s is answered 400 and the server goes on', async (target) => {
+    const { client, ids } = await fx.player('Ada');
+    const status = await rawUpgrade(fx.port, target, {
+      Origin: ORIGIN,
+      Cookie: client.cookie,
+    });
+    expect(status).toBe('HTTP/1.1 400 Bad Request');
+    expect(await health()).toBe(200);
+    const c = await fx.connect(client);
+    await join(c, ids[0]);
+  });
+});
+
+describe('every refusal absorbs an error on the raw socket', () => {
+  const refusals: Record<string, (good: Record<string, string>) => Promise<string>> = {
+    '404': (good) => rawUpgrade(fx.port, '/nope', good),
+    '403': (good) => rawUpgrade(fx.port, '/ws', { ...good, Origin: 'http://evil.example' }),
+    '401': () => rawUpgrade(fx.port, '/ws', { Origin: ORIGIN }),
+    '400': (good) => rawUpgrade(fx.port, '//', good),
+    '500': (good) => {
+      vi.spyOn(fx.app.store, 'getPlayer').mockImplementationOnce(() => {
+        throw new Error('db down');
+      });
+      return rawUpgrade(fx.port, '/ws', good);
+    },
+    '503': (good) => {
+      fx.app.net.stop();
+      return rawUpgrade(fx.port, '/ws', good);
+    },
+  };
+
+  it.each(Object.keys(refusals))('%s: an error on the raw socket is absorbed', async (code) => {
+    const { client } = await fx.player('Ada');
+    // A second upgrade listener runs after the net layer's and captures the server-side socket.
+    const sockets: Socket[] = [];
+    fx.app.server.on('upgrade', (_req, socket) => sockets.push(socket as Socket));
+    const status = await refusals[code]({ Origin: ORIGIN, Cookie: client.cookie });
+    expect(status).toContain(code);
+    await fx.wait(() => sockets.length === 1, 'the raw socket');
+    expect(() => sockets[0].emit('error', new Error('read ECONNRESET'))).not.toThrow();
   });
 });

@@ -1,4 +1,5 @@
 import type { AddressInfo } from 'node:net';
+import { connect as netConnect } from 'node:net';
 import { request } from 'node:http';
 import WebSocket from 'ws';
 import {
@@ -112,6 +113,39 @@ export function tryUpgrade(
       else reject(error);
     });
     req.end();
+  });
+}
+
+// A raw upgrade request whose target is sent as is (an HTTP client would refuse a hostile one).
+// Resolves with the status line of the answer, or '(closed)' when the server sent nothing.
+export function rawUpgrade(
+  port: number,
+  target: string,
+  headers: Record<string, string> = {},
+): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = netConnect(port, '127.0.0.1');
+    let got = '';
+    const timer = setTimeout(() => socket.destroy(), 10_000);
+    socket.on('data', (chunk) => (got += chunk));
+    socket.on('error', () => undefined);
+    socket.on('close', () => {
+      clearTimeout(timer);
+      resolve(got.split('\r\n')[0] || '(closed)');
+    });
+    const lines = {
+      Host: `127.0.0.1:${port}`,
+      Connection: 'Upgrade',
+      Upgrade: 'websocket',
+      'Sec-WebSocket-Version': '13',
+      'Sec-WebSocket-Key': Buffer.from('0123456789abcdef').toString('base64'),
+      ...headers,
+    };
+    socket.write(
+      `GET ${target} HTTP/1.1\r\n${Object.entries(lines)
+        .map(([k, v]) => `${k}: ${v}\r\n`)
+        .join('')}\r\n`,
+    );
   });
 }
 

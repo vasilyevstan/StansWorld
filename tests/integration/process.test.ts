@@ -14,6 +14,7 @@ import {
 } from '@stansworld/protocol';
 import { makeTempDir, type TempDir } from '../../apps/server/src/testing';
 import { Client, ORIGIN, withCharacter, type Harness } from './harness';
+import { rawUpgrade } from './ws-harness';
 
 // The real entry point as a child process, on a real clock, with its own data directory.
 
@@ -167,6 +168,20 @@ describe('the server process', () => {
     expect(row.x).toBeGreaterThan(dequantise(moved.spawnX));
     expect(quantise(row.z)).toBe(moved.spawnZ);
   }, 120_000);
+
+  it('a hostile upgrade target is answered 400 and the process keeps running', async () => {
+    tmp = makeTempDir('proc-');
+    const child = await start(tmp.dir);
+    const client = new Client(child.http);
+    await client.me();
+    const status = await rawUpgrade(child.port, '//', {
+      Origin: ORIGIN,
+      Cookie: client.cookie,
+    });
+    expect(status).toBe('HTTP/1.1 400 Bad Request');
+    expect(child.proc.exitCode).toBeNull();
+    expect((await fetch(child.http.url('/api/health'))).ok).toBe(true);
+  }, 60_000);
 
   it('SIGINT exits 0 as well', async () => {
     tmp = makeTempDir('proc-');
