@@ -202,7 +202,10 @@ limits, the session rules or whether a name or look is acceptable; the server do
   operation's flush. `deliverAll` isolates an encoder fault per session: the first programming
   error is rethrown (it wins over the operation's own error and the cap), later ones are logged,
   and the drain always resets. A handle this room did not issue takes no clock sample and is
-  ignored. Malformed input gets no decoder reply, but a due idle transition still emits
+  ignored (ownership is checked before its state is read). User code (sinks, hooks, the logger)
+  runs only inside the drain loop (calls queue FIFO), inside the disposal pass (calls validated,
+  then dropped) or once the room is quiet (a call is an ordinary new operation). Malformed input
+  gets no decoder reply, but a due idle transition still emits
   BYE(asleep). The cap bounds executed work, not the queue length: what one callback queues
   is that callback's own business.
 - **Observers cannot affect the room.** `log` and every listener hook (`onAttach`, `onSleep`,

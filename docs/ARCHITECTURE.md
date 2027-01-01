@@ -124,7 +124,11 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   throws `RoomError('reentry_limit')`. `deliverAll` isolates encoder faults per session: the first
   is rethrown after the drain, later ones are logged; the first programming error wins over the
   operation's own error and the cap, and `draining` always resets. A handle this room did not issue
-  is ignored without a clock sample. Listener hooks (the fixed list `onAttach`, `onMove`,
+  is ignored without a clock sample (ownership is checked first: the state of a foreign handle is
+  never read). The room runs user code (sinks, listener hooks, the logger) in exactly three states:
+  inside the drain loop (calls queue FIFO), inside the disposal pass (calls are validated, then
+  dropped), or once the room is quiet (not draining, queue empty: a call is an ordinary new
+  operation); the message about a second fault while disposing is logged in the third state. Listener hooks (the fixed list `onAttach`, `onMove`,
   `onSleep`, `onProfile`, `onForget`) and the logger are wrapped: an observer error is logged
   (`describeError`, the one safe printer used for every message the room builds: a value that cannot be printed gets a fixed text) and swallowed and never
   skips a flush; an error of the outermost operation itself, including a store write error, still
