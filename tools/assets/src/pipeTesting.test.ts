@@ -97,6 +97,30 @@ async function watchOpens() {
   return { firstAttempt };
 }
 
+// Taken at load, before any test installs fake timers, so the block that fakes them can still give
+// the real event loop one turn.
+const realImmediate = globalThis.setImmediate;
+
+/**
+ * Runs `during`, gives the event loop one real turn, and returns every rejection that nobody
+ * handled in that time: a failing attempt of the helper must be swallowed, not left to reject
+ * alone (which fails the whole run, but no test by name).
+ */
+async function unhandledDuring(during: () => Promise<void>): Promise<unknown[]> {
+  const seen: unknown[] = [];
+  const record = (reason: unknown) => {
+    seen.push(reason);
+  };
+  process.on('unhandledRejection', record);
+  try {
+    await during();
+    await new Promise<void>((resolve) => realImmediate(resolve));
+  } finally {
+    process.off('unhandledRejection', record);
+  }
+  return seen;
+}
+
 describe('runWatched', () => {
   it('does not say the action waited when it was only slow and nothing was reading the pipe', async () => {
     const watched = await watchOpens();
@@ -579,12 +603,28 @@ describe('runWatched on fake timers', () => {
     const where = vi.fn((): string => {
       throw new Error('the staging folder is not there yet');
     });
-    const run = watch(100, where);
-    await pass(300);
-    expect(where).toHaveBeenCalledTimes(4);
-    expect(opens()).toBe(0);
-    run.answer('done');
-    await run.done;
-    expect(run.outcome()).toEqual({ result: 'done', waited: false });
+    const unhandled = await unhandledDuring(async () => {
+      const run = watch(100, where);
+      await pass(300);
+      expect(where).toHaveBeenCalledTimes(4);
+      expect(opens()).toBe(0);
+      run.answer('done');
+      await run.done;
+      expect(run.outcome()).toEqual({ result: 'done', waited: false });
+    });
+    expect(unhandled).toEqual([]);
+  });
+
+  it('takes any failure of an attempt as no reader, not only ENXIO, and still lets the action answer', async () => {
+    vi.mocked(open).mockRejectedValue(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+    const unhandled = await unhandledDuring(async () => {
+      const run = watch(100);
+      await pass(300);
+      expect(opens()).toBe(4);
+      run.answer('done');
+      await run.done;
+      expect(run.outcome()).toEqual({ result: 'done', waited: false });
+    });
+    expect(unhandled).toEqual([]);
   });
 });
