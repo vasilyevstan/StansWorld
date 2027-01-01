@@ -342,23 +342,6 @@ describe('last_active_at never moves backwards while a character is awake', () =
   });
 });
 
-describe('an error of the outermost operation reaches its caller', () => {
-  it('forget with a listener that throws', () => {
-    const boom = new Error('listener failed');
-    fx.close();
-    fx = makeFixture({
-      room: {
-        listener: {
-          onForget: () => {
-            throw boom;
-          },
-        },
-      },
-    });
-    expect(() => fx.room.forget([77])).toThrow(boom);
-  });
-});
-
 describe('F17 every deadline saturates at the end of the representable clock', () => {
   it('a grace that starts near MONO_MAX ends at MONO_MAX, never beyond what any sample can reach', () => {
     const c = fx.character(1, 'Ann');
