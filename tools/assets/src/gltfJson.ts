@@ -23,6 +23,8 @@ export interface GltfAccessor {
   byteOffset?: number;
   componentType?: number;
   type?: string;
+  normalized?: boolean;
+  sparse?: unknown;
 }
 
 export interface GltfJson {

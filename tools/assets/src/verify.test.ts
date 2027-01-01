@@ -129,12 +129,13 @@ describe('MUTATIONS', () => {
 
   it('flip the first byte of a buffer and nothing else', async () => {
     const before = await goodTree();
+    const original = await readFile(path.join(root, 'characters/test.bin'));
     await mutation('a flipped byte in a buffer').apply(root);
     const after = await snapshot(root);
     expect(changed(before, after)).toEqual(['characters/test.bin']);
     const bytes = await readFile(path.join(root, 'characters/test.bin'));
-    expect(bytes[0]).toBe(0xff);
-    expect(bytes.subarray(1).every((byte) => byte === 0)).toBe(true);
+    expect(bytes[0]).toBe(original[0] ^ 0xff);
+    expect(bytes.subarray(1)).toEqual(original.subarray(1));
   });
 
   it('remove one texture and nothing else', async () => {
