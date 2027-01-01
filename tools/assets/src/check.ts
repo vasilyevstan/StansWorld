@@ -1,17 +1,18 @@
 import { type DensityRule, checkDensityCoverage, judgeDensity, reconcileDensity } from './density';
 import { diskReader, listFiles } from './files';
-import { type KtxInfo, type TextureUse, checkRuntimePack } from './format';
+import { type KtxInfo, type ReadFile, type TextureUse, checkRuntimePack } from './format';
 import { type PartsConfig, checkParts } from './gates/parts';
 import { type RigContract, checkRigStructure } from './gates/rig';
 import { judgeTriangles, measureTriangles } from './gates/triangles';
 import type { GltfJson } from './gltfJson';
 import type { LodBand } from './lod';
 import { checkMapStats } from './maps';
-import { checkMaterialBindings } from './materials';
+import { checkMaterialBindings, checkMaterialTextures } from './materials';
 import {
   MANIFEST_NAME,
   ManifestError,
   type Manifest,
+  type PackEntry,
   parseManifest,
   verifyFiles,
 } from './manifest';
@@ -74,6 +75,60 @@ function checkRecordedTexture(
 }
 
 /**
+ * Everything one pack has to pass. It never throws: a gate that cannot evaluate the pack (a
+ * decoder, a table or a check that fails on data nobody foresaw) is a finding that names the pack
+ * and the error, so one broken pack neither aborts the run nor passes unnoticed.
+ */
+async function checkPack(
+  gltfPath: string,
+  pack: PackEntry,
+  manifest: Manifest,
+  read: ReadFile,
+  checksFor: (target: string) => Promise<PackChecks | undefined>,
+): Promise<string[]> {
+  const findings: string[] = [];
+  const named = (message: string) => `${gltfPath}: ${message}`;
+  try {
+    const result = await checkRuntimePack(gltfPath, read);
+    findings.push(...result.findings);
+    // A glTF that is missing, not JSON or malformed leaves the list of files it uses incomplete,
+    // so everything below would only repeat the failure already reported.
+    if (!result.json) return findings;
+    const listed = new Set(pack.files);
+    for (const file of result.files) {
+      if (!listed.has(file)) {
+        findings.push(named(`uses ${file}, which its manifest entry does not list`));
+      }
+    }
+    for (const file of pack.files) {
+      if (!result.files.includes(file)) {
+        findings.push(named(`its manifest entry lists ${file}, which the pack does not use`));
+      }
+    }
+    for (const [file, uses] of result.uses) {
+      findings.push(
+        ...checkRecordedTexture(gltfPath, file, manifest, uses, result.textures.get(file)),
+      );
+    }
+    const checks = await checksFor(pack.target);
+    if (!checks) {
+      findings.push(named(`no checks are defined for target "${pack.target}"`));
+      return findings;
+    }
+    findings.push(
+      ...checkPackStructure(result.json, checks).map(named),
+      ...checkMaterialTextures(result.json).map(named),
+      ...reconcileDensity(result.json, pack.density).map(named),
+      ...judgeDensity(pack.density, checks.density).map(named),
+      ...checkDensityCoverage(pack.density, checks.density).map(named),
+    );
+  } catch (error) {
+    findings.push(named(`the checker could not evaluate this pack (${String(error)})`));
+  }
+  return findings;
+}
+
+/**
  * Everything `npm run assets:check` verifies on the committed runtime assets: the hash chain, G1,
  * G11, the JSON-level character gates and the build's recorded G8 and G9 measurements.
  */
@@ -117,37 +172,7 @@ export async function checkRuntimeAssets(
     ...checkDuplicateAtlases(manifest),
   ];
   for (const [gltfPath, pack] of Object.entries(manifest.packs)) {
-    const result = await checkRuntimePack(gltfPath, read);
-    findings.push(...result.findings);
-    // A glTF that is missing, not JSON or malformed leaves the list of files it uses incomplete,
-    // so everything below would only repeat the failure already reported.
-    if (!result.json) continue;
-    const listed = new Set(pack.files);
-    for (const file of result.files) {
-      if (!listed.has(file))
-        findings.push(`${gltfPath}: uses ${file}, which its manifest entry does not list`);
-    }
-    for (const file of pack.files) {
-      if (!result.files.includes(file)) {
-        findings.push(`${gltfPath}: its manifest entry lists ${file}, which the pack does not use`);
-      }
-    }
-    for (const [file, uses] of result.uses) {
-      findings.push(
-        ...checkRecordedTexture(gltfPath, file, manifest, uses, result.textures.get(file)),
-      );
-    }
-    const checks = await checksFor(pack.target);
-    if (!checks) {
-      findings.push(`${gltfPath}: no checks are defined for target "${pack.target}"`);
-      continue;
-    }
-    findings.push(
-      ...checkPackStructure(result.json, checks).map((m) => `${gltfPath}: ${m}`),
-      ...reconcileDensity(result.json, pack.density).map((m) => `${gltfPath}: ${m}`),
-      ...judgeDensity(pack.density, checks.density).map((m) => `${gltfPath}: ${m}`),
-      ...checkDensityCoverage(pack.density, checks.density).map((m) => `${gltfPath}: ${m}`),
-    );
+    findings.push(...(await checkPack(gltfPath, pack, manifest, read, checksFor)));
   }
   return { findings };
 }

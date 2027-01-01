@@ -42,7 +42,33 @@ async function lstatOrNull(target: string): Promise<Stats | null> {
 }
 
 const notAFolder = (label: string, stat: Stats) =>
-  `${label} is ${stat.isSymbolicLink() ? 'a link' : 'not a folder'}; the runtime folder must be a real folder`;
+  `${label} is ${kindOf(stat)}; the runtime folder must be a real folder`;
+
+const kindOf = (stat: Stats) => (stat.isSymbolicLink() ? 'a link' : 'not a folder');
+
+/** The folder a build assembles into: absent or empty, so that nothing already in it can be written through. */
+async function requireEmptyTree(tree: string): Promise<void> {
+  const stat = await lstatOrNull(tree);
+  if (!stat) return;
+  if (!stat.isDirectory()) {
+    throw new ReleaseError(`${tree} is ${kindOf(stat)}; the tree must be a new, empty folder`);
+  }
+  const present = (await readdir(tree)).sort();
+  if (present.length > 0) {
+    throw new ReleaseError(
+      `${tree} is not empty (${shown(present)}); the tree must be a new, empty folder`,
+    );
+  }
+}
+
+/** The tree a promotion copies from: a real folder, not a link that would be followed. */
+async function requireTree(tree: string): Promise<void> {
+  const stat = await lstatOrNull(tree);
+  if (!stat) throw new ReleaseError(`${tree} does not exist; there is nothing to promote`);
+  if (!stat.isDirectory()) {
+    throw new ReleaseError(`${tree} is ${kindOf(stat)}; the tree must be a real folder`);
+  }
+}
 
 /** Whether the runtime folder exists; a link or a file in its place is refused instead of followed. */
 async function requireFolder(runtime: string): Promise<boolean> {
@@ -117,6 +143,8 @@ export interface Assembly {
   obsolete: string[];
   /** Hash of the base's manifest.json as it was read, or null when the base had none. */
   baseSha256: string | null;
+  /** Every file of the base as it was read, sorted; null when there was no base folder. */
+  baseFiles: string[] | null;
 }
 
 /** What a build inherits from the runtime folder. Read before anything is written, and only if it holds nothing but folders and regular files. */
@@ -137,7 +165,8 @@ async function readBase(
  * Lay out the runtime folder a promotion would leave behind in `tree`: everything already in
  * `base` plus the new pack from `out`, minus files no pack uses any more, with its manifest.
  * `base` is null for a pack that is only built and checked. A base that is a link, or holds a link
- * or any other entry that is not a regular file, is refused before anything is written.
+ * or any other entry that is not a regular file, is refused before anything is written, and so is
+ * a `tree` that is not absent or an empty real folder.
  */
 export async function assembleTree(options: {
   out: string;
@@ -150,22 +179,87 @@ export async function assembleTree(options: {
   const { out, tree, base, gltf, pack, record } = options;
   const described = await describePack(out, gltf, pack, record);
   const inherited = base ? await readBase(base) : null;
+  await requireEmptyTree(tree);
   const { manifest, obsolete } = mergePack(inherited?.manifest ?? emptyManifest(), described);
   if (base && inherited) await copyFresh(base, tree, inherited.files);
   for (const file of Object.keys(described.files)) await copyFileInto(out, tree, file);
   for (const file of obsolete) await rm(path.join(tree, file), { force: true });
   await writeFile(path.join(tree, MANIFEST_NAME), serialiseManifest(manifest));
-  return { manifest, described, obsolete, baseSha256: inherited?.sha256 ?? null };
+  return {
+    manifest,
+    described,
+    obsolete,
+    baseSha256: inherited?.sha256 ?? null,
+    baseFiles: inherited?.files ?? null,
+  };
+}
+
+const codeOf = (error: unknown) => (error as NodeJS.ErrnoException | null | undefined)?.code;
+
+const changedWhile = (detail: string) =>
+  `the runtime folder changed while this build ran (${detail})`;
+
+const changed = (detail: string) => new ReleaseError(`${changedWhile(detail)}; build again`);
+
+/** What differs between the files a build read and the files a folder holds now, in words; null when nothing does. */
+function fileChanges(read: readonly string[], now: readonly string[]): string | null {
+  const had = new Set(read);
+  const has = new Set(now);
+  const added = now.filter((file) => !had.has(file));
+  const removed = read.filter((file) => !has.has(file));
+  const parts = [
+    ...(added.length > 0 ? [`added ${shown(added)}`] : []),
+    ...(removed.length > 0 ? [`removed ${shown(removed)}`] : []),
+  ];
+  return parts.length > 0 ? `its files changed: ${parts.join('; ')}` : null;
 }
 
 /**
- * Replace the runtime folder by the checked tree without ever writing into the live files. The
- * tree is copied as fresh files into `<runtime>.next-<token>` and verified against its manifest;
- * the live manifest must still be the one the build started from; then the folders are swapped
- * with two renames, and the old generation is put back if the second one fails. A failure before
- * the swap leaves the runtime folder exactly as it was. The guard reads the live manifest and then
- * swaps, so two promotions in the same instant are not excluded: it catches the build that lost
- * the race by minutes, not by microseconds.
+ * Whether the generation a promotion took is what the build read: a real folder of regular files
+ * with the same names and the same manifest. The answer is what is different, or null. The asset
+ * files themselves are not hashed again.
+ */
+async function examine(taken: string, assembly: Assembly): Promise<string | null> {
+  try {
+    if (!(await lstat(taken)).isDirectory()) return 'it is not a real folder now';
+    const { files, odd } = await listFiles(taken);
+    if (odd.length > 0) return `it now holds entries that are not regular files: ${shown(odd)}`;
+    const differences = fileChanges(assembly.baseFiles ?? [], files);
+    if (differences) return differences;
+    if (assembly.baseSha256 !== null) {
+      const bytes = await diskReader(taken)(MANIFEST_NAME);
+      if (bytes === null || sha256Hex(bytes) !== assembly.baseSha256) return 'its manifest changed';
+    }
+    return null;
+  } catch (error) {
+    return `it could not be read (${reason(error)})`;
+  }
+}
+
+/** Move the generation a promotion took back; when that fails, `message` says where it is and how to move it back. */
+async function putBack(
+  previous: string,
+  runtime: string,
+  message: (why: string) => string,
+): Promise<void> {
+  try {
+    await rename(previous, runtime);
+  } catch (error) {
+    throw new ReleaseError(message(reason(error)));
+  }
+}
+
+/**
+ * Replace the runtime folder by the checked tree without writing into a live file and without
+ * deleting anything the build did not read. The tree is copied as fresh files into
+ * `<runtime>.next-<token>` and verified against its manifest. Then the runtime folder is taken by
+ * renaming it to `<runtime>.previous-<token>`, which only one promotion can do, and what was taken
+ * must be exactly what the build read (the same files, the same manifest). If it is not, it is put
+ * back and the promotion is refused, naming what changed. Otherwise the new folder is renamed into
+ * place and the old generation removed; if that rename fails, the old generation is put back. A
+ * failure before the take leaves the runtime folder as it was. The bytes of the asset files of the
+ * taken generation are not hashed again, so a file rewritten in place between the build's read and
+ * the take is not noticed.
  */
 export async function promoteTree(
   tree: string,
@@ -179,6 +273,7 @@ export async function promoteTree(
         'run assets:check, then delete it or move it back, and build again',
     );
   }
+  await requireTree(tree);
   const { files, odd } = await listFiles(tree);
   if (odd.length > 0) {
     throw new ReleaseError(`the tree holds entries that are not regular files (${shown(odd)})`);
@@ -187,7 +282,7 @@ export async function promoteTree(
   const token = randomBytes(4).toString('hex');
   const next = `${runtime}${NEXT}${token}`;
   const previous = `${runtime}${PREVIOUS}${token}`;
-  let replaced: boolean;
+  let taken = false;
   try {
     await copyFresh(tree, next, files);
     const problems = await verifyFiles(next, assembly.manifest);
@@ -201,30 +296,51 @@ export async function promoteTree(
       );
     }
 
-    replaced = await requireFolder(runtime);
-    const live = replaced ? (await readLive(runtime)).sha256 : null;
-    if (live !== assembly.baseSha256) {
-      throw new ReleaseError('the runtime folder changed while this build ran; build again');
+    const existed = await requireFolder(runtime);
+    if (existed && assembly.baseFiles === null) {
+      throw changed('it did not exist when the build started');
     }
-    if (replaced) await rename(runtime, previous);
+    if (!existed && assembly.baseFiles !== null) throw changed('it was removed');
+    if (existed) {
+      try {
+        await rename(runtime, previous);
+      } catch (error) {
+        if (codeOf(error) === 'ENOENT') throw changed('it was removed');
+        throw error;
+      }
+      taken = true;
+      const problem = await examine(previous, assembly);
+      if (problem !== null) {
+        await putBack(
+          previous,
+          runtime,
+          (why) =>
+            `${changedWhile(problem)}, and the old generation could not be put back: ` +
+            `it is at ${previous} (${why}); move it back to ${runtime}`,
+        );
+        throw changed(problem);
+      }
+    }
     try {
       await rename(next, runtime);
     } catch (error) {
-      if (!replaced) throw error;
-      try {
-        await rename(previous, runtime);
-      } catch (restoreError) {
-        throw new ReleaseError(
-          `could not move the new runtime folder into place (${reason(error)}) and could not put ` +
-            `the old one back: it is at ${previous} (${reason(restoreError)}); move it back to ${runtime}`,
+      if (taken) {
+        await putBack(
+          previous,
+          runtime,
+          (why) =>
+            `could not move the new runtime folder into place (${reason(error)}) and could not put ` +
+            `the old one back: it is at ${previous} (${why}); move it back to ${runtime}`,
         );
+      } else if (codeOf(error) === 'ENOTEMPTY' || codeOf(error) === 'EEXIST') {
+        throw changed('another promotion installed one first');
       }
       throw error;
     }
   } finally {
     await rm(next, { recursive: true, force: true });
   }
-  if (replaced) {
+  if (taken) {
     try {
       await rm(previous, { recursive: true, force: true });
     } catch (error) {

@@ -93,6 +93,39 @@ export function checkMaterialSlots(file: MaterialsFile): string[] {
 }
 
 /**
+ * G8 (textures in the glTF): every material a primitive uses binds a baseColor, a
+ * metallicRoughness, a normal and an occlusion texture, or the finished pack draws it flat. One
+ * finding per material, naming what is missing in that order. A primitive without a material, or
+ * with one that does not exist, is left to the binding check. Whether a tint mask is bound cannot
+ * be told from the glTF (it is a custom slot), so it stays with the materials file.
+ */
+export function checkMaterialTextures(json: GltfJson): string[] {
+  const materials = json.materials ?? [];
+  const used = new Set<number>();
+  for (const mesh of json.meshes ?? []) {
+    for (const primitive of mesh.primitives) {
+      if (primitive.material !== undefined) used.add(primitive.material);
+    }
+  }
+  const findings: string[] = [];
+  for (const [index, material] of materials.entries()) {
+    if (!used.has(index)) continue;
+    const missing = [
+      ['baseColor', material.pbrMetallicRoughness?.baseColorTexture],
+      ['metallicRoughness', material.pbrMetallicRoughness?.metallicRoughnessTexture],
+      ['normal', material.normalTexture],
+      ['occlusion', material.occlusionTexture],
+    ].flatMap(([slot, texture]) => (texture ? [] : [slot]));
+    if (missing.length > 0) {
+      findings.push(
+        `material "${material.name ?? index}" has no ${missing.join(', ')} texture${missing.length > 1 ? 's' : ''}`,
+      );
+    }
+  }
+  return findings;
+}
+
+/**
  * G8 (bindings): every primitive names a material that exists. A primitive without one is drawn
  * with the default white material and is invisible to the map and density gates.
  */

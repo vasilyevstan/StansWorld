@@ -1,5 +1,12 @@
 import type { Document, Skin } from '@gltf-transform/core';
-import { type GltfJson, findNodes, nodeName, nodesOf, parentMap } from '../gltfJson';
+import {
+  type GltfJson,
+  type GltfPrimitive,
+  findNodes,
+  nodeName,
+  nodesOf,
+  parentMap,
+} from '../gltfJson';
 import { type LodBand, bandOfNode } from '../lod';
 
 export interface RigJoint {
@@ -58,11 +65,53 @@ export function rigFromDocument(doc: Document, lods: RigContract['lods'] = {}): 
   };
 }
 
+const UNSIGNED_BYTE = 5121;
+const UNSIGNED_SHORT = 5123;
+const FLOAT = 5126;
+
+/**
+ * What the joints and the weights of one primitive are stored as, and that there is one of each
+ * per position. An accessor that does not exist is left to the shape gate.
+ */
+function influenceFindings(json: GltfJson, primitive: GltfPrimitive): string[] {
+  const accessors = json.accessors ?? [];
+  const at = (attribute: string) => {
+    const index = primitive.attributes[attribute];
+    return index === undefined ? undefined : accessors[index];
+  };
+  const positions = at('POSITION')?.count;
+  const findings: string[] = [];
+  const joints = at('JOINTS_0');
+  const weights = at('WEIGHTS_0');
+  if (joints) {
+    const indexType =
+      joints.componentType === UNSIGNED_BYTE || joints.componentType === UNSIGNED_SHORT;
+    if (joints.type !== 'VEC4' || !indexType || joints.normalized === true) {
+      findings.push('JOINTS_0 must be VEC4 of unsigned bytes or shorts, not normalised');
+    }
+    if (positions !== undefined && joints.count !== positions) {
+      findings.push(`JOINTS_0 has ${joints.count} elements for ${positions} positions`);
+    }
+  }
+  if (weights) {
+    const integers =
+      weights.componentType === UNSIGNED_BYTE || weights.componentType === UNSIGNED_SHORT;
+    const weightType = weights.componentType === FLOAT || (integers && weights.normalized === true);
+    if (weights.type !== 'VEC4' || !weightType) {
+      findings.push('WEIGHTS_0 must be VEC4 of floats or normalised unsigned bytes or shorts');
+    }
+    if (positions !== undefined && weights.count !== positions) {
+      findings.push(`WEIGHTS_0 has ${weights.count} elements for ${positions} positions`);
+    }
+  }
+  return findings;
+}
+
 /**
  * G5 on glTF JSON (build time and committed files): the joints exist once with the contract's
  * hierarchy, every LOD mesh is skinned with exactly its band's joints in contract order and at
- * most four influences, no mesh is shared between bands, and every animation track is aimed at a
- * rig joint.
+ * most four influences, the joints and weights are stored as the runtime reads them, no mesh is
+ * shared between bands, and every animation track is aimed at a rig joint.
  */
 export function checkRigStructure(json: GltfJson, contract: RigContract): string[] {
   const findings = new Set<string>();
@@ -114,6 +163,8 @@ export function checkRigStructure(json: GltfJson, contract: RigContract): string
       if (attributes.some((attribute) => /^(JOINTS|WEIGHTS)_[1-9]/.test(attribute))) {
         findings.add(`"${name}" has more than four influences per vertex`);
       }
+      for (const message of influenceFindings(json, primitive))
+        findings.add(`"${name}": ${message}`);
     }
   });
   // Joint indices are rewritten per band, so two bands cannot share the data that holds them.

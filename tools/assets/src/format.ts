@@ -1,4 +1,6 @@
+import { constants as bufferConstants } from 'node:buffer';
 import path from 'node:path';
+import { zstdDecompressSync } from 'node:zlib';
 import {
   KHR_DF_MODEL_ETC1S,
   KHR_DF_MODEL_UASTC,
@@ -10,6 +12,7 @@ import {
   VK_FORMAT_UNDEFINED,
   read,
 } from 'ktx-parse';
+import { MeshoptDecoder } from 'meshoptimizer';
 import type { GltfJson, GltfTextureInfo } from './gltfJson';
 import { checkGltfShape, isEntry } from './gltfShape';
 import { sha256Hex } from './maps';
@@ -43,7 +46,58 @@ export interface KtxInfo {
   transfer: Transfer;
 }
 
-/** G11 on one KTX2 file: Basis Universal only, 2D, complete mip chain, sizes a multiple of 4. */
+/** The length of one side of a mip level. */
+const levelSide = (side: number, level: number) => Math.max(1, Math.floor(side / 2 ** level));
+
+const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/**
+ * G11 on the data of a UASTC file: every level holds the 16-byte blocks its mip needs, stored as
+ * they are or in one Zstandard frame that decompresses to exactly the length the header declares.
+ * An empty level is reported where levels are counted, and the payload of a BasisLZ (ETC1S) file
+ * is left to the transcoder (M1c).
+ */
+function checkUastcLevels(container: ReturnType<typeof read>, findings: string[]): void {
+  const zstd = container.supercompressionScheme === KHR_SUPERCOMPRESSION_ZSTD;
+  container.levels.forEach((level, index) => {
+    const stored = level.levelData.byteLength;
+    if (stored === 0) return;
+    const across = levelSide(container.pixelWidth, index);
+    const down = levelSide(container.pixelHeight, index);
+    const needed = Math.ceil(across / 4) * Math.ceil(down / 4) * 16;
+    const texels = `${across}x${down} texels need ${needed} bytes of UASTC blocks`;
+    const declared = level.uncompressedByteLength;
+    if (!zstd) {
+      if (stored !== needed)
+        findings.push(`has ${stored} bytes in mip level ${index}, but its ${texels}`);
+      if (declared !== stored) {
+        findings.push(
+          `declares ${declared} uncompressed bytes for mip level ${index} but stores ${stored}`,
+        );
+      }
+      return;
+    }
+    if (declared !== needed)
+      findings.push(`declares ${declared} bytes for mip level ${index}, but its ${texels}`);
+    try {
+      const limit = Math.min(Math.max(declared, 1), bufferConstants.MAX_LENGTH);
+      const unpacked = zstdDecompressSync(level.levelData, { maxOutputLength: limit });
+      if (unpacked.byteLength !== declared) {
+        findings.push(
+          `mip level ${index} decompresses to ${unpacked.byteLength} bytes, not the ${declared} it declares`,
+        );
+      }
+    } catch (error) {
+      findings.push(
+        (error as NodeJS.ErrnoException | undefined)?.code === 'ERR_BUFFER_TOO_LARGE'
+          ? `mip level ${index} decompresses to more than the ${declared} bytes it declares`
+          : `mip level ${index} is not a valid Zstandard frame (${reason(error)})`,
+      );
+    }
+  });
+}
+
+/** G11 on one KTX2 file: Basis Universal only, 2D, complete mip chain, sizes a multiple of 4, and UASTC levels that hold what their mip needs. */
 export function inspectKtx2(bytes: Uint8Array): { info: KtxInfo | null; findings: string[] } {
   let container;
   try {
@@ -59,6 +113,7 @@ export function inspectKtx2(bytes: Uint8Array): { info: KtxInfo | null; findings
     findings.push(`has a plain vkFormat (${container.vkFormat}); only Basis Universal is allowed`);
   }
   let model: KtxInfo['model'] | null = null;
+  let uastcData = false;
   if (descriptor?.colorModel === KHR_DF_MODEL_ETC1S) {
     model = 'etc1s';
     if (container.supercompressionScheme !== KHR_SUPERCOMPRESSION_BASISLZ) {
@@ -69,6 +124,8 @@ export function inspectKtx2(bytes: Uint8Array): { info: KtxInfo | null; findings
     const scheme = container.supercompressionScheme;
     if (scheme !== KHR_SUPERCOMPRESSION_NONE && scheme !== KHR_SUPERCOMPRESSION_ZSTD) {
       findings.push(`is UASTC with supercompression scheme ${scheme}, expected none or zstd`);
+    } else {
+      uastcData = true;
     }
   } else {
     findings.push(`has colour model ${descriptor?.colorModel}, expected ETC1S or UASTC`);
@@ -97,6 +154,7 @@ export function inspectKtx2(bytes: Uint8Array): { info: KtxInfo | null; findings
   }
   const empty = container.levels.findIndex((level) => level.levelData.byteLength === 0);
   if (empty >= 0) findings.push(`has no data in mip level ${empty}`);
+  if (uastcData && width >= 1 && height >= 1) checkUastcLevels(container, findings);
   const info =
     model && transfer ? { width, height, levels: container.levels.length, model, transfer } : null;
   return { info, findings };
@@ -145,6 +203,17 @@ function isMeshoptFallback(buffer: NonNullable<GltfJson['buffers']>[number]): bo
   return buffer.uri === undefined && extension?.fallback === true;
 }
 
+/** The fields of EXT_meshopt_compression a decoder reads; the shape gate has checked their types. */
+interface MeshoptView {
+  buffer: number;
+  byteOffset?: number;
+  byteLength: number;
+  byteStride: number;
+  count: number;
+  mode: 'ATTRIBUTES' | 'TRIANGLES' | 'INDICES';
+  filter?: 'NONE' | 'OCTAHEDRAL' | 'QUATERNION' | 'EXPONENTIAL';
+}
+
 /** G11 on one runtime pack: a .gltf with external buffers and external, content-hashed .ktx2 textures. */
 export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Promise<PackCheck> {
   const findings: string[] = [];
@@ -191,6 +260,9 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
   }
 
   const fallbacks = new Set<number>();
+  // The bytes of each stored buffer whose file is at least as long as declared; a shorter file is
+  // reported by its length alone, because cutting it short is what damaged everything in it.
+  const stored = new Map<number, Uint8Array>();
   for (const [index, buffer] of (json.buffers ?? []).entries()) {
     if (isMeshoptFallback(buffer)) {
       fallbacks.add(index);
@@ -212,7 +284,7 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
       fail(
         `buffer file ${file} has ${data.byteLength} bytes, but buffer ${index} declares ${buffer.byteLength}`,
       );
-    }
+    } else stored.set(index, data);
   }
   // The fallback has no data, so every view over it must be compressed, and the compressed bytes
   // must come from a stored buffer.
@@ -225,6 +297,28 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
       fail(
         `buffer view ${index} takes its compressed data from the fallback buffer, which is not stored`,
       );
+    }
+  }
+  // The decoder is the oracle: data that a loader could not decode is not a release candidate,
+  // whatever its hash says. The shape gate has already vouched for the fields read here.
+  await MeshoptDecoder.ready;
+  for (const [index, view] of (json.bufferViews ?? []).entries()) {
+    const compressed = view.extensions?.EXT_meshopt_compression as MeshoptView | undefined;
+    const data = compressed === undefined ? undefined : stored.get(compressed.buffer);
+    if (!compressed || !data) continue;
+    try {
+      const { count, byteStride, mode, filter = 'NONE' } = compressed;
+      const start = compressed.byteOffset ?? 0;
+      MeshoptDecoder.decodeGltfBuffer(
+        new Uint8Array(count * byteStride),
+        count,
+        byteStride,
+        data.subarray(start, start + compressed.byteLength),
+        mode,
+        filter,
+      );
+    } catch (error) {
+      fail(`buffer view ${index}: the compressed data does not decode (${reason(error)})`);
     }
   }
 

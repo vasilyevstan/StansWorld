@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   type Document,
@@ -142,9 +142,9 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
   const { stageDir, stem, outDir, pack, checks } = options;
   const gltfPath = `${pack}.gltf`;
   const io = await createIO();
-  const doc = await io.read(path.join(stageDir, `${stem}.glb`));
+  const doc = await io.readBinary(await readInside(stageDir, `${stem}.glb`));
   const materials = parseMaterials(
-    JSON.parse(await readFile(path.join(stageDir, `${stem}.materials.json`), 'utf8')),
+    JSON.parse(new TextDecoder().decode(await readInside(stageDir, `${stem}.materials.json`))),
   );
   const findings: string[] = [...checkMaterialSlots(materials)];
 

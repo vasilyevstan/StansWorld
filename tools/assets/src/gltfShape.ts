@@ -16,6 +16,9 @@ const TYPE_COMPONENTS = new Map([
   ['MAT4', 16],
 ]);
 const MAX_FINDINGS = 20;
+const MESHOPT_MODES = ['ATTRIBUTES', 'TRIANGLES', 'INDICES'];
+const MESHOPT_FILTERS = ['NONE', 'OCTAHEDRAL', 'QUATERNION', 'EXPONENTIAL'];
+const ANIMATION_PATHS = ['translation', 'rotation', 'scale', 'weights'];
 
 type Entry = Record<string, unknown>;
 
@@ -139,6 +142,7 @@ export function checkGltfShape(json: unknown): string[] {
     if (isEntry(compressed)) {
       const { buffer, byteOffset, byteLength } = compressed;
       range(`${where} (compressed data)`, buffer, byteOffset, byteLength);
+      checkCompressedView(where, view, compressed, findings);
     }
   });
 
@@ -151,6 +155,11 @@ export function checkGltfShape(json: unknown): string[] {
     const components = TYPE_COMPONENTS.get(accessor.type as string);
     if (!component) findings.push(`${where} needs a valid componentType`);
     if (!components) findings.push(`${where} needs a valid type`);
+    if (accessor.sparse !== undefined) {
+      findings.push(`${where} uses sparse storage, which this pipeline does not support`);
+    }
+    const wholeOffset = accessor.byteOffset === undefined || isCount(accessor.byteOffset);
+    if (!wholeOffset) findings.push(`${where} has a byteOffset that is not a whole number`);
     reference(where, 'buffer view', accessor.bufferView, views.length);
     const view = isCount(accessor.bufferView) ? views[accessor.bufferView] : undefined;
     if (!view || !component || !components) return;
@@ -211,6 +220,8 @@ export function checkGltfShape(json: unknown): string[] {
 
   animations.forEach((animation, index) => {
     const where = `animation ${index}`;
+    if (!Array.isArray(animation.samplers)) findings.push(`${where}: samplers must be a list`);
+    if (!Array.isArray(animation.channels)) findings.push(`${where}: channels must be a list`);
     const samplers: unknown[] = Array.isArray(animation.samplers) ? animation.samplers : [];
     samplers.forEach((sampler, at) => {
       if (!isEntry(sampler)) return;
@@ -223,9 +234,14 @@ export function checkGltfShape(json: unknown): string[] {
       if (!isEntry(channel)) return;
       const place = `${where} channel ${at}`;
       reference(place, 'sampler', channel.sampler, samplers.length, true);
+      if (channel.target === undefined) findings.push(`${place}: target is missing`);
       object(place, 'target', channel.target);
       if (isEntry(channel.target)) {
         reference(place, 'target node', channel.target.node, nodes.length);
+        const path = channel.target.path;
+        if (typeof path !== 'string' || !ANIMATION_PATHS.includes(path)) {
+          findings.push(`${place}: target path must be translation, rotation, scale or weights`);
+        }
       }
     });
   });
@@ -272,6 +288,72 @@ export function checkGltfShape(json: unknown): string[] {
     ...findings.slice(0, MAX_FINDINGS),
     `... and ${more} more finding${more === 1 ? '' : 's'} of this kind`,
   ];
+}
+
+/**
+ * The rules of EXT_meshopt_compression on one view: what the decoder needs to read the data (a
+ * count, a stride, a mode, a filter that exists) and what the view that stands for the decoded
+ * bytes has to be (the same stride, count times stride long). The rules of a mode are judged only
+ * when the fields they read are valid, so one mistake is one finding.
+ */
+function checkCompressedView(
+  where: string,
+  view: Entry,
+  compressed: Entry,
+  findings: string[],
+): void {
+  const place = `${where} (compressed data)`;
+  const { count, byteStride, mode, filter } = compressed;
+  const validCount = isCount(count) && count > 0;
+  const validStride = isCount(byteStride) && byteStride > 0;
+  const validMode = typeof mode === 'string' && MESHOPT_MODES.includes(mode);
+  const validFilter =
+    filter === undefined || (typeof filter === 'string' && MESHOPT_FILTERS.includes(filter));
+  if (!validCount) findings.push(`${place} needs a count above zero`);
+  if (!validStride) findings.push(`${place} needs a byteStride above zero`);
+  if (!validMode) findings.push(`${place} needs a mode of ATTRIBUTES, TRIANGLES or INDICES`);
+  if (!validFilter) {
+    findings.push(`${place} has a filter that is not NONE, OCTAHEDRAL, QUATERNION or EXPONENTIAL`);
+  }
+
+  if (validCount && validStride) {
+    if (view.byteStride !== undefined && view.byteStride !== byteStride) {
+      findings.push(
+        `${where}: byteStride ${String(view.byteStride)} differs from the ${byteStride} of its compressed data`,
+      );
+    }
+    const decoded = count * byteStride;
+    if (isCount(view.byteLength) && view.byteLength > 0 && view.byteLength !== decoded) {
+      findings.push(
+        `${where}: byteLength ${view.byteLength} must be count ${count} times byteStride ${byteStride} (${decoded} bytes)`,
+      );
+    }
+  }
+
+  if (!validMode || !validStride) return;
+  if (mode === 'ATTRIBUTES') {
+    if (byteStride % 4 !== 0 || byteStride > 256) {
+      findings.push(
+        `${place}: byteStride ${byteStride} must be a multiple of 4 and at most 256 for ATTRIBUTES`,
+      );
+    }
+    if (filter === 'OCTAHEDRAL' && byteStride !== 4 && byteStride !== 8) {
+      findings.push(`${place}: byteStride ${byteStride} must be 4 or 8 for the OCTAHEDRAL filter`);
+    }
+    if (filter === 'QUATERNION' && byteStride !== 8) {
+      findings.push(`${place}: byteStride ${byteStride} must be 8 for the QUATERNION filter`);
+    }
+    return;
+  }
+  if (byteStride !== 2 && byteStride !== 4) {
+    findings.push(`${place}: byteStride ${byteStride} must be 2 or 4 for ${mode}`);
+  }
+  if (mode === 'TRIANGLES' && validCount && count % 3 !== 0) {
+    findings.push(`${place}: count ${count} must be a multiple of 3 for TRIANGLES`);
+  }
+  if (validFilter && filter !== undefined && filter !== 'NONE') {
+    findings.push(`${place}: filter ${String(filter)} only applies to ATTRIBUTES`);
+  }
 }
 
 /** The nodes form disjoint trees: one parent at most, and nobody is its own ancestor. */

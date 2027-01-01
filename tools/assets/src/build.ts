@@ -3,7 +3,7 @@ import path from 'node:path';
 import { format, resolveConfig } from 'prettier';
 import { runBlender } from './blender';
 import { checkRuntimeAssets } from './check';
-import { diskReader, replaceFile } from './files';
+import { diskReader, readInside, replaceFile } from './files';
 import { checkRuntimePack } from './format';
 import { rigFromDocument } from './gates/rig';
 import { parseRigContract } from './gates/rigContract';
@@ -103,7 +103,9 @@ export async function buildTarget(
 export async function rigBaseline(target: Target, environment: BuildEnvironment): Promise<string> {
   const { runDir, stageDir } = await runBlenderStage(target, environment);
   try {
-    const document = await (await createIO()).read(path.join(stageDir, `${target.stem}.glb`));
+    const document = await (
+      await createIO()
+    ).readBinary(await readInside(stageDir, `${target.stem}.glb`));
     const rig = rigFromDocument(document, target.rigLods);
     const json = JSON.stringify(rig);
     try {

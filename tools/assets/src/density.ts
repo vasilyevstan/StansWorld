@@ -104,19 +104,24 @@ export function measureDensity(
   return found;
 }
 
+/**
+ * The density rules of a pack. The band of a measurement is the band of its node's name, not the
+ * one the manifest records: a recorded value must not decide which minimum applies.
+ */
 export function judgeDensity(
   measurements: readonly DensityMeasurement[],
   rules: readonly DensityRule[],
 ): string[] {
   const findings: string[] = [];
   for (const measured of measurements) {
-    if (!measured.band) continue;
+    const band = bandOfNode(measured.node);
+    if (!band) continue;
     for (const rule of rules) {
-      const min = rule.material.test(measured.material) ? rule.min[measured.band] : undefined;
+      const min = rule.material.test(measured.material) ? rule.min[band] : undefined;
       if (min !== undefined && measured.pxPerMetre < min) {
         findings.push(
           `"${measured.node}" material "${measured.material}": ${measured.pxPerMetre} px/m is ` +
-            `below the ${min} px/m minimum for ${measured.band}`,
+            `below the ${min} px/m minimum for ${band}`,
         );
       }
     }
@@ -127,6 +132,7 @@ export function judgeDensity(
 /**
  * A rule that matches nothing judges nothing: without this, a pack that lost every measurement, or
  * a band no primitive is in, passes {@link judgeDensity}. Run it once the measurements could be made.
+ * A measurement counts for the band of its node's name, whatever band the manifest records.
  */
 export function checkDensityCoverage(
   measurements: readonly DensityMeasurement[],
@@ -136,7 +142,7 @@ export function checkDensityCoverage(
   for (const rule of rules) {
     for (const [band, min] of Object.entries(rule.min)) {
       const seen = measurements.some(
-        (measured) => measured.band === band && rule.material.test(measured.material),
+        (measured) => bandOfNode(measured.node) === band && rule.material.test(measured.material),
       );
       if (min !== undefined && !seen) {
         findings.push(
@@ -150,8 +156,10 @@ export function checkDensityCoverage(
 }
 
 /**
- * The recorded measurements must describe the pack: one per primitive, by node and material name.
- * A manifest edited to hold fewer, more or other measurements than the pack has surfaces fails.
+ * The recorded measurements must describe the pack: one per primitive, by node and material name,
+ * each with the band its node's name gives (none for a node outside the LOD naming). A manifest
+ * edited to hold fewer, more or other measurements than the pack has surfaces, or a band other
+ * than the name's, fails.
  */
 export function reconcileDensity(
   json: GltfJson,
@@ -187,5 +195,15 @@ export function reconcileDensity(
       );
     }
   }
-  return findings;
+  const bands = new Set<string>();
+  for (const measured of measurements) {
+    const named = bandOfNode(measured.node);
+    if (measured.band !== named) {
+      bands.add(
+        `"${measured.node}" material "${measured.material}": the manifest records band ` +
+          `${measured.band ?? 'none'}, but the node name says ${named ?? 'none'}`,
+      );
+    }
+  }
+  return [...findings, ...bands];
 }
