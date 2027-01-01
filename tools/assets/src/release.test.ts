@@ -4,6 +4,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rename,
@@ -50,10 +51,12 @@ import {
 
 // A promotion is a few renames and one removal; a test makes one of them fail and lets every other call through.
 // The order in which a disk lists a folder is the disk's business, so a test can reverse it.
+// What an open rejected with can be read back, to see that it is passed on as it is.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    open: vi.fn(actual.open),
     readdir: vi.fn(actual.readdir),
     rename: vi.fn(actual.rename),
     rm: vi.fn(actual.rm),
@@ -75,6 +78,7 @@ beforeEach(async () => {
   scratch = await mkdtemp(path.join(os.tmpdir(), 'sw-release-'));
 });
 afterEach(async () => {
+  vi.mocked(open).mockReset();
   vi.mocked(readdir).mockReset();
   vi.mocked(rename).mockReset();
   vi.mocked(rm).mockReset();
@@ -691,6 +695,23 @@ describe('a file that is replaced after its folder was listed', () => {
     await symlink(target, file);
   }
 
+  /** What opening `file` failed with, as the code under test received it. */
+  function openRejection(file: string): unknown {
+    const { calls, settledResults } = vi.mocked(open).mock;
+    const call = calls.findIndex(
+      ([target], index) => target === file && settledResults[index]?.type === 'rejected',
+    );
+    expect(call, `opening ${file} never failed`).toBeGreaterThanOrEqual(0);
+    return settledResults[call]?.value;
+  }
+
+  /** The `cause` of the error a refusal ends with. */
+  const causeOf = (refused: Promise<unknown>) =>
+    refused.then(
+      () => undefined,
+      (error: { cause?: unknown }) => error.cause,
+    );
+
   /** What `action` answered, and whether it had to be freed from waiting for a writer. */
   const watched = (action: () => Promise<unknown>) =>
     runWatched(
@@ -747,6 +768,7 @@ describe('a file that is replaced after its folder was listed', () => {
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(ENOENT/);
     await expect(refused).rejects.toMatchObject({ cause: { code: 'ENOENT' } });
+    expect(await causeOf(refused)).toBe(openRejection(at('base', binOf(old.pack))));
   });
 
   // A link that took the place of a listed file is refused whatever it points at: what the copy
@@ -764,7 +786,7 @@ describe('a file that is replaced after its folder was listed', () => {
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(ELOOP/);
     await expect(refused).rejects.toMatchObject({ cause: { code: 'ELOOP' } });
-    await expect(refused).rejects.toHaveProperty('cause', expect.any(Error));
+    expect(await causeOf(refused)).toBe(openRejection(at('base', victim)));
     expect(await exists(at('tree', victim))).toBe(false);
   });
 
@@ -781,7 +803,7 @@ describe('a file that is replaced after its folder was listed', () => {
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/test\.bin cannot be copied \(ELOOP/);
     await expect(refused).rejects.toMatchObject({ cause: { code: 'ELOOP' } });
-    await expect(refused).rejects.toHaveProperty('cause', expect.any(Error));
+    expect(await causeOf(refused)).toBe(openRejection(at('tree', victim)));
     expect(await entries()).toEqual(['out', 'outside.bin', 'tree']);
   });
 
@@ -796,7 +818,7 @@ describe('a file that is replaced after its folder was listed', () => {
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/test\.bin cannot be copied \(ELOOP/);
     await expect(refused).rejects.toMatchObject({ cause: { code: 'ELOOP' } });
-    await expect(refused).rejects.toHaveProperty('cause', expect.any(Error));
+    expect(await causeOf(refused)).toBe(openRejection(at('out', victim)));
     expect(await exists(at('tree', victim))).toBe(false);
   });
 
