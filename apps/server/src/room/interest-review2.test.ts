@@ -621,6 +621,25 @@ describe('H9: a stale record keeps its owner for the wire order', () => {
 // are proven by mutation.
 
 describe('Z12: a takeover does not carry the old subscription over', () => {
+  it('the old sink receives nothing after a takeover; the new sink, which was sent S, gets exactly one FORGET', () => {
+    const s = fx.character(2, 'S', OLD + 1, centre.z);
+    start();
+    const first = joinAt(1, 901);
+    expect(sleepersOf(first.take()).map((x) => x.id)).toEqual([s.id]);
+    const second = watcher(1, 901, OLD, centre.z);
+    interest.attach(second.viewer, second.session, 'takeover');
+    expect(sleepersOf(second.take()).map((x) => x.id)).toEqual([s.id]);
+    fx.clock.advance(fx.room.config.ttlMs);
+    mono += 10_000;
+    interest.tick();
+    interest.forgotten([s.id], ForgetReason.expired);
+    expect(first.take()).toEqual([]);
+    expect(second.take()).toEqual([expiredForget(s.id)]);
+    interest.forgotten([s.id], ForgetReason.expired);
+    expect(first.take()).toEqual([]);
+    expect(second.take()).toEqual([]);
+  });
+
   it('a sleeper held only in a cell the new session never received is not forgotten to it', () => {
     const far = fx.character(2, 'Far', OLD + 128, centre.z);
     start();
