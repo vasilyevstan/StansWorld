@@ -316,6 +316,13 @@ to 8.4 ms, advance p99 up to 5.8 ms), with no periodic slow tick (the slowest ti
 the index modulo 50, so it is not the 5 s checkpoint). The gate therefore measures the server in its
 own process (`tests/integration/bot-remote-child.ts`), driven over IPC by the bots in the test
 process, with the same definition: the server times `advance` plus `flush` of each tick itself.
+The gate also runs alone: `npm run check` runs `test:integration` (everything except the gate file),
+then `test:tickgate` (the gate file only), so nothing else runs beside it. While it shared vitest's
+parallel workers with the other integration files, 17 of 20 CI jobs needed the rerun (first
+attempt p99 up to 14 ms, rerun at most 4.8 ms); alone, 1 of 20 did (first attempt p99 2.7-5.0 ms,
+median 3.3). The gate is never skipped, and `tickgate-split.test.ts` fails if the file is in both
+steps or in neither. The load gate waits (up to 240 s) for the one-minute load average to fall
+below 4 after the previous step; the runner showed at most 3.3.
 
 Negative controls that must fail their gate: bots that send nothing, a server build that ticks at
 20 Hz (the tick stamp advances twice as fast), and a codec that drops a record.

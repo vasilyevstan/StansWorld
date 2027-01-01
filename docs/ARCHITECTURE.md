@@ -298,7 +298,10 @@ rate is two-sided (within 15 % and at or below the budget) and records are count
 Every gate has a negative control that must fail it (`bot-gates-unit`, `bot-gates`, `bot-tick20`,
 `bot-tick-time`). The tick-time gate alone runs the server in a child process
 (`bot-remote-child.ts`, driven over IPC by `bot-remote.ts` with the same fences) so bot CPU and
-garbage are outside the measured tick. The measured figures are in `docs/PROTOCOL.md`.
+garbage are outside the measured tick, and it runs alone as its own vitest invocation
+(`npm run test:tickgate`, after `test:integration`, which excludes it): the gate measures on an
+otherwise idle machine because parallel vitest workers running other integration files inflated its
+first attempt. The measured figures are in `docs/PROTOCOL.md`.
 
 ## Toolchain
 
