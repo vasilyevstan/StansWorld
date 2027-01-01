@@ -36,7 +36,8 @@ can stay on loopback. `HOST=0.0.0.0` opens both to the LAN.
   client only reports movement, which the server validates.
 - **Shared deterministic packages.** `protocol`, `world` and `characters` are imported by both
   sides. Golden tests run the same values in Node and in Chromium.
-- **One injected seam.** Only the `Clock` is an interface, so tests control time. Room logic stays
+- **Injected time.** The `Clock` interface is the only time source, so tests control time (the purge
+  job also takes an injectable scheduler, and `createApp` takes its dependencies as arguments). Room logic stays
   in plain modules separate from `ws` and SQLite, so a later deployment adds an adapter instead of
   a redesign. Tests use the real `ws` and a temporary SQLite file, not fakes.
 - **Local first.** Nothing here deploys anywhere. Hosting is a later decision.
@@ -45,7 +46,7 @@ can stay on loopback. `HOST=0.0.0.0` opens both to the LAN.
 
 | Module               | Role                                                                                                                                                                                                                                                      |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clock.ts`           | `Clock { now() }` (wall-clock ms), the system clock and a controllable `TestClock`. The only seam.                                                                                                                                                        |
+| `clock.ts`           | `Clock { now() }` (wall-clock ms), the system clock and a controllable `TestClock`. The only time source.                                                                                                                                                 |
 | `config.ts`          | Environment: `HOST`, `PORT`, `WEB_PORT`, `PUBLIC_APP_URL`, `INACTIVE_TTL_MS`. Bad values stop startup.                                                                                                                                                    |
 | `store/`             | `node:sqlite` (`DatabaseSync`, WAL). Migrations by `PRAGMA user_version` with a file copy before each (after a WAL checkpoint; a blocked checkpoint aborts the migration). Players, characters, thumbs, meta; sleep, wake, checkpoint and crash recovery. |
 | `expiry.ts`          | `isExpired(now, lastActiveAt, ttlMs)` and the purge (boot and hourly, injectable scheduler).                                                                                                                                                              |

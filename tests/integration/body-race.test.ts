@@ -1,4 +1,4 @@
-import { request } from 'node:http';
+import { request, type ClientRequest } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakeWebp } from '../../apps/server/src/testing';
 import {
@@ -24,19 +24,24 @@ afterEach(() => h.close());
 
 // Resolves once the API has looked the character up for the first time. The handler does that
 // before it awaits the body, so afterwards the request is known to be parked on its body read.
-function firstLookup(id: number): Promise<void> {
+// `restore` puts the real lookup back, whether or not the lookup was ever seen.
+function firstLookup(id: number): { seen: Promise<void>; restore: () => void } {
   const store = h.store;
-  const original = store.getCharacter.bind(store);
-  return new Promise((resolve) => {
+  const original = store.getCharacter;
+  const restore = () => {
+    store.getCharacter = original;
+  };
+  const seen = new Promise<void>((resolve) => {
     store.getCharacter = (lookedUp) => {
-      const row = original(lookedUp);
+      const row = original.call(store, lookedUp);
       if (lookedUp === id) {
-        store.getCharacter = original;
+        restore();
         resolve();
       }
       return row;
     };
   });
+  return { seen, restore };
 }
 
 // Sends the headers and half of the body, waits until the server has passed its first row check,
@@ -51,8 +56,9 @@ async function sendWithPendingBody(
   between: () => void,
 ): Promise<{ status: number; json: unknown }> {
   const url = new URL(h.url(path));
-  const seen = firstLookup(id);
-  return new Promise((resolve, reject) => {
+  const { seen, restore } = firstLookup(id);
+  let pending: ClientRequest | undefined;
+  return new Promise<{ status: number; json: unknown }>((resolve, reject) => {
     const req = request(
       {
         host: url.hostname,
@@ -75,6 +81,7 @@ async function sendWithPendingBody(
         });
       },
     );
+    pending = req;
     req.on('error', reject);
     const half = Math.floor(body.length / 2);
     req.write(body.subarray(0, half));
@@ -84,6 +91,9 @@ async function sendWithPendingBody(
         req.end(body.subarray(half));
       })
       .catch(reject);
+  }).finally(() => {
+    restore();
+    pending?.destroy();
   });
 }
 
