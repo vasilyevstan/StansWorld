@@ -373,6 +373,32 @@ describe('a fault between the 101 and the accept callback', () => {
   });
 });
 
+describe('the commit marker belongs to each upgrade', () => {
+  it('after an upgrade that was accepted, a fault before the 101 still answers 500 and a fault after it still writes no HTTP', async () => {
+    const { client, ids } = await fx.player('Ada');
+    await join(await fx.connect(client), ids[0]);
+    vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementationOnce(() => {
+      throw new Error('handshake blew up');
+    });
+    expect(await tryUpgrade(fx.port, { origin: ORIGIN, cookie: client.cookie })).toEqual({
+      status: 500,
+    });
+    const sockets: Socket[] = [];
+    fx.app.server.on('upgrade', (_req, socket) => sockets.push(socket as Socket));
+    vi.spyOn(
+      WebSocket.prototype as unknown as { setSocket(): void },
+      'setSocket',
+    ).mockImplementationOnce(() => {
+      throw new Error('setSocket blew up');
+    });
+    const answer = await rawExchange(fx.port, { Origin: ORIGIN, Cookie: client.cookie });
+    expect(answer.startsWith('HTTP/1.1 101')).toBe(true);
+    expect(answer.match(/HTTP\/1\.1/g)).toHaveLength(1);
+    expect(sockets[0].destroyed).toBe(true);
+    expect(await health()).toBe(200);
+  });
+});
+
 describe('the failed-connect close fallback', () => {
   it('terminates a client that never answers the 1011 close at 2,000 ms, not before', async () => {
     const { client } = await fx.player('Ada');
@@ -482,6 +508,18 @@ describe('an HTTP handler that fails while answering ends the response', () => {
       return real.apply(this, args);
     });
     expect((await client.me()).status).toBe(500);
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    expect(unhandled).toEqual([]);
+    vi.restoreAllMocks();
+    expect(await health()).toBe(200);
+  });
+
+  it('destroys the response when even the 500 cannot be written', async () => {
+    const { client } = await fx.player('Ada');
+    vi.spyOn(ServerResponse.prototype, 'writeHead').mockImplementation(() => {
+      throw new Error('writeHead failed');
+    });
+    await expect(client.me()).rejects.toThrow();
     await new Promise<void>((resolve) => setTimeout(resolve, 50));
     expect(unhandled).toEqual([]);
     vi.restoreAllMocks();

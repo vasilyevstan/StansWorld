@@ -21,13 +21,14 @@ afterEach(async () => {
 });
 
 const noop: Scheduler = { every: () => ({ stop: () => undefined }) };
-const failingStop = (error: unknown): Scheduler => ({
-  every: () => ({
-    stop: () => {
-      throw error;
-    },
-  }),
-});
+// A timer handle that counts its stop() calls and can throw from them.
+const timer = (error?: Error) => {
+  const stop = vi.fn(() => {
+    if (error) throw error;
+  });
+  const scheduler: Scheduler = { every: () => ({ stop }) };
+  return { scheduler, stop };
+};
 
 async function start(schedulers: { purge?: Scheduler; net?: Scheduler } = {}): Promise<Composed> {
   tmp = makeTempDir('stop-');
@@ -54,28 +55,33 @@ const storeClosed = (a: Composed): boolean => {
 
 describe('a timer whose stop() throws does not leave the server half stopped', () => {
   it.each([
-    ['the purge timer', 'purge' as const],
-    ['the net timer', 'net' as const],
+    ['the purge timer', 'purge' as const, 'net' as const],
+    ['the net timer', 'net' as const, 'purge' as const],
   ])(
-    '%s: HTTP closes, the room shuts down, the store closes, stop() rejects with it',
-    async (_n, which) => {
-      const a = await start({ [which]: failingStop(new Error(`${which} stop failed`)) });
+    '%s: the other timer is still stopped, HTTP closes, the room shuts down, the store closes, stop() rejects with it',
+    async (_n, which, other) => {
+      const failing = timer(new Error(`${which} stop failed`));
+      const fine = timer();
+      const a = await start({ [which]: failing.scheduler, [other]: fine.scheduler });
       const shutdown = vi.spyOn(a.room, 'shutdown');
       const stopped = a.stop();
       await expect(stopped).rejects.toThrow(`${which} stop failed`);
       expect(a.stop()).toBe(stopped);
+      expect(failing.stop).toHaveBeenCalledTimes(1);
+      expect(fine.stop).toHaveBeenCalledTimes(1);
       expect(a.server.listening).toBe(false);
       expect(shutdown).toHaveBeenCalledTimes(1);
       expect(storeClosed(a)).toBe(true);
     },
   );
 
-  it('when both timers throw, the first one (purge) is the error reported', async () => {
-    const a = await start({
-      purge: failingStop(new Error('purge stop failed')),
-      net: failingStop(new Error('net stop failed')),
-    });
+  it('when both timers throw, both are stopped and the first one (purge) is the error reported', async () => {
+    const purge = timer(new Error('purge stop failed'));
+    const net = timer(new Error('net stop failed'));
+    const a = await start({ purge: purge.scheduler, net: net.scheduler });
     await expect(a.stop()).rejects.toThrow('purge stop failed');
+    expect(purge.stop).toHaveBeenCalledTimes(1);
+    expect(net.stop).toHaveBeenCalledTimes(1);
     expect(a.server.listening).toBe(false);
     expect(storeClosed(a)).toBe(true);
   });
