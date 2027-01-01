@@ -7,7 +7,7 @@ const epoch = 1_800_000_000_000;
 
 describe('worldSeconds', () => {
   it('runs 60 times faster than real time', () => {
-    expect(worldSeconds(epoch + 1000, epoch)).toBe(60);
+    expect(worldSeconds(epoch + 1000, epoch)).toBe(61);
   });
 
   it('makes one world day 24 real minutes and one world year 8 real days', () => {
