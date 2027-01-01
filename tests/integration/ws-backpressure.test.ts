@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dequantise, quantise, type ServerMessage } from '@stansworld/protocol';
 import { startWs, type WsClient, type WsFixture } from './ws-harness';
 
@@ -7,6 +7,7 @@ beforeEach(async () => {
   fx = await startWs();
 });
 afterEach(async () => {
+  vi.useRealTimers();
   await fx.stop();
 });
 
@@ -115,6 +116,8 @@ describe('a reader that stalls', { timeout: 90_000 }, () => {
     await join(ca, a.ids[0]);
     const infoA = () => fx.app.net.inspect().find((s) => s.owner === a.ids[0])!;
     await stall(ca, infoA, SOFT);
+    const session = [...fx.app.room.registeredSessions][0];
+    const disconnected = vi.spyOn(session, 'disconnected');
     ca.sendRaw(new Uint8Array(257));
     await fx.wait(() => fx.logs.some((l) => l.includes('socket error')), 'the server to refuse it');
     ca.socket.resume();
@@ -122,5 +125,23 @@ describe('a reader that stalls', { timeout: 90_000 }, () => {
     expect(ca.closeCode).toBe(1009);
     await fx.wait(() => fx.app.room.registeredSessions.size === 0, 'the session to end');
     await fx.wait(() => fx.app.net.inspect().length === 0, 'the entry to go');
+    expect(disconnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('an oversize frame on a backed-up socket whose client never reads is cut at 2,000 ms, not before', async () => {
+    const a = await fx.player('Stalled');
+    const ca = await fx.connect(a.client);
+    await join(ca, a.ids[0]);
+    const infoA = () => fx.app.net.inspect().find((s) => s.owner === a.ids[0])!;
+    await stall(ca, infoA, SOFT);
+    ca.sendRaw(new Uint8Array(257));
+    await fx.wait(() => fx.logs.some((l) => l.includes('socket error')), 'the server to refuse it');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // The fallback was armed at the error; it is the only timer the server holds for this socket.
+    vi.advanceTimersByTime(1_999);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fx.app.net.inspect()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    await fx.wait(() => fx.app.net.inspect().length === 0, 'the socket to be cut');
   });
 });

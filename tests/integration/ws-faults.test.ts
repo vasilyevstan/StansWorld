@@ -55,6 +55,17 @@ describe('the upgrade path contains its faults', () => {
     const c = await fx.connect(client);
     await join(c, ids[0]);
   });
+  it('a failing room.connect leaves no entry at once, even when the close never completes', async () => {
+    const { client } = await fx.player('Ada');
+    vi.spyOn(fx.app.room, 'connect').mockImplementationOnce(() => {
+      throw new Error('room down');
+    });
+    const close = vi.spyOn(WebSocket.prototype, 'close').mockImplementation(() => undefined);
+    await fx.connect(client);
+    await fx.wait(() => fx.logs.some((l) => l.includes('room down')), 'the failure to be logged');
+    expect(close).toHaveBeenCalledWith(1011);
+    expect(fx.app.net.inspect()).toEqual([]);
+  });
 });
 
 describe('a farewell that cannot be written', () => {
@@ -86,6 +97,22 @@ describe('a farewell that cannot be written', () => {
 });
 
 describe('stop always finishes its cleanup', () => {
+  it('when net.closeAll rejects, the store is still closed', async () => {
+    const { client, ids } = await fx.player('Ada');
+    const c = await fx.connect(client);
+    const { server, store, net } = fx.app;
+    vi.spyOn(net, 'closeAll').mockRejectedValueOnce(new Error('close failed'));
+    const stopped = fx.app.stop();
+    try {
+      await expect(stopped).rejects.toThrow('close failed');
+      expect(() => store.getCharacter(ids[0])).toThrow();
+    } finally {
+      c.socket.destroy();
+      server.closeAllConnections();
+      server.close();
+      fx.tmp.remove();
+    }
+  });
   it('when room.shutdown throws: sockets closed, HTTP stopped, store closed, the same rejection twice', async () => {
     const { client, ids } = await fx.player('Ada');
     const c = await fx.connect(client);
