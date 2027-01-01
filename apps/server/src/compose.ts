@@ -71,6 +71,8 @@ export function compose(options: ComposeOptions): Composed {
     allowedOrigins: config.allowedOrigins,
     ttlMs: config.inactiveTtlMs,
     limiters,
+    onCharacterChanged: (id) => room.refreshSleeper(id),
+    log,
   });
   const net = attachNet({
     server,
@@ -81,18 +83,24 @@ export function compose(options: ComposeOptions): Composed {
     scheduler: options.netScheduler,
     log,
   });
+  // Stop order: admissions and timers, then the room (BYE(restart), sleepers saved), then the
+  // sockets, then the HTTP server, and the store last. A second call returns the first one's result.
+  let stopping: Promise<void> | undefined;
+  const shutdown = async (): Promise<void> => {
+    purge.stop();
+    net.stop();
+    room.shutdown();
+    await net.closeAll();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.close();
+  };
   return {
     server,
     store,
     room,
     net,
     limiters,
-    stop: async () => {
-      purge.stop();
-      room.shutdown();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      store.close();
-    },
+    stop: () => (stopping ??= shutdown()),
   };
 }

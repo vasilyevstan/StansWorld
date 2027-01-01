@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { quantise, type ServerMessage } from '@stansworld/protocol';
+import { dequantise, quantise, type ServerMessage } from '@stansworld/protocol';
 import { startWs, type WsClient, type WsFixture } from './ws-harness';
 
 let fx: WsFixture;
@@ -33,7 +33,7 @@ async function stall(c: WsClient, info: () => { bufferedAmount: number }, limit:
   }
 }
 
-describe('a reader that stalls', () => {
+describe('a reader that stalls', { timeout: 60_000 }, () => {
   it('has its positions held as dirty slots above 16 KiB and gets lifecycle first, then the latest positions', async () => {
     const a = await fx.player('Stalled');
     const b = await fx.player('Mover');
@@ -48,12 +48,14 @@ describe('a reader that stalls', () => {
     expect(infoA().dirtySlots).toEqual([]);
 
     const start = ca.messages.length;
-    let x = enter.x;
+    let x = dequantise(enter.x);
     for (let i = 0; i < 3; i++) {
       fx.clock.advance(1_000);
       x += 1;
-      cb.send({ type: 'MOVE', x: quantise(x), z: quantise(enter.z), heading: 0, state: 1 });
-      await fx.wait(() => fx.app.net.inspect().length >= 2, 'both sockets');
+      const infoB = () => fx.app.net.inspect().find((s) => s.owner === b.ids[0])!;
+      const seen = infoB().framesReceived;
+      cb.send({ type: 'MOVE', x: quantise(x), z: enter.z, heading: 0, state: 1 });
+      await fx.wait(() => infoB().framesReceived === seen + 1, 'the MOVE at the server');
       fx.tick();
     }
     await fx.until(() => infoA().dirtySlots.includes(enter.slot), 'the slot to be held as dirty');

@@ -98,13 +98,14 @@ Rules the modules enforce:
 `Room` owns the slots (lowest free slot first; a `Map` by character id and by player), the awake
 characters, a `MoveValidator` per session and the checkpoint. It is driven only by calls:
 `connect(playerId, sink) -> Session`, `session.receive(frame)`, `session.disconnected()`,
-`room.advance(monotonicMs)` and `room.shutdown()`. The net layer (M2a-3d) owns the sockets and
-timers: it calls `advance` every tick and `disconnected()` after 45 s of silence (the 45 s is a net-layer target, implemented and measured in 3d). A `Sink` is
+`room.advance(monotonicMs)` and `room.shutdown()`. The net layer (`apps/server/src/net/`, M2a-3c) owns the sockets and
+timers: it calls `advance` every tick (10 Hz) and `disconnected()` for a socket that has sent no binary frame for 45 s (`>=`, checked on the tick). A `Sink` is
 `{ send(frame), close() }`; a sink that throws on `send` is treated as a disconnect.
 
 - **Session outbox.** Every reply is a typed message queued on the session and encoded with the real
-  codec when flushed (after each `receive` and at the end of `advance`). Tick framing and
-  backpressure (3c) replace `flush`, not the handlers.
+  codec when flushed (after each `receive` and at the end of `advance`), and the room hands each
+  flush to the sink as one frame. The net layer (3c) does not change the handlers: its sink only
+  collects those frames, and at each tick joins them into one WebSocket frame (see "The net layer").
 - **`advance(now)` order** (fixed): HELLO deadline (5 s), desync kick (5 s), idle and grace sleep
   (120 s, 15 s), checkpoint (5 s). Every boundary is `>=`. A value lower than an earlier one is
   clamped to it (high-water mark); invalid samples throw `ClockError` before any mutation (see the clock policy in PROTOCOL.md).
@@ -155,7 +156,7 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   from the store (created, renamed, re-looked, deleted): a missing row is FORGET deleted, an awake
   one FORGET woke, anything else is upserted. An expired row is never announced by a refresh (only
   the purge sends FORGET expired): a session that lists it keeps it, nobody new is told about it.
-  The HTTP API will call it in 3c. A CELL that
+  The HTTP API calls it (3c) after every successful POST, PATCH and DELETE of a character. A CELL that
   replaces a known cell is sent only from `advance`, at most once per 10 s per cell per session and
   only if its content changed; FORGET is immediate, only for ids the client was told about, and one
   per session even if the sleeper is held in two cells. A
@@ -209,8 +210,7 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   logs). A throwing listener cannot change what is delivered. Only for the SLEEP hooks does the
   order differ solely in what a logger sees of a queue at the instant a failing hook logs (the
   room's own hook logs before presence has queued its SLEEP); ordinary sleep delivery is unchanged.
-  Backpressure, tick framing
-  and the 256 KiB rule are 3c.
+  Tick framing, backpressure and the 256 KiB rule are the net layer (3c, below).
 - **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
   WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
 - **Sleep order** (commit, then notify). Save position and `last_active_at`, state asleep; queue SLEEP
@@ -230,6 +230,36 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
 - **Sharing with HTTP.** The room and the API take the same `Limiters`, so the appearance (4/s) and
   rename (1 per 10 s) buckets are one budget per player. An awake character cannot be edited or
   deleted over HTTP (409).
+
+## The net layer
+
+`apps/server/src/net/` is plain `ws` on the HTTP server `compose` builds (`noServer`, path `/ws`).
+
+- **Upgrade.** Refused before any WebSocket, with no socket created: 503 once `stop()` ran, 404 for
+  another path, 403 for an Origin outside `allowedOrigins` (a missing one too), 401 for a cookie
+  that is absent, malformed or unknown (identity.ts; there is no `?player=`). On accept:
+  `room.connect(playerId, sink)`.
+- **Input.** Binary frames go to `session.receive`; a text frame closes the socket (1003), a frame
+  over 256 B closes it (1009), a frame the room refuses ends as a closed socket. A close or error
+  becomes `session.disconnected()`; the 15 s grace is the room's.
+- **Timers.** One 10 Hz task (injectable `Scheduler`, like the purge) runs: the 45 s silence rule (a
+  socket with no binary frame for `>= 45 s` is terminated and reported), `room.advance(monotonic)`
+  (which also fires the 5 s HELLO deadline), then one frame per socket.
+- **Tick framing.** The sink only collects the room's per-operation frames. A server frame is its
+  messages back to back, so at the end of the tick each socket's frames are joined byte for byte
+  into one WebSocket frame (split between messages above 65,535 B) and nothing is sent when empty.
+  The room, and the bytes its per-operation frames have (3b-3 gates), do not change.
+- **Backpressure.** Above 16 KiB in `bufferedAmount`, UPDATE movers become a dirty-slot set (latest
+  mover per slot) and every other record is held in order. After the drain the held records go
+  first (slots are reused), then one UPDATE per tick stamp with the current positions. ENTER, LEAVE
+  and SLEEP of a slot drop its dirty entry. Above 256 KiB of `bufferedAmount` plus held bytes the
+  socket is terminated and treated as a disconnect.
+- **Closing.** `sink.close()` sends what is owed (held records and the BYE, no held positions) and
+  then closes the socket. `compose().stop()` refuses admissions, runs `room.shutdown()` (BYE(restart),
+  sleepers saved), closes every socket (terminating one that does not answer in 2 s), then the
+  HTTP server and the store; a second call returns the first call's result.
+- **HTTP wiring.** `onCharacterChanged` calls `room.refreshSleeper(id)` after a successful POST,
+  PATCH or DELETE of a character (a failing listener is logged, never an error answer).
 
 ## Toolchain
 

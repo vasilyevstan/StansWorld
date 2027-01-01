@@ -91,7 +91,7 @@ describe('the HTTP API tells the room about every character write', () => {
     const refused = await owner.client.send('PATCH', `/api/characters/${id}`, {
       body: { appearance: 'AAAA' },
     });
-    expect(refused.status).toBe(400);
+    expect(refused.status).toBe(422);
     fx.clock.advance(10_000);
     for (let i = 0; i < 3; i++) fx.tick();
     await fx.until(() => true);

@@ -132,7 +132,7 @@ async function walk(child: Child, client: Client, id: number): Promise<Live> {
 const roster = async (child: Child, client: Client) =>
   (await client.send('GET', '/api/me')).json.characters as {
     id: number;
-    state: number;
+    state: string;
     x: number;
     z: number;
   }[];
@@ -149,7 +149,7 @@ describe('the server process', () => {
     const live = await walk(first, client, id);
     const moved = welcomeOf(live);
     await until(
-      async () => live.messages.length > 0 && (await roster(first, client))[0].state === 1,
+      async () => live.messages.length > 0 && (await roster(first, client))[0].state === 'awake',
       'the character to be awake',
     );
     first.proc.kill('SIGTERM');
@@ -163,7 +163,7 @@ describe('the server process', () => {
     again.cookie = client.cookie;
     const [row] = await roster(second, again);
     expect(row.id).toBe(id);
-    expect(row.state).toBe(0);
+    expect(row.state).toBe('asleep');
     expect(row.x).toBeGreaterThan(dequantise(moved.spawnX));
     expect(quantise(row.z)).toBe(moved.spawnZ);
   }, 120_000);
@@ -197,7 +197,7 @@ describe('the server process', () => {
     const again = new Client(second.http);
     again.cookie = client.cookie;
     const [row] = await roster(second, again);
-    expect(row.state).toBe(0);
+    expect(row.state).toBe('asleep');
     expect(row.x).toBe(saved.x);
     expect(row.z).toBe(saved.z);
   }, 120_000);

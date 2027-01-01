@@ -12,7 +12,7 @@ export const WS_FRAME_MAX_BYTES = SERVER_FRAME_MAX_BYTES;
 export type Pressure = 'ok' | 'congested' | 'terminate';
 
 export function pressure(bufferedAmount: number, retainedBytes: number): Pressure {
-  void bufferedAmount;
-  void retainedBytes;
+  if (bufferedAmount + retainedBytes > HARD_BUFFER_BYTES) return 'terminate';
+  if (bufferedAmount > SOFT_BUFFER_BYTES) return 'congested';
   return 'ok';
 }

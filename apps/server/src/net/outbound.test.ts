@@ -71,12 +71,15 @@ describe('tick framing', () => {
   });
 
   it('splits only when a tick owes more than 65,535 bytes, between whole room frames', () => {
-    const big = Array.from({ length: 50 }, (_, i) => bigCell(i)); // about 32 KB each push
-    const out = outbound(big, big, big);
+    const big = Array.from({ length: 50 }, (_, i) => bigCell(i));
+    const out = outbound(big, big, big, big, big);
+    const total = 5 * frameOf(...big).length;
+    expect(total).toBeGreaterThan(SERVER_FRAME_MAX_BYTES);
+    expect(total).toBeLessThanOrEqual(2 * SERVER_FRAME_MAX_BYTES);
     const { frames } = out.flush(0);
     expect(frames).toHaveLength(2);
     for (const f of frames) expect(f.length).toBeLessThanOrEqual(SERVER_FRAME_MAX_BYTES);
-    expect(decodeAll(frames)).toEqual([...big, ...big, ...big]);
+    expect(decodeAll(frames)).toEqual([...big, ...big, ...big, ...big, ...big]);
   });
 
   it('a frame of exactly 65,535 bytes stays one frame', () => {
