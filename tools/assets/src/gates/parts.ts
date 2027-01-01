@@ -96,6 +96,9 @@ export function checkParts(json: GltfJson, config: PartsConfig): string[] {
   if (!isIdentityTransform(nodesOf(json)[partsIndex])) {
     findings.push('"Parts" has a non-identity transform');
   }
+  if (nodesOf(json)[partsIndex].mesh !== undefined) {
+    findings.push('"Parts" carries a mesh (it is drawn but not counted)');
+  }
 
   const required = new Set(config.required);
   const present = new Map(childrenOf(json, partsIndex).map((i) => [nodeName(json, i), i]));
@@ -109,6 +112,9 @@ export function checkParts(json: GltfJson, config: PartsConfig): string[] {
 
   for (const [name, index] of present) {
     if (!required.has(name)) continue;
+    if (nodesOf(json)[index].mesh !== undefined) {
+      findings.push(`"${name}" carries a mesh (it is drawn but not counted)`);
+    }
     if (!isIdentityTransform(nodesOf(json)[index])) {
       findings.push(`"${name}" has a non-identity transform`);
     }
