@@ -19,21 +19,32 @@ async function join(c: WsClient, characterId: number) {
   await fx.until(() => c.messages.some((m) => m.type === 'WELCOME'), 'WELCOME');
 }
 
+type Info = () => { bufferedAmount: number; framesReceived: number } | undefined;
+
+// One round of load: many client frames of PINGs (each earns a PONG), processed by the server
+// before the tick, so that one tick owes the stalled reader a large frame. Kernel socket buffers
+// differ between systems, so the rounds are large rather than few.
+async function pump(c: WsClient, info: Info) {
+  const ping = Array.from({ length: 51 }, (_, i) => ({ type: 'PING' as const, t: i + 1 }));
+  const target = (info()?.framesReceived ?? 0) + 100;
+  for (let i = 0; i < 100; i++) c.send(...ping);
+  await fx.wait(() => (info()?.framesReceived ?? target) >= target, 'the PINGs at the server');
+  fx.tick();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
 // A stalled reader: its TCP socket stops reading, and it keeps asking for PONGs until the server's
 // own buffer for it (bufferedAmount, as the net layer reports it) passes `limit`.
-async function stall(c: WsClient, info: () => { bufferedAmount: number }, limit: number) {
+async function stall(c: WsClient, info: Info, limit: number) {
   c.socket.pause();
-  const ping = Array.from({ length: 51 }, (_, i) => ({ type: 'PING' as const, t: i + 1 }));
-  const until = Date.now() + 30_000;
-  while (info().bufferedAmount <= limit) {
+  const until = Date.now() + 40_000;
+  while ((info()?.bufferedAmount ?? 0) <= limit) {
     if (Date.now() > until) throw new Error('the server buffer never filled');
-    c.send(...ping);
-    fx.tick();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await pump(c, info);
   }
 }
 
-describe('a reader that stalls', { timeout: 60_000 }, () => {
+describe('a reader that stalls', { timeout: 90_000 }, () => {
   it('has its positions held as dirty slots above 16 KiB and gets lifecycle first, then the latest positions', async () => {
     const a = await fx.player('Stalled');
     const b = await fx.player('Mover');
@@ -84,8 +95,7 @@ describe('a reader that stalls', { timeout: 60_000 }, () => {
     await join(ca, a.ids[0]);
     const infoA = () => fx.app.net.inspect().find((s) => s.owner === a.ids[0])!;
     ca.socket.pause();
-    const ping = Array.from({ length: 51 }, (_, i) => ({ type: 'PING' as const, t: i + 1 }));
-    const until = Date.now() + 30_000;
+    const until = Date.now() + 40_000;
     let sawHeld = false;
     while (fx.app.room.registeredSessions.size > 0) {
       if (Date.now() > until) throw new Error('the socket was never cut');
@@ -93,9 +103,7 @@ describe('a reader that stalls', { timeout: 60_000 }, () => {
         sawHeld ||= infoA().bufferedAmount + infoA().retainedBytes > SOFT;
         expect(infoA().bufferedAmount + infoA().retainedBytes).toBeLessThanOrEqual(HARD + 70_000);
       }
-      ca.send(...ping);
-      fx.tick();
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await pump(ca, infoA);
     }
     expect(sawHeld).toBe(true);
     expect(fx.app.net.inspect().filter((s) => s.owner === a.ids[0])).toEqual([]);
