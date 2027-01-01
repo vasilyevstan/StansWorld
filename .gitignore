@@ -14,6 +14,9 @@ playwright-report/
 test-results/
 *.blend[0-9]*
 /assets/blender/out/
+# Generations a promotion stages or parks next to the runtime folder; only a promotion that did not finish leaves them (docs/ART.md)
+/apps/web/public/assets.next-*/
+/apps/web/public/assets.previous-*/
 __pycache__/
 *.pyc
 .impeccable/config.local.json

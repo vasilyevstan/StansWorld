@@ -1,11 +1,29 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkRuntimeAssets } from './check';
 import { diskReader } from './files';
 import { type PackCheck, checkRuntimePack } from './format';
-import { type BuildRecord, ManifestError, emptyManifest, verifyFiles } from './manifest';
+import {
+  type BuildRecord,
+  ManifestError,
+  emptyManifest,
+  serialiseManifest,
+  verifyFiles,
+} from './manifest';
+import { sha256Hex } from './maps';
 import type { MapSlot } from './materials';
 import {
   type KtxOptions,
@@ -16,7 +34,20 @@ import {
   testRecord,
   tinyChecks,
 } from './packTesting';
-import { assembleTree, promoteTree, readManifest } from './release';
+import {
+  ReleaseError,
+  assembleTree,
+  checkRuntimeFolder,
+  findLeftovers,
+  promoteTree,
+  readManifest,
+} from './release';
+
+// A promotion is a few renames and one removal; a test makes one of them fail and lets every other call through.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, rename: vi.fn(actual.rename), rm: vi.fn(actual.rm) };
+});
 
 const checksFor = async (target: string) => (target === 'tiny' ? tinyChecks : undefined);
 
@@ -27,8 +58,32 @@ beforeEach(async () => {
   scratch = await mkdtemp(path.join(os.tmpdir(), 'sw-release-'));
 });
 afterEach(async () => {
+  vi.mocked(rename).mockReset();
+  vi.mocked(rm).mockReset();
   await rm(scratch, { recursive: true, force: true });
 });
+
+/** The next renames behave as listed: 'real' runs the real rename, anything else is what that call rejects with. */
+async function scriptRenames(...steps: unknown[]): Promise<void> {
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  for (const step of steps) {
+    if (step === 'real') vi.mocked(rename).mockImplementationOnce(actual.rename as never);
+    else vi.mocked(rename).mockRejectedValueOnce(step);
+  }
+}
+
+/** Every rename the code under test made, as base names with the random token made readable. */
+const renamed = () =>
+  vi
+    .mocked(rename)
+    .mock.calls.map(([from, to]) =>
+      [from, to].map((name) => path.basename(String(name)).replace(/-[0-9a-f]{8}$/, '-TOKEN')),
+    );
+
+const exists = async (target: string) => (await lstat(target).catch(() => null)) !== null;
+
+/** The names in the scratch folder, sorted: what a promotion leaves next to the runtime folder shows here. */
+const entries = async () => (await readdir(scratch)).sort();
 
 type Overrides = Partial<Record<MapSlot, KtxOptions>>;
 
@@ -112,6 +167,86 @@ describe('readManifest', () => {
   it('does not hide a read error that is not "no such file"', async () => {
     await mkdir(at('odd', 'manifest.json'), { recursive: true });
     await expect(readManifest(at('odd'))).rejects.toMatchObject({ code: 'EISDIR' });
+  });
+});
+
+describe('findLeftovers', () => {
+  it('lists the generations a promotion stages or parks next to the folder, and nothing else', async () => {
+    await mkdir(at('assets'));
+    for (const name of [
+      'assets.previous-0a1b2c3d',
+      'assets.next-ffeeddcc',
+      'assets.next-00000000',
+      'assets.nextdoor',
+      'assets-old',
+      'other.next-11223344',
+    ]) {
+      await mkdir(at(name));
+    }
+    await writeFile(at('assets.next-file'), 'an entry of any kind counts');
+    expect(await findLeftovers(at('assets'))).toEqual([
+      'assets.next-00000000',
+      'assets.next-ffeeddcc',
+      'assets.next-file',
+      'assets.previous-0a1b2c3d',
+    ]);
+  });
+
+  it('finds none when the folder has no such neighbours, or its parent does not exist', async () => {
+    await mkdir(at('assets'));
+    expect(await findLeftovers(at('assets'))).toEqual([]);
+    expect(await findLeftovers(at('no-parent', 'assets'))).toEqual([]);
+  });
+});
+
+describe('checkRuntimeFolder', () => {
+  it('has nothing to say about a real folder without neighbours, or one that is not there yet', async () => {
+    await mkdir(at('assets'));
+    expect(await checkRuntimeFolder(at('assets'))).toEqual({ findings: [], usable: true });
+    expect(await checkRuntimeFolder(at('later'))).toEqual({ findings: [], usable: true });
+  });
+
+  it('refuses a link in the place of the folder, without looking through it', async () => {
+    await mkdir(at('real'));
+    await symlink(at('real'), at('assets'));
+    expect(await checkRuntimeFolder(at('assets'))).toEqual({
+      findings: ['assets is a link; the runtime folder must be a real folder'],
+      usable: false,
+    });
+  });
+
+  it('refuses a file in the place of the folder', async () => {
+    await writeFile(at('assets'), 'not a folder');
+    expect(await checkRuntimeFolder(at('assets'))).toEqual({
+      findings: ['assets is not a folder; the runtime folder must be a real folder'],
+      usable: false,
+    });
+  });
+
+  it('names a generation left next to a folder that is there: the folder is complete, so delete it', async () => {
+    await mkdir(at('assets'));
+    await mkdir(at('assets.previous-aabbccdd'));
+    await mkdir(at('assets.next-0a1b2c3d'));
+    expect(await checkRuntimeFolder(at('assets'))).toEqual({
+      findings: [
+        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
+        'assets.previous-aabbccdd is left over from a promotion that did not finish: delete it',
+      ],
+      usable: true,
+    });
+  });
+
+  it('tells how to get the old generation back when the folder itself is missing', async () => {
+    await mkdir(at('assets.previous-aabbccdd'));
+    await mkdir(at('assets.next-0a1b2c3d'));
+    expect(await checkRuntimeFolder(at('assets'))).toEqual({
+      findings: [
+        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
+        'assets is missing and assets.previous-aabbccdd holds the generation it replaced: ' +
+          'rename assets.previous-aabbccdd back to assets',
+      ],
+      usable: true,
+    });
   });
 });
 
@@ -237,6 +372,107 @@ describe('assembleTree', () => {
     expect(second.manifest).toEqual(first.manifest);
     expect(await snapshot(at('second'))).toEqual(await snapshot(at('first')));
   });
+
+  it('records the hash of the base manifest as it read it, and null when there was none', async () => {
+    await commitTo(at('base'), 'characters/other.gltf');
+    await mkdir(at('bare'));
+    const built = await build(at('out'));
+    const manifest = new Uint8Array(await readFile(at('base', 'manifest.json')));
+
+    expect((await assemble(built, at('out'), at('t1'), at('base'))).baseSha256).toBe(
+      sha256Hex(manifest),
+    );
+    expect((await assemble(built, at('out'), at('t2'), null)).baseSha256).toBeNull();
+    expect((await assemble(built, at('out'), at('t3'), at('bare'))).baseSha256).toBeNull();
+    expect((await assemble(built, at('out'), at('t4'), at('not-there'))).baseSha256).toBeNull();
+  });
+
+  it('never writes through a link that is already in the folder it assembles into', async () => {
+    await commitTo(at('base'), 'characters/other.gltf');
+    await mkdir(at('outside'));
+    await writeFile(at('outside', 'other.bin'), 'sentinel');
+    await mkdir(at('tree', 'characters'), { recursive: true });
+    await symlink(at('outside', 'other.bin'), at('tree', 'characters/other.bin'));
+    const built = await build(at('out'));
+
+    await expect(assemble(built, at('out'), at('tree'), at('base'))).rejects.toMatchObject({
+      code: 'EEXIST',
+    });
+
+    expect(await readFile(at('outside', 'other.bin'), 'utf8')).toBe('sentinel');
+  });
+
+  describe('refuses what is not plainly a file or a folder, before it writes anything', () => {
+    /** A base with a manifest, and `outside`, which holds the file the new pack would overwrite through a link. */
+    async function baseWith(make: (base: string, outside: string) => Promise<void>) {
+      await mkdir(at('outside'));
+      await writeFile(at('outside', 'test.gltf'), 'sentinel');
+      await mkdir(at('base'));
+      await writeFile(at('base', 'manifest.json'), serialiseManifest(emptyManifest()));
+      await make(at('base'), at('outside'));
+    }
+
+    async function refusal(base: string) {
+      const built = await build(at('out'));
+      const refused = assemble(built, at('out'), at('tree'), base);
+      await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+      return refused.catch((error: Error) => error.message);
+    }
+
+    const untouched = async () => {
+      expect(await readFile(at('outside', 'test.gltf'), 'utf8')).toBe('sentinel');
+      expect(await exists(at('tree'))).toBe(false);
+    };
+
+    it('a folder that is a link: nothing is written, not even through it', async () => {
+      await baseWith((base, outside) => symlink(outside, path.join(base, 'characters')));
+      expect(await refusal(at('base'))).toBe(
+        `${at('base')} holds 1 entries that are not regular files (characters); remove them and build again`,
+      );
+      await untouched();
+    });
+
+    it.each([
+      ['a file', () => at('outside', 'test.gltf')],
+      ['nothing at all', () => at('outside', 'not-there')],
+    ])('a link to %s', async (_what, target) => {
+      await baseWith(async (base) => {
+        await mkdir(path.join(base, 'characters'));
+        await symlink(target(), path.join(base, 'characters/test.gltf'));
+      });
+      expect(await refusal(at('base'))).toContain('(characters/test.gltf)');
+      await untouched();
+    });
+
+    it('names the first five of many and counts them all', async () => {
+      await baseWith(async (base, outside) => {
+        for (const name of ['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7']) {
+          await symlink(outside, path.join(base, name));
+        }
+      });
+      expect(await refusal(at('base'))).toBe(
+        `${at('base')} holds 7 entries that are not regular files (l1, l2, l3, l4, l5, ...); remove them and build again`,
+      );
+    });
+
+    it('a base folder that is itself a link', async () => {
+      await baseWith(async (base) => {
+        await symlink(base, at('linked-base'));
+      });
+      expect(await refusal(at('linked-base'))).toBe(
+        `${at('linked-base')} is a link; the runtime folder must be a real folder`,
+      );
+      await untouched();
+    });
+
+    it('a base that is a file', async () => {
+      await baseWith(async () => writeFile(at('file-base'), 'not a folder'));
+      expect(await refusal(at('file-base'))).toBe(
+        `${at('file-base')} is not a folder; the runtime folder must be a real folder`,
+      );
+      await untouched();
+    });
+  });
 });
 
 describe('promoteTree', () => {
@@ -250,6 +486,8 @@ describe('promoteTree', () => {
     expect(Object.keys(runtime)).toHaveLength(7);
     expect(runtime).toEqual(await snapshot(at('tree')));
     expect(await readManifest(at('public', 'assets'))).toEqual(assembly.manifest);
+    expect(await readdir(at('public'))).toEqual(['assets']);
+    expect(renamed()).toEqual([['assets.next-TOKEN', 'assets']]);
   });
 
   it('adds the new pack to what the runtime folder holds and removes what the new version no longer uses', async () => {
@@ -275,9 +513,9 @@ describe('promoteTree', () => {
     expect(await verifyFiles(at('runtime'), assembly.manifest)).toEqual([]);
   });
 
-  it('stops without writing the manifest when a file it has to copy is missing from the tree', async () => {
-    const old = await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
-    const manifestBefore = await readFile(at('runtime', 'manifest.json'), 'utf8');
+  it('leaves the runtime folder exactly as it was when a file of the checked tree is missing', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const before = await snapshot(at('runtime'));
     const built = await build(at('out'));
     const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
     const files = Object.keys(assembly.described.files);
@@ -285,32 +523,268 @@ describe('promoteTree', () => {
     expect(last).toMatch(/^tex\/[0-9a-f]{16}\.ktx2$/);
     await rm(at('tree', last ?? ''));
 
-    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(`${last} is in the manifest but missing on disk`);
 
-    expect(await readFile(at('runtime', 'manifest.json'), 'utf8')).toBe(manifestBefore);
-    expect(await verifyFiles(at('runtime'), old.manifest)).toContain(
-      'characters/test.gltf does not match its manifest hash',
-    );
+    expect(await snapshot(at('runtime'))).toEqual(before);
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+    expect(renamed()).toEqual([]);
   });
 
-  it('writes the manifest only after it has copied the files and removed the obsolete ones', async () => {
+  it('leaves nothing next to the runtime folder once it is done', async () => {
+    await commitTo(at('runtime'), 'characters/other.gltf');
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+
+    await promoteTree(at('tree'), at('runtime'), assembly);
+
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+    expect(renamed()).toEqual([
+      ['runtime', 'runtime.previous-TOKEN'],
+      ['runtime.next-TOKEN', 'runtime'],
+    ]);
+  });
+
+  it('keeps the old generation byte for byte when it cannot move the new one into place, and reports why', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const before = await snapshot(at('runtime'));
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    const failure = new Error('the disk said no');
+    await scriptRenames('real', failure);
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toBe(failure);
+
+    expect(await snapshot(at('runtime'))).toEqual(before);
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+    expect(renamed()).toEqual([
+      ['runtime', 'runtime.previous-TOKEN'],
+      ['runtime.next-TOKEN', 'runtime'],
+      ['runtime.previous-TOKEN', 'runtime'],
+    ]);
+  });
+
+  it('says where the old generation is when it cannot be put back either', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const before = await snapshot(at('runtime'));
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await scriptRenames('real', new Error('no space'), 'not an Error object');
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    const [previous] = await findLeftovers(at('runtime'));
+    expect(previous).toMatch(/^runtime\.previous-[0-9a-f]{8}$/);
+    await expect(refused).rejects.toThrow(
+      `could not move the new runtime folder into place (no space) and could not put the old one back: ` +
+        `it is at ${at(previous ?? '')} (not an Error object); move it back to ${at('runtime')}`,
+    );
+
+    expect(await snapshot(at(previous ?? ''))).toEqual(before);
+    expect(await exists(at('runtime'))).toBe(false);
+    expect(await entries()).toEqual(['out', previous, 'tree']);
+  });
+
+  it('moves nothing when the first rename fails', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const before = await snapshot(at('runtime'));
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    const failure = new Error('busy');
+    await scriptRenames(failure);
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toBe(failure);
+
+    expect(await snapshot(at('runtime'))).toEqual(before);
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+    expect(renamed()).toEqual([['runtime', 'runtime.previous-TOKEN']]);
+  });
+
+  it('has nothing to put back when the first promotion fails, and does not try', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), null);
+    const failure = new Error('busy');
+    await scriptRenames(failure);
+
+    await expect(promoteTree(at('tree'), at('public', 'assets'), assembly)).rejects.toBe(failure);
+
+    expect(await readdir(at('public'))).toEqual([]);
+    expect(renamed()).toEqual([['assets.next-TOKEN', 'assets']]);
+  });
+
+  it('refuses to replace a runtime folder that changed since the build read it, and leaves that change alone', async () => {
     const old = await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
     const built = await build(at('out'));
     const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
-    const tree = await snapshot(at('tree'));
-    await rm(at('runtime', 'manifest.json'));
-    await mkdir(at('runtime', 'manifest.json'));
+    await commitTo(at('runtime'), 'characters/other.gltf', {}, old.manifest);
+    const after = await snapshot(at('runtime'));
 
-    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toMatchObject({
-      code: 'EISDIR',
-    });
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(
+      'the runtime folder changed while this build ran; build again',
+    );
 
-    const runtime = await snapshot(at('runtime'));
-    for (const file of Object.keys(assembly.described.files))
-      expect(runtime[file]).toBe(tree[file]);
-    expect(Object.keys(runtime)).not.toContain(old.pack.textures.baseColor);
+    expect(await snapshot(at('runtime'))).toEqual(after);
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+    expect(renamed()).toEqual([]);
+  });
+
+  it('refuses the same way when the runtime folder appeared after the build found none', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    const other = await commitTo(at('runtime'), 'characters/other.gltf');
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      'the runtime folder changed while this build ran; build again',
+    );
+
+    expect(Object.keys(await snapshot(at('runtime')))).toEqual(namesOf(other.pack));
+  });
+
+  it('refuses the same way when the runtime folder was removed after the build read it', async () => {
+    await commitTo(at('runtime'), 'characters/other.gltf');
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await rm(at('runtime'), { recursive: true });
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      'the runtime folder changed while this build ran; build again',
+    );
+
+    expect(await exists(at('runtime'))).toBe(false);
+    expect(await entries()).toEqual(['out', 'tree']);
+  });
+
+  it('never writes into a live file: a hard link to one keeps its old bytes', async () => {
+    const old = await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    await link(at('runtime', old.pack.gltf), at('alias.gltf'));
+    const oldBytes = new Uint8Array(await readFile(at('alias.gltf')));
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+
+    await promoteTree(at('tree'), at('runtime'), assembly);
+
+    expect(new Uint8Array(await readFile(at('alias.gltf')))).toEqual(oldBytes);
+    const promoted = new Uint8Array(await readFile(at('runtime', built.pack.gltf)));
+    expect(promoted).not.toEqual(oldBytes);
+    expect(sha256Hex(promoted)).toBe(assembly.manifest.files[built.pack.gltf]?.sha256);
+  });
+
+  it.each([
+    [
+      'a link',
+      async () => {
+        await mkdir(at('real'));
+        await symlink(at('real'), at('runtime'));
+      },
+      'is a link',
+    ],
+    ['a file', () => writeFile(at('runtime'), 'not a folder'), 'is not a folder'],
+  ])('refuses a runtime folder that is %s, and touches nothing', async (_what, make, text) => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), null);
+    await make();
+    const before = await entries();
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(
+      `${at('runtime')} ${text}; the runtime folder must be a real folder`,
+    );
+
+    expect(await entries()).toEqual(before);
+    expect(renamed()).toEqual([]);
+  });
+
+  it.each(['next', 'previous'])(
+    'refuses to start while a %s generation of an earlier promotion is left next to the runtime folder',
+    async (kind) => {
+      await commitTo(at('runtime'), 'characters/other.gltf');
+      await mkdir(at(`runtime.${kind}-0a1b2c3d`));
+      const before = await snapshot(at('runtime'));
+      const built = await build(at('out'));
+      const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+
+      const refused = promoteTree(at('tree'), at('runtime'), assembly);
+      await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+      await expect(refused).rejects.toThrow(
+        `an earlier promotion did not finish (runtime.${kind}-0a1b2c3d next to ${at('runtime')}); ` +
+          'run assets:check, then delete it or move it back, and build again',
+      );
+
+      expect(await snapshot(at('runtime'))).toEqual(before);
+      expect(await exists(at(`runtime.${kind}-0a1b2c3d`))).toBe(true);
+      expect(renamed()).toEqual([]);
+    },
+  );
+
+  it('refuses a tree that holds a link, before it stages anything', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), null);
+    await symlink(at('out'), at('tree', 'alias'));
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(
+      'the tree holds entries that are not regular files (alias)',
+    );
+
+    expect(await entries()).toEqual(['out', 'tree']);
+  });
+
+  it('refuses a copy that does not match the manifest it was checked with, and changes nothing', async () => {
+    await commitTo(at('runtime'), 'characters/other.gltf');
+    const before = await snapshot(at('runtime'));
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await writeFile(at('tree', 'characters/test.bin'), new Uint8Array(3));
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(
+      'the copy of the checked tree does not match its manifest: ' +
+        'characters/test.bin is 3 bytes, the manifest says 3600; ' +
+        'characters/test.bin does not match its manifest hash',
+    );
+
+    expect(await snapshot(at('runtime'))).toEqual(before);
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+    expect(renamed()).toEqual([]);
+  });
+
+  it('refuses a manifest that is not the one the tree was checked with', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), null);
+    await writeFile(at('tree', 'manifest.json'), serialiseManifest(emptyManifest()));
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      'the copy of the checked tree does not match its manifest: ' +
+        'manifest.json is not the manifest the tree was checked with',
+    );
+
+    expect(await entries()).toEqual(['out', 'tree']);
+  });
+
+  it('reports, after the promotion happened, a replaced generation that it could not remove', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(rm).mockImplementation((async (target: string, options: object) => {
+      if (String(target).includes('.previous-')) throw new Error('busy');
+      return actual.rm(target, options);
+    }) as never);
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    const [previous] = await findLeftovers(at('runtime'));
+    await expect(refused).rejects.toThrow(
+      `promoted, but the replaced generation could not be removed from ${at(previous ?? '')} (busy); delete it by hand`,
+    );
+
+    expect(await snapshot(at('runtime'))).toEqual(await snapshot(at('tree')));
   });
 
   it('is not stopped by an obsolete file that is already gone from the runtime folder', async () => {

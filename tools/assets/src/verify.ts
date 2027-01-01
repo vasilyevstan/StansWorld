@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { listFiles } from './files';
 import { type Manifest, serialiseManifest } from './manifest';
@@ -52,6 +52,13 @@ export const MUTATIONS: Mutation[] = [
   {
     name: 'a stray file',
     apply: (tree) => writeFile(path.join(tree, 'stray.txt'), 'not in the manifest'),
+  },
+  {
+    name: 'a link to a buffer',
+    apply: async (tree) => {
+      const file = await firstFile(tree, (name) => name.endsWith('.bin'));
+      await symlink(path.join(tree, file), path.join(tree, 'alias.bin'));
+    },
   },
 ];
 

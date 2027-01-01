@@ -15,6 +15,7 @@ import {
   parseManifest,
   verifyFiles,
 } from './manifest';
+import { checkRuntimeFolder } from './release';
 import { checkDuplicateAtlases, checkSizes } from './size';
 
 /** What the gates that read a pack's glTF JSON need to know about its target. */
@@ -80,14 +81,23 @@ export async function checkRuntimeAssets(
   root: string,
   checksFor: (target: string) => Promise<PackChecks | undefined>,
 ): Promise<{ findings: string[]; note?: string }> {
+  const folder = await checkRuntimeFolder(root);
+  if (!folder.usable) return { findings: folder.findings };
   const read = diskReader(root);
   const manifestBytes = await read(MANIFEST_NAME);
   if (!manifestBytes) {
-    const others = (await listFiles(root)).files.filter((file) => file !== MANIFEST_NAME);
-    if (others.length === 0) return { findings: [], note: 'no runtime assets committed' };
+    const { files, odd } = await listFiles(root);
+    // A link is something, even when it is all there is: a tree of links is not an empty tree.
+    const others = [...files.filter((file) => file !== MANIFEST_NAME), ...odd].sort();
+    if (others.length === 0) {
+      return folder.findings.length > 0
+        ? { findings: folder.findings }
+        : { findings: [], note: 'no runtime assets committed' };
+    }
     const shown = others.slice(0, 5).join(', ');
     return {
       findings: [
+        ...folder.findings,
         `runtime assets exist without a ${MANIFEST_NAME}: ${shown}${others.length > 5 ? ', ...' : ''}`,
       ],
     };
@@ -96,11 +106,12 @@ export async function checkRuntimeAssets(
   try {
     manifest = parseManifest(new TextDecoder().decode(manifestBytes));
   } catch (error) {
-    if (error instanceof ManifestError) return { findings: [error.message] };
+    if (error instanceof ManifestError) return { findings: [...folder.findings, error.message] };
     throw error;
   }
 
   const findings = [
+    ...folder.findings,
     ...(await verifyFiles(root, manifest)),
     ...checkSizes(manifest),
     ...checkDuplicateAtlases(manifest),

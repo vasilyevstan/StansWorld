@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -412,6 +412,95 @@ describe('assets:check on a runtime folder', () => {
           /tex\/[0-9a-f]{16}\.ktx2 duplicates tex\/[0-9a-f]{16}\.ktx2 \(the same baseColor source image\)/,
         ),
       ]);
+    });
+  });
+});
+
+describe('assets:check around the runtime folder', () => {
+  const folder = () => path.join(root, 'assets');
+  const sibling = (name: string) => path.join(root, name);
+  const check = () =>
+    checkRuntimeAssets(folder(), async (target) => (target === 'tiny' ? tinyChecks : undefined));
+
+  it('fails a folder that holds nothing but a link: a link is not "no runtime assets"', async () => {
+    await mkdir(folder());
+    await symlink(sibling('elsewhere'), path.join(folder(), 'x.bin'));
+    expect(await check()).toEqual({
+      findings: ['runtime assets exist without a manifest.json: x.bin'],
+    });
+  });
+
+  it('fails a dangling link that stands where the manifest should be', async () => {
+    await mkdir(folder());
+    await symlink(sibling('elsewhere'), path.join(folder(), MANIFEST_NAME));
+    expect(await check()).toEqual({
+      findings: ['runtime assets exist without a manifest.json: manifest.json'],
+    });
+  });
+
+  it('counts files and links together, in name order, and names the first five', async () => {
+    await mkdir(folder());
+    for (const name of ['a.bin', 'c.bin']) await writeFile(path.join(folder(), name), 'x');
+    for (const name of ['b.bin', 'd.bin', 'e.bin', 'f.bin']) {
+      await symlink(sibling('elsewhere'), path.join(folder(), name));
+    }
+    expect(await check()).toEqual({
+      findings: [
+        'runtime assets exist without a manifest.json: a.bin, b.bin, c.bin, d.bin, e.bin, ...',
+      ],
+    });
+  });
+
+  it('fails a link in the place of the runtime folder without looking through it', async () => {
+    await mkdir(sibling('real'));
+    await symlink(sibling('real'), folder());
+    expect(await check()).toEqual({
+      findings: ['assets is a link; the runtime folder must be a real folder'],
+    });
+  });
+
+  it('fails a generation a promotion left next to a good runtime folder, and nothing else', async () => {
+    const pack = await makeCheckablePack(folder());
+    await commitPack(pack, testRecord(pack));
+    expect(await check()).toEqual({ findings: [] });
+
+    await mkdir(sibling('assets.next-0a1b2c3d'));
+    expect(await check()).toEqual({
+      findings: [
+        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
+      ],
+    });
+  });
+
+  it('fails a generation left next to an empty runtime folder, instead of calling it "no runtime assets"', async () => {
+    await mkdir(folder());
+    await mkdir(sibling('assets.next-0a1b2c3d'));
+    expect(await check()).toEqual({
+      findings: [
+        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
+      ],
+    });
+  });
+
+  it('fails a missing runtime folder whose old generation is parked next to it, and says how to put it back', async () => {
+    await mkdir(sibling('assets.previous-aabbccdd'));
+    expect(await check()).toEqual({
+      findings: [
+        'assets is missing and assets.previous-aabbccdd holds the generation it replaced: ' +
+          'rename assets.previous-aabbccdd back to assets',
+      ],
+    });
+  });
+
+  it('keeps reporting a leftover when the manifest is broken', async () => {
+    await mkdir(folder());
+    await writeFile(path.join(folder(), MANIFEST_NAME), '{"version": 1,');
+    await mkdir(sibling('assets.next-0a1b2c3d'));
+    expect(await check()).toEqual({
+      findings: [
+        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
+        'manifest.json is not valid JSON',
+      ],
     });
   });
 });

@@ -1,6 +1,7 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { ReadFile } from './format';
+import { MaterialsError, resolveInside } from './materials';
 
 /** A reader for files below `root`; null for a file that does not exist. */
 export function diskReader(root: string): ReadFile {
@@ -12,6 +13,24 @@ export function diskReader(root: string): ReadFile {
       throw error;
     }
   };
+}
+
+/**
+ * The bytes of a file that a description names below `root`. The path may not leave `root`, neither
+ * by `..` nor through a link, and the file itself must be a regular file, not a link.
+ */
+export async function readInside(root: string, relative: string): Promise<Uint8Array> {
+  const file = resolveInside(root, relative);
+  const stat = await lstat(file);
+  if (!stat.isFile()) {
+    const what = stat.isSymbolicLink() ? 'a link' : 'not a regular file';
+    throw new MaterialsError(`path "${relative}" is ${what}; it must be a regular file`);
+  }
+  const [real, realRoot] = await Promise.all([realpath(file), realpath(root)]);
+  if (!real.startsWith(realRoot + path.sep)) {
+    throw new MaterialsError(`path "${relative}" leaves the stage folder through a link`);
+  }
+  return new Uint8Array(await readFile(file));
 }
 
 /**

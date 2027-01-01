@@ -1,4 +1,6 @@
-import { copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { type Stats, constants } from 'node:fs';
+import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { diskReader, listFiles } from './files';
 import type { PackCheck } from './format';
@@ -12,12 +14,87 @@ import {
   mergePack,
   parseManifest,
   serialiseManifest,
+  verifyFiles,
 } from './manifest';
+import { sha256Hex } from './maps';
+
+export class ReleaseError extends Error {
+  override name = 'ReleaseError';
+}
+
+/** A promotion stages its new generation in `<runtime>.next-<token>` and parks the old one in `<runtime>.previous-<token>`. */
+const NEXT = '.next-';
+const PREVIOUS = '.previous-';
+
+const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** The first few names of a list, for a message. */
+const shown = (names: readonly string[]) =>
+  `${names.slice(0, 5).join(', ')}${names.length > 5 ? ', ...' : ''}`;
+
+async function lstatOrNull(target: string): Promise<Stats | null> {
+  try {
+    return await lstat(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+const notAFolder = (label: string, stat: Stats) =>
+  `${label} is ${stat.isSymbolicLink() ? 'a link' : 'not a folder'}; the runtime folder must be a real folder`;
+
+/** Whether the runtime folder exists; a link or a file in its place is refused instead of followed. */
+async function requireFolder(runtime: string): Promise<boolean> {
+  const stat = await lstatOrNull(runtime);
+  if (!stat) return false;
+  if (!stat.isDirectory()) throw new ReleaseError(notAFolder(runtime, stat));
+  return true;
+}
+
+/** The manifest in a runtime folder and the hash of its bytes; an empty manifest and null for a folder that has none yet. */
+async function readLive(root: string): Promise<{ manifest: Manifest; sha256: string | null }> {
+  const bytes = await diskReader(root)(MANIFEST_NAME);
+  if (!bytes) return { manifest: emptyManifest(), sha256: null };
+  return { manifest: parseManifest(new TextDecoder().decode(bytes)), sha256: sha256Hex(bytes) };
+}
 
 /** The manifest in a runtime folder; an empty one when the folder has none yet. */
 export async function readManifest(root: string): Promise<Manifest> {
-  const bytes = await diskReader(root)(MANIFEST_NAME);
-  return bytes ? parseManifest(new TextDecoder().decode(bytes)) : emptyManifest();
+  return (await readLive(root)).manifest;
+}
+
+/** Generations that a promotion which did not finish left next to the runtime folder, in name order. */
+export async function findLeftovers(runtime: string): Promise<string[]> {
+  const name = path.basename(runtime);
+  let entries: string[];
+  try {
+    entries = await readdir(path.dirname(runtime));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  return entries
+    .filter((entry) => entry.startsWith(`${name}${NEXT}`) || entry.startsWith(`${name}${PREVIOUS}`))
+    .sort();
+}
+
+/**
+ * What is wrong around a runtime folder before its contents are looked at: a link or a file where
+ * the folder should be (`usable` is false then) and generations an unfinished promotion left next to it.
+ */
+export async function checkRuntimeFolder(
+  runtime: string,
+): Promise<{ findings: string[]; usable: boolean }> {
+  const name = path.basename(runtime);
+  const stat = await lstatOrNull(runtime);
+  if (stat && !stat.isDirectory()) return { findings: [notAFolder(name, stat)], usable: false };
+  const findings = (await findLeftovers(runtime)).map((entry) =>
+    !stat && entry.startsWith(`${name}${PREVIOUS}`)
+      ? `${name} is missing and ${entry} holds the generation it replaced: rename ${entry} back to ${name}`
+      : `${entry} is left over from a promotion that did not finish: delete it`,
+  );
+  return { findings, usable: true };
 }
 
 async function copyFileInto(from: string, to: string, file: string): Promise<void> {
@@ -25,17 +102,42 @@ async function copyFileInto(from: string, to: string, file: string): Promise<voi
   await copyFile(path.join(from, file), path.join(to, file));
 }
 
+/** Copy `files` into a folder that holds none of them, as fresh files: nothing existing is ever written through. */
+async function copyFresh(from: string, to: string, files: readonly string[]): Promise<void> {
+  for (const file of files) {
+    await mkdir(path.dirname(path.join(to, file)), { recursive: true });
+    await copyFile(path.join(from, file), path.join(to, file), constants.COPYFILE_EXCL);
+  }
+}
+
 export interface Assembly {
   manifest: Manifest;
   described: PackResult;
   /** Files an earlier version of the pack used that no pack uses now. */
   obsolete: string[];
+  /** Hash of the base's manifest.json as it was read, or null when the base had none. */
+  baseSha256: string | null;
+}
+
+/** What a build inherits from the runtime folder. Read before anything is written, and only if it holds nothing but folders and regular files. */
+async function readBase(
+  base: string,
+): Promise<{ manifest: Manifest; sha256: string | null; files: string[] } | null> {
+  if (!(await requireFolder(base))) return null;
+  const { files, odd } = await listFiles(base);
+  if (odd.length > 0) {
+    throw new ReleaseError(
+      `${base} holds ${odd.length} entries that are not regular files (${shown(odd)}); remove them and build again`,
+    );
+  }
+  return { ...(await readLive(base)), files };
 }
 
 /**
  * Lay out the runtime folder a promotion would leave behind in `tree`: everything already in
  * `base` plus the new pack from `out`, minus files no pack uses any more, with its manifest.
- * `base` is null for a pack that is only built and checked.
+ * `base` is null for a pack that is only built and checked. A base that is a link, or holds a link
+ * or any other entry that is not a regular file, is refused before anything is written.
  */
 export async function assembleTree(options: {
   out: string;
@@ -47,26 +149,88 @@ export async function assembleTree(options: {
 }): Promise<Assembly> {
   const { out, tree, base, gltf, pack, record } = options;
   const described = await describePack(out, gltf, pack, record);
-  const { manifest, obsolete } = mergePack(
-    base ? await readManifest(base) : emptyManifest(),
-    described,
-  );
-  if (base && (await listFiles(base)).files.length > 0) await cp(base, tree, { recursive: true });
+  const inherited = base ? await readBase(base) : null;
+  const { manifest, obsolete } = mergePack(inherited?.manifest ?? emptyManifest(), described);
+  if (base && inherited) await copyFresh(base, tree, inherited.files);
   for (const file of Object.keys(described.files)) await copyFileInto(out, tree, file);
   for (const file of obsolete) await rm(path.join(tree, file), { force: true });
   await writeFile(path.join(tree, MANIFEST_NAME), serialiseManifest(manifest));
-  return { manifest, described, obsolete };
+  return { manifest, described, obsolete, baseSha256: inherited?.sha256 ?? null };
 }
 
-/** Copy a checked tree into the runtime folder; the manifest goes last, so a crash fails the hash chain loudly. */
+/**
+ * Replace the runtime folder by the checked tree without ever writing into the live files. The
+ * tree is copied as fresh files into `<runtime>.next-<token>` and verified against its manifest;
+ * the live manifest must still be the one the build started from; then the folders are swapped
+ * with two renames, and the old generation is put back if the second one fails. A failure before
+ * the swap leaves the runtime folder exactly as it was. The guard reads the live manifest and then
+ * swaps, so two promotions in the same instant are not excluded: it catches the build that lost
+ * the race by minutes, not by microseconds.
+ */
 export async function promoteTree(
   tree: string,
   runtime: string,
   assembly: Assembly,
 ): Promise<void> {
-  for (const file of Object.keys(assembly.described.files)) {
-    await copyFileInto(tree, runtime, file);
+  const unfinished = await findLeftovers(runtime);
+  if (unfinished.length > 0) {
+    throw new ReleaseError(
+      `an earlier promotion did not finish (${shown(unfinished)} next to ${runtime}); ` +
+        'run assets:check, then delete it or move it back, and build again',
+    );
   }
-  for (const file of assembly.obsolete) await rm(path.join(runtime, file), { force: true });
-  await writeFile(path.join(runtime, MANIFEST_NAME), serialiseManifest(assembly.manifest));
+  const { files, odd } = await listFiles(tree);
+  if (odd.length > 0) {
+    throw new ReleaseError(`the tree holds entries that are not regular files (${shown(odd)})`);
+  }
+
+  const token = randomBytes(4).toString('hex');
+  const next = `${runtime}${NEXT}${token}`;
+  const previous = `${runtime}${PREVIOUS}${token}`;
+  let replaced: boolean;
+  try {
+    await copyFresh(tree, next, files);
+    const problems = await verifyFiles(next, assembly.manifest);
+    const staged = await readFile(path.join(next, MANIFEST_NAME), 'utf8');
+    if (staged !== serialiseManifest(assembly.manifest)) {
+      problems.push(`${MANIFEST_NAME} is not the manifest the tree was checked with`);
+    }
+    if (problems.length > 0) {
+      throw new ReleaseError(
+        `the copy of the checked tree does not match its manifest: ${problems.join('; ')}`,
+      );
+    }
+
+    replaced = await requireFolder(runtime);
+    const live = replaced ? (await readLive(runtime)).sha256 : null;
+    if (live !== assembly.baseSha256) {
+      throw new ReleaseError('the runtime folder changed while this build ran; build again');
+    }
+    if (replaced) await rename(runtime, previous);
+    try {
+      await rename(next, runtime);
+    } catch (error) {
+      if (!replaced) throw error;
+      try {
+        await rename(previous, runtime);
+      } catch (restoreError) {
+        throw new ReleaseError(
+          `could not move the new runtime folder into place (${reason(error)}) and could not put ` +
+            `the old one back: it is at ${previous} (${reason(restoreError)}); move it back to ${runtime}`,
+        );
+      }
+      throw error;
+    }
+  } finally {
+    await rm(next, { recursive: true, force: true });
+  }
+  if (replaced) {
+    try {
+      await rm(previous, { recursive: true, force: true });
+    } catch (error) {
+      throw new ReleaseError(
+        `promoted, but the replaced generation could not be removed from ${previous} (${reason(error)}); delete it by hand`,
+      );
+    }
+  }
 }

@@ -18,6 +18,7 @@ import {
   judgeDensity,
   measureDensity,
 } from './density';
+import { readInside } from './files';
 import { checkRigData } from './gates/rig';
 import { type GltfJson, findNodes, nodesOf, triangleCount } from './gltfJson';
 import type { BuildRecord } from './manifest';
@@ -168,7 +169,7 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
       let loaded = maps.get(key);
       if (!loaded) {
         try {
-          const image = decodePng(new Uint8Array(await readFile(resolveInside(stageDir, file))));
+          const image = decodePng(await readInside(stageDir, file));
           loaded = { slot, file, image, stats: mapStats(image) };
         } catch (error) {
           findings.push(

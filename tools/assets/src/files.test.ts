@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promise
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { diskReader, listFiles } from './files';
+import { diskReader, listFiles, readInside } from './files';
+import { MaterialsError } from './materials';
 
 // The order in which a disk reports a folder is the disk's business, so a test can reverse it.
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -78,5 +79,75 @@ describe('listFiles', () => {
 
   it('raises every other error', async () => {
     await expect(listFiles(path.join(root, 'a.txt'))).rejects.toMatchObject({ code: 'ENOTDIR' });
+  });
+});
+
+describe('readInside', () => {
+  let stage = '';
+  let outside = '';
+  let twin = '';
+
+  beforeAll(async () => {
+    stage = await mkdtemp(path.join(os.tmpdir(), 'sw-stage-'));
+    outside = await mkdtemp(path.join(os.tmpdir(), 'sw-outside-'));
+    // A folder whose name starts with the root's name: a check on a bare prefix would let it through.
+    twin = `${stage}-twin`;
+    await mkdir(twin);
+    await writeFile(path.join(twin, 'secret.png'), new Uint8Array([2, 2, 2]));
+    await mkdir(path.join(stage, 'maps'));
+    await writeFile(path.join(stage, 'maps/a.png'), new Uint8Array([9, 8, 7]));
+    await writeFile(path.join(outside, 'secret.png'), new Uint8Array([1, 1, 1]));
+    await symlink(path.join(outside, 'secret.png'), path.join(stage, 'maps/leak.png'));
+    await symlink(path.join(stage, 'maps/a.png'), path.join(stage, 'maps/alias.png'));
+    await symlink('nowhere', path.join(stage, 'maps/dangling.png'));
+    await symlink(outside, path.join(stage, 'escape'));
+    await symlink(twin, path.join(stage, 'neighbour'));
+  });
+
+  afterAll(async () => {
+    await rm(stage, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+    await rm(twin, { recursive: true, force: true });
+  });
+
+  it('reads a regular file below the root', async () => {
+    expect(await readInside(stage, 'maps/a.png')).toEqual(new Uint8Array([9, 8, 7]));
+  });
+
+  it.each(['maps/leak.png', 'maps/alias.png', 'maps/dangling.png'])(
+    'refuses %s, a link, wherever it points',
+    async (file) => {
+      const reading = readInside(stage, file);
+      await expect(reading).rejects.toBeInstanceOf(MaterialsError);
+      await expect(reading).rejects.toThrow(`path "${file}" is a link; it must be a regular file`);
+    },
+  );
+
+  it.each([
+    ['a folder link to an unrelated folder', 'escape/secret.png'],
+    ["a folder link to a sibling whose name starts with the root's name", 'neighbour/secret.png'],
+  ])('refuses a regular file reached through %s', async (_what, file) => {
+    const reading = readInside(stage, file);
+    await expect(reading).rejects.toBeInstanceOf(MaterialsError);
+    await expect(reading).rejects.toThrow(`path "${file}" leaves the stage folder through a link`);
+  });
+
+  it('refuses a folder', async () => {
+    await expect(readInside(stage, 'maps')).rejects.toThrow(
+      'path "maps" is not a regular file; it must be a regular file',
+    );
+  });
+
+  it.each(['../x', '/etc/hosts', 'maps/../../x'])(
+    'still refuses %s by its path alone',
+    async (file) => {
+      const reading = readInside(stage, file);
+      await expect(reading).rejects.toBeInstanceOf(MaterialsError);
+      await expect(reading).rejects.toThrow(`path "${file}" leaves the stage folder`);
+    },
+  );
+
+  it('passes a missing file through as ENOENT, for the caller to report', async () => {
+    await expect(readInside(stage, 'maps/missing.png')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

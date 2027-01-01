@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Document } from '@gltf-transform/core';
@@ -589,6 +589,49 @@ describe('optimise: what it refuses', () => {
       ]);
     },
   );
+
+  it('a map that is a link, even to a good PNG outside the stage folder', async () => {
+    await stage(at('stage'));
+    await mkdir(at('outside'));
+    await writeFile(at('outside', 'normal.png'), MAPS['maps/body_normal.png'] ?? new Uint8Array());
+    await rm(at('stage', 'maps/body_normal.png'));
+    await symlink(at('outside', 'normal.png'), at('stage', 'maps/body_normal.png'));
+
+    const { result, calls } = await run(at('stage'), at('out'));
+
+    expect(result.findings).toEqual([
+      'material "mat_body": the normal map "maps/body_normal.png" cannot be read ' +
+        '(path "maps/body_normal.png" is a link; it must be a regular file)',
+    ]);
+    expect(calls).toEqual([]);
+    await expect(readdir(at('out'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('a maps folder that is a link to a folder outside the stage, named once for every map', async () => {
+    await stage(at('stage'));
+    await rm(at('stage', 'maps'), { recursive: true });
+    await mkdir(at('outside'));
+    for (const [file, bytes] of Object.entries(MAPS))
+      await writeFile(at('outside', path.basename(file)), bytes);
+    await symlink(at('outside'), at('stage', 'maps'));
+
+    const { result, calls } = await run(at('stage'), at('out'));
+
+    expect(result.findings).toEqual(
+      [
+        ['baseColor', 'maps/body_basecolor.png'],
+        ['normal', 'maps/body_normal.png'],
+        ['orm', 'maps/body_orm.png'],
+        ['tintMask', 'maps/body_mask.png'],
+      ].map(
+        ([slot, file]) =>
+          `material "mat_body": the ${slot} map "${file}" cannot be read ` +
+          `(path "${file}" leaves the stage folder through a link)`,
+      ),
+    );
+    expect(calls).toEqual([]);
+    await expect(readdir(at('out'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 
   it('a texel density below the minimum of the target', async () => {
     await refused(

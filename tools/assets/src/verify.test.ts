@@ -1,9 +1,18 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  readlink,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkRuntimeAssets } from './check';
-import { diskReader } from './files';
+import { diskReader, listFiles } from './files';
 import { type Manifest, emptyManifest, parseManifest } from './manifest';
 import { commitPack, makeCheckablePack, snapshot, testRecord, tinyChecks } from './packTesting';
 import { type Mutation, MUTATIONS, compareBuilds, undetectedMutations } from './verify';
@@ -109,7 +118,12 @@ const mutation = (name: string): Mutation => {
 describe('MUTATIONS', () => {
   it('have distinct names, so a missed one can be told apart', () => {
     const names = MUTATIONS.map((candidate) => candidate.name);
-    expect(names).toEqual(['a flipped byte in a buffer', 'a missing texture', 'a stray file']);
+    expect(names).toEqual([
+      'a flipped byte in a buffer',
+      'a missing texture',
+      'a stray file',
+      'a link to a buffer',
+    ]);
     expect(new Set(names).size).toBe(names.length);
   });
 
@@ -144,7 +158,19 @@ describe('MUTATIONS', () => {
     expect(Object.keys(manifest.files)).not.toContain(added[0]);
   });
 
-  it.each(['a flipped byte in a buffer', 'a missing texture'])(
+  it('add one link that points at a buffer of the tree and change nothing else', async () => {
+    const before = await goodTree();
+    await mutation('a link to a buffer').apply(root);
+
+    expect(await snapshot(root)).toEqual(before);
+    expect((await listFiles(root)).odd).toEqual(['alias.bin']);
+    const alias = path.join(root, 'alias.bin');
+    expect((await lstat(alias)).isSymbolicLink()).toBe(true);
+    expect(await readlink(alias)).toBe(path.join(root, 'characters/test.bin'));
+    expect(await readFile(alias)).toEqual(await readFile(path.join(root, 'characters/test.bin')));
+  });
+
+  it.each(['a flipped byte in a buffer', 'a missing texture', 'a link to a buffer'])(
     '"%s" fails loudly when the tree has nothing to damage',
     async (name) => {
       await mkdir(path.join(root, 'empty'));
@@ -159,7 +185,7 @@ describe('undetectedMutations', () => {
   const checksFor = async (target: string) => (target === 'tiny' ? tinyChecks : undefined);
   const realChecker = async (copy: string) => (await checkRuntimeAssets(copy, checksFor)).findings;
 
-  /** Notices only that a listed file is gone, so it lets a changed byte and a stray file through. */
+  /** Notices only that a listed file is gone, so it lets a changed byte, a stray file and a link through. */
   const presenceOnly = async (copy: string) => {
     const manifest = parseManifest(await readFile(path.join(copy, 'manifest.json'), 'utf8'));
     const read = diskReader(copy);
@@ -181,6 +207,7 @@ describe('undetectedMutations', () => {
       'the checker did not notice a flipped byte in a buffer',
       'the checker did not notice a missing texture',
       'the checker did not notice a stray file',
+      'the checker did not notice a link to a buffer',
     ]);
   });
 
@@ -189,6 +216,7 @@ describe('undetectedMutations', () => {
     expect(await undetectedMutations(root, work, presenceOnly)).toEqual([
       'the checker did not notice a flipped byte in a buffer',
       'the checker did not notice a stray file',
+      'the checker did not notice a link to a buffer',
     ]);
   });
 
