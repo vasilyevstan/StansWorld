@@ -198,6 +198,7 @@ describe('a listener that acts inside every announcement', () => {
     let eventsAtAction = -1;
     let secondAtAction = -1;
     let connectsAtAction = -1;
+    let hellosAtAction = -1;
     let connectsAfter = -1;
     let kindAtAction = '';
     let kindAfter = '';
@@ -209,6 +210,7 @@ describe('a listener that acts inside every announcement', () => {
       eventsAtAction = rig.events.length;
       secondAtAction = second.length;
       connectsAtAction = rig.connectAt.length;
+      hellosAtAction = rig.count('HELLO');
       kindAtAction = rig.client.state.kind;
       act(rig, action);
       kindAfter = rig.client.state.kind;
@@ -218,7 +220,14 @@ describe('a listener that acts inside every announcement', () => {
         pendingAfter = rig.timers.pending;
       });
     });
-    rig.client.subscribe((event) => second.push(event));
+    rig.client.subscribe((event) => {
+      second.push(event);
+      // after a dispose the second listener tries to revive the session on everything it receives
+      if (action === 'dispose' && acted) {
+        rig.client.wake();
+        rig.client.enter(9);
+      }
+    });
     rig.client.enter(7);
     await turns(40);
     expect(acted).toBe(true);
@@ -239,13 +248,18 @@ describe('a listener that acts inside every announcement', () => {
     const after = rig.events.slice(eventsAtAction);
     const secondAfter = second.slice(secondAtAction).filter((e) => e !== announced);
     const lastSeen = [...second].reverse().find((e) => e.type === 'state');
-    if (lastSeen?.type === 'state') expect(lastSeen.state).toEqual(rig.client.state);
+    if (action !== 'dispose' && lastSeen?.type === 'state') {
+      expect(lastSeen.state).toEqual(rig.client.state);
+    }
 
     if (action === 'dispose') {
       expect(after).toEqual([]);
+      // unfiltered: not even the announcement being delivered reaches a later listener as a state
+      expect(second.slice(secondAtAction).filter((e) => e.type === 'state')).toEqual([]);
       expect(secondAfter).toEqual([]);
       expect(rig.timers.pending).toBe(0);
       expect(rig.connectAt.length).toBe(connectsAtAction);
+      expect(rig.count('HELLO')).toBe(hellosAtAction);
       expect(rig.count('RESUME')).toBe(0);
     } else if (action === 'back') {
       expect(rig.client.state.kind).toBe('title');
@@ -305,6 +319,66 @@ describe('a listener that wakes the session inside the Busy, Full or Asleep anno
       expect(rig.client.state).toEqual({ kind: 'loading' });
     },
   );
+});
+
+describe('a listener that disposes the session inside an announcement ends it', () => {
+  it.each([
+    ['busy', ByeReason.busy],
+    ['full', ByeReason.full],
+    ['asleep', ByeReason.asleep],
+  ] as const)('%s: a later listener that wakes opens nothing', async (kind, reason) => {
+    script = (s) => {
+      if (connections.length === 1) s.send(bye(reason));
+    };
+    const rig = sim.rig('', { url });
+    rig.client.subscribe((event) => {
+      if (event.type === 'state' && event.state.kind === kind) rig.client.dispose();
+    });
+    const second: string[] = [];
+    rig.client.subscribe((event) => {
+      if (event.type !== 'state') return;
+      second.push(event.state.kind);
+      rig.client.wake();
+    });
+    rig.client.enter(7);
+    await turns(40);
+    const pendingAfterWake = rig.timers.pending;
+    rig.timers.advanceBy(60_000);
+    await turns(40);
+    expect({
+      hellos: rig.count('HELLO'),
+      connects: connections.length,
+      pendingAfterWake,
+      second,
+    }).toEqual({ hellos: 1, connects: 1, pendingAfterWake: 0, second: ['loading'] });
+  });
+
+  it('unavailable: a later listener that enters opens nothing', async () => {
+    script = (s) => {
+      if (connections.length === 1) s.send(bye(ByeReason.unavailable));
+    };
+    const rig = sim.rig('', { url });
+    rig.client.subscribe((event) => {
+      if (event.type === 'state' && event.state.kind === 'title') rig.client.dispose();
+    });
+    const second: string[] = [];
+    rig.client.subscribe((event) => {
+      if (event.type !== 'state') return;
+      second.push(event.state.kind);
+      rig.client.enter(8);
+    });
+    rig.client.enter(7);
+    await turns(40);
+    const pendingAfter = rig.timers.pending;
+    rig.timers.advanceBy(60_000);
+    await turns(40);
+    expect({
+      hellos: rig.count('HELLO'),
+      connects: connections.length,
+      pendingAfter,
+      second,
+    }).toEqual({ hellos: 1, connects: 1, pendingAfter: 0, second: ['loading'] });
+  });
 });
 
 describe('a listener that leaves inside the outdated(protocol) announcement', () => {
