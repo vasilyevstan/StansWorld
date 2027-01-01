@@ -23,9 +23,6 @@ import { RemoteSim } from './bot-remote';
 
 // The server runs in its own process (bot-remote-child.ts) and times its own tick; the bots run
 // here, so bot CPU and bot garbage are never inside the measured tick.
-// Untimed steps after the join, before the 100 warm-up ticks: the child's JIT and heap settle.
-const PREROLL_STEPS = 600;
-
 let sim: RemoteSim | undefined;
 afterEach(async () => {
   await sim?.stop();
@@ -41,7 +38,7 @@ async function measureSwarm(): Promise<{
   sim = await RemoteSim.start(100);
   await sim.connectAll();
   await sim.joinAll();
-  for (let i = 0; i < PREROLL_STEPS; i++) await sim.step();
+  for (let i = 0; i < 120; i++) await sim.step();
   const load = loadavg()[0];
   const samples: number[] = [];
   const advance: number[] = [];
