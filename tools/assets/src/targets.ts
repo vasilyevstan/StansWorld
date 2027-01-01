@@ -52,7 +52,7 @@ export const TARGETS: Record<string, Target> = {
 };
 
 export function findTarget(name: string | undefined): Target {
-  const target = name ? TARGETS[name] : undefined;
+  const target = name && Object.hasOwn(TARGETS, name) ? TARGETS[name] : undefined;
   if (!target) {
     throw new Error(
       `${name ? `unknown target "${name}"` : 'a target is required'}; targets: ${Object.keys(TARGETS).join(', ')}`,
@@ -77,6 +77,5 @@ export async function loadChecks(target: Target): Promise<PackChecks> {
 
 /** What the runtime check uses to look up the checks of the target a manifest entry names. */
 export async function checksForTarget(name: string): Promise<PackChecks | undefined> {
-  const target = TARGETS[name];
-  return target ? loadChecks(target) : undefined;
+  return Object.hasOwn(TARGETS, name) ? loadChecks(TARGETS[name]) : undefined;
 }
