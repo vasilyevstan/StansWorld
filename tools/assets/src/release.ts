@@ -28,6 +28,14 @@ const PREVIOUS = '.previous-';
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/**
+ * A root as one plain spelling. `lstat` follows a link when the path ends in a separator or a dot
+ * (`alias/`, `alias/.`), so a root is resolved before it is judged or used: what is checked is then
+ * what is written, and a message names the path that was checked. Only the root itself is
+ * normalised; the folders above it may be links.
+ */
+const plain = (root: string) => path.resolve(root);
+
 /** The first few names of a list, for a message. */
 const shown = (names: readonly string[]) =>
   `${names.slice(0, 5).join(', ')}${names.length > 5 ? ', ...' : ''}`;
@@ -92,10 +100,11 @@ export async function readManifest(root: string): Promise<Manifest> {
 
 /** Generations that a promotion which did not finish left next to the runtime folder, in name order. */
 export async function findLeftovers(runtime: string): Promise<string[]> {
-  const name = path.basename(runtime);
+  const folder = plain(runtime);
+  const name = path.basename(folder);
   let entries: string[];
   try {
-    entries = await readdir(path.dirname(runtime));
+    entries = await readdir(path.dirname(folder));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
@@ -108,18 +117,35 @@ export async function findLeftovers(runtime: string): Promise<string[]> {
 /**
  * What is wrong around a runtime folder before its contents are looked at: a link or a file where
  * the folder should be (`usable` is false then) and generations an unfinished promotion left next to it.
+ * With the folder missing, one parked generation is the one to rename back; with several, only one
+ * can go back and which one is for the operator to decide, so they are reported together.
  */
 export async function checkRuntimeFolder(
   runtime: string,
 ): Promise<{ findings: string[]; usable: boolean }> {
-  const name = path.basename(runtime);
-  const stat = await lstatOrNull(runtime);
+  const folder = plain(runtime);
+  const name = path.basename(folder);
+  const stat = await lstatOrNull(folder);
   if (stat && !stat.isDirectory()) return { findings: [notAFolder(name, stat)], usable: false };
-  const findings = (await findLeftovers(runtime)).map((entry) =>
-    !stat && entry.startsWith(`${name}${PREVIOUS}`)
-      ? `${name} is missing and ${entry} holds the generation it replaced: rename ${entry} back to ${name}`
-      : `${entry} is left over from a promotion that did not finish: delete it`,
-  );
+  const leftovers = await findLeftovers(folder);
+  const parked = stat ? [] : leftovers.filter((entry) => entry.startsWith(`${name}${PREVIOUS}`));
+  const findings = leftovers.flatMap((entry) => {
+    if (!parked.includes(entry)) {
+      return [`${entry} is left over from a promotion that did not finish: delete it`];
+    }
+    return parked.length > 1
+      ? []
+      : [
+          `${name} is missing and ${entry} holds the generation it replaced: rename ${entry} back to ${name}`,
+        ];
+  });
+  if (parked.length > 1) {
+    findings.push(
+      `${name} is missing and ${parked.length} generations are parked next to it (${parked.join(', ')}); ` +
+        `only one of them can go back as ${name}: compare their ${MANIFEST_NAME} files, ` +
+        'rename the one to keep and delete the rest',
+    );
+  }
   return { findings, usable: true };
 }
 
@@ -176,7 +202,9 @@ export async function assembleTree(options: {
   pack: PackCheck;
   record: BuildRecord;
 }): Promise<Assembly> {
-  const { out, tree, base, gltf, pack, record } = options;
+  const { out, gltf, pack, record } = options;
+  const tree = plain(options.tree);
+  const base = options.base === null ? null : plain(options.base);
   const described = await describePack(out, gltf, pack, record);
   const inherited = base ? await readBase(base) : null;
   await requireEmptyTree(tree);
@@ -259,13 +287,16 @@ async function putBack(
  * place and the old generation removed; if that rename fails, the old generation is put back. A
  * failure before the take leaves the runtime folder as it was. The bytes of the asset files of the
  * taken generation are not hashed again, so a file rewritten in place between the build's read and
- * the take is not noticed.
+ * the take is not noticed. Both roots are resolved to plain spellings first (see `plain`), so
+ * `alias/` is judged as the link it is.
  */
 export async function promoteTree(
-  tree: string,
-  runtime: string,
+  treeRoot: string,
+  runtimeRoot: string,
   assembly: Assembly,
 ): Promise<void> {
+  const tree = plain(treeRoot);
+  const runtime = plain(runtimeRoot);
   const unfinished = await findLeftovers(runtime);
   if (unfinished.length > 0) {
     throw new ReleaseError(

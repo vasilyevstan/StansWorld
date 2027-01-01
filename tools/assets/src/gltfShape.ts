@@ -26,13 +26,17 @@ export const isEntry = (value: unknown): value is Entry =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0;
+const isStride = (value: unknown): value is number => isCount(value) && value > 0;
 
 /**
  * G11 (shape): what a loader follows without looking. The file says it is glTF 2.0, every
  * reference names something that exists, every byte range lies inside the buffer it points at, and
  * the node hierarchy is a set of trees. It is not a validator of the whole format: it covers the
  * properties whose damage leaves a file that hashes correctly and still cannot be drawn, and the
- * types the other gates read without checking. Any finding means the other gates must not run.
+ * types the other gates read without checking. A value of the wrong type is a finding and is never
+ * skipped: what a check cannot read it cannot vouch for. `gltfShape.sweep.test.ts` replaces every
+ * value of a pack with wrong ones and requires that whatever the loader cannot read is refused by
+ * the checker. Any finding means the other gates must not run.
  */
 export function checkGltfShape(json: unknown): string[] {
   if (!isEntry(json)) return ['the root must be an object'];
@@ -111,6 +115,8 @@ export function checkGltfShape(json: unknown): string[] {
   const materials = table('materials');
   const textures = table('textures');
   const images = table('images');
+  const cameras = table('cameras');
+  const textureSamplers = table('samplers');
   reference('the file', 'default scene', json.scene, scenes.length);
 
   buffers.forEach((buffer, index) => {
@@ -136,9 +142,14 @@ export function checkGltfShape(json: unknown): string[] {
   views.forEach((view, index) => {
     const where = `buffer view ${index}`;
     range(where, view.buffer, view.byteOffset, view.byteLength);
+    if (view.byteStride !== undefined && !isStride(view.byteStride)) {
+      findings.push(`${where} has a byteStride that is not a whole number above zero`);
+    }
+    object(where, 'extensions', view.extensions);
     const compressed = isEntry(view.extensions)
       ? view.extensions.EXT_meshopt_compression
       : undefined;
+    object(where, 'EXT_meshopt_compression', compressed);
     if (isEntry(compressed)) {
       const { buffer, byteOffset, byteLength } = compressed;
       range(`${where} (compressed data)`, buffer, byteOffset, byteLength);
@@ -155,6 +166,9 @@ export function checkGltfShape(json: unknown): string[] {
     const components = TYPE_COMPONENTS.get(accessor.type as string);
     if (!component) findings.push(`${where} needs a valid componentType`);
     if (!components) findings.push(`${where} needs a valid type`);
+    if (accessor.normalized !== undefined && typeof accessor.normalized !== 'boolean') {
+      findings.push(`${where}: normalized must be true or false`);
+    }
     if (accessor.sparse !== undefined) {
       findings.push(`${where} uses sparse storage, which this pipeline does not support`);
     }
@@ -166,7 +180,7 @@ export function checkGltfShape(json: unknown): string[] {
     if (!isCount(accessor.count) || accessor.count === 0) return;
     if (!isCount(view.byteLength) || view.byteLength === 0) return;
     const element = component * components;
-    const stride = isCount(view.byteStride) && view.byteStride > 0 ? view.byteStride : element;
+    const stride = isStride(view.byteStride) ? view.byteStride : element;
     const offset = isCount(accessor.byteOffset) ? accessor.byteOffset : 0;
     const end = offset + (accessor.count - 1) * stride + element;
     if (end > view.byteLength) {
@@ -175,6 +189,13 @@ export function checkGltfShape(json: unknown): string[] {
       );
     }
   });
+
+  /** Every attribute of a primitive, or of one of its morph targets, names an accessor that exists. */
+  const semantics = (where: string, attributes: Entry) => {
+    for (const [semantic, accessor] of Object.entries(attributes)) {
+      reference(where, `${semantic} accessor`, accessor, accessors.length, true);
+    }
+  };
 
   meshes.forEach((mesh, index) => {
     text(`mesh ${index}`, 'name', mesh.name);
@@ -187,13 +208,19 @@ export function checkGltfShape(json: unknown): string[] {
         return;
       }
       if (!isEntry(primitive.attributes)) findings.push(`${where} has no attributes`);
-      else {
-        for (const [semantic, accessor] of Object.entries(primitive.attributes)) {
-          reference(where, `${semantic} accessor`, accessor, accessors.length, true);
-        }
-      }
+      else semantics(where, primitive.attributes);
       reference(where, 'index accessor', primitive.indices, accessors.length);
       reference(where, 'material', primitive.material, materials.length);
+      if (primitive.targets !== undefined) {
+        if (!Array.isArray(primitive.targets)) findings.push(`${where}: targets must be a list`);
+        else {
+          primitive.targets.forEach((target: unknown, position) => {
+            const place = `${where} target ${position}`;
+            if (isEntry(target)) semantics(place, target);
+            else findings.push(`${place} must be an object`);
+          });
+        }
+      }
     });
   });
 
@@ -203,6 +230,7 @@ export function checkGltfShape(json: unknown): string[] {
     list(where, 'children', node.children, nodes.length, 'child');
     reference(where, 'mesh', node.mesh, meshes.length);
     reference(where, 'skin', node.skin, skins.length);
+    reference(where, 'camera', node.camera, cameras.length);
     numbers(where, 'matrix', node.matrix, 16);
     numbers(where, 'translation', node.translation, 3);
     numbers(where, 'rotation', node.rotation, 4);
@@ -224,15 +252,21 @@ export function checkGltfShape(json: unknown): string[] {
     if (!Array.isArray(animation.channels)) findings.push(`${where}: channels must be a list`);
     const samplers: unknown[] = Array.isArray(animation.samplers) ? animation.samplers : [];
     samplers.forEach((sampler, at) => {
-      if (!isEntry(sampler)) return;
       const place = `${where} sampler ${at}`;
+      if (!isEntry(sampler)) {
+        findings.push(`${place} must be an object`);
+        return;
+      }
       reference(place, 'input accessor', sampler.input, accessors.length, true);
       reference(place, 'output accessor', sampler.output, accessors.length, true);
     });
     const channels: unknown[] = Array.isArray(animation.channels) ? animation.channels : [];
     channels.forEach((channel, at) => {
-      if (!isEntry(channel)) return;
       const place = `${where} channel ${at}`;
+      if (!isEntry(channel)) {
+        findings.push(`${place} must be an object`);
+        return;
+      }
       reference(place, 'sampler', channel.sampler, samplers.length, true);
       if (channel.target === undefined) findings.push(`${place}: target is missing`);
       object(place, 'target', channel.target);
@@ -274,6 +308,7 @@ export function checkGltfShape(json: unknown): string[] {
     object(where, 'KHR_texture_basisu', basisu);
     reference(where, 'image', isEntry(basisu) ? basisu.source : undefined, images.length);
     reference(where, 'fallback image', texture.source, images.length);
+    reference(where, 'sampler', texture.sampler, textureSamplers.length);
   });
   images.forEach((image, index) => {
     const where = `image ${index}`;
@@ -317,7 +352,7 @@ function checkCompressedView(
   }
 
   if (validCount && validStride) {
-    if (view.byteStride !== undefined && view.byteStride !== byteStride) {
+    if (isStride(view.byteStride) && view.byteStride !== byteStride) {
       findings.push(
         `${where}: byteStride ${String(view.byteStride)} differs from the ${byteStride} of its compressed data`,
       );

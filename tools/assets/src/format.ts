@@ -53,7 +53,8 @@ const reason = (error: unknown) => (error instanceof Error ? error.message : Str
 
 /**
  * G11 on the data of a UASTC file: every level holds the 16-byte blocks its mip needs, stored as
- * they are or in one Zstandard frame that decompresses to exactly the length the header declares.
+ * they are or in Zstandard data whose first frame decompresses to exactly the length the header
+ * declares (Node's decoder stops after that frame, so bytes after it are not judged).
  * An empty level is reported where levels are counted, and the payload of a BasisLZ (ETC1S) file
  * is left to the transcoder (M1c).
  */

@@ -130,15 +130,10 @@ const wholeChain: Gate = async (json) => {
   return checked.findings;
 };
 
-/**
- * Wrong values, as `path <- value`, that a gate lets through although the loader cannot read the
- * result. The loader runs only after every gate call, and only on files the gate let through: a
- * file the gate refuses can hold meshopt fields that make the decoder trap, and a decoder that has
- * trapped fails every later read, which would make every later gate call refuse its file too.
- */
-async function sweep(gate: Gate) {
-  const passed: [string, unknown][] = [];
-  let tried = 0;
+type Mutation = { id: string; json: unknown };
+
+/** Every value the pack has, replaced by each wrong value of another kind, or deleted. */
+function* replacements(): Generator<Mutation> {
   for (const at of pathsOf(pack.json)) {
     if (at.length === 0) continue;
     const current = valueAt(pack.json, at);
@@ -148,13 +143,178 @@ async function sweep(gate: Gate) {
     ) as [string, unknown][];
     if (typeof at[at.length - 1] === 'string') candidates.push(['delete', DELETE]);
     for (const [label, replacement] of candidates) {
-      tried++;
-      const json = patched(pack.json, at, replacement);
-      if ((await gate(json)).length === 0) passed.push([`${patternOf(at)} <- ${label}`, json]);
+      yield { id: `${patternOf(at)} <- ${label}`, json: patched(pack.json, at, replacement) };
     }
   }
+}
+
+const EXTENSIONS_AND_EXTRAS = ['extensions', 'extras'];
+const TEXTURE_INFO = ['index', 'texCoord', 'scale', 'strength', ...EXTENSIONS_AND_EXTRAS];
+
+/**
+ * What glTF 2.0 lets an object carry, by the pattern of its path (`*` stands for any list index).
+ * A loader reads every one of these, so a wrong value in a property the pack does not use yet
+ * is a way in that a sweep of the values that are there cannot see.
+ */
+const PROPERTIES: [pattern: string, names: string[]][] = [
+  [
+    '',
+    [
+      'asset',
+      'extensionsUsed',
+      'extensionsRequired',
+      'accessors',
+      'animations',
+      'buffers',
+      'bufferViews',
+      'cameras',
+      'images',
+      'materials',
+      'meshes',
+      'nodes',
+      'samplers',
+      'scene',
+      'scenes',
+      'skins',
+      'textures',
+      ...EXTENSIONS_AND_EXTRAS,
+    ],
+  ],
+  ['asset', ['version', 'minVersion', 'generator', 'copyright', ...EXTENSIONS_AND_EXTRAS]],
+  [
+    'accessors.*',
+    [
+      'bufferView',
+      'byteOffset',
+      'componentType',
+      'normalized',
+      'count',
+      'type',
+      'max',
+      'min',
+      'sparse',
+      'name',
+      ...EXTENSIONS_AND_EXTRAS,
+    ],
+  ],
+  ['animations.*', ['channels', 'samplers', 'name', ...EXTENSIONS_AND_EXTRAS]],
+  ['animations.*.channels.*', ['sampler', 'target', ...EXTENSIONS_AND_EXTRAS]],
+  ['animations.*.channels.*.target', ['node', 'path', ...EXTENSIONS_AND_EXTRAS]],
+  ['animations.*.samplers.*', ['input', 'interpolation', 'output', ...EXTENSIONS_AND_EXTRAS]],
+  ['buffers.*', ['uri', 'byteLength', 'name', ...EXTENSIONS_AND_EXTRAS]],
+  [
+    'bufferViews.*',
+    [
+      'buffer',
+      'byteOffset',
+      'byteLength',
+      'byteStride',
+      'target',
+      'name',
+      ...EXTENSIONS_AND_EXTRAS,
+    ],
+  ],
+  ['images.*', ['uri', 'mimeType', 'bufferView', 'name', ...EXTENSIONS_AND_EXTRAS]],
+  [
+    'materials.*',
+    [
+      'name',
+      'pbrMetallicRoughness',
+      'normalTexture',
+      'occlusionTexture',
+      'emissiveTexture',
+      'emissiveFactor',
+      'alphaMode',
+      'alphaCutoff',
+      'doubleSided',
+      ...EXTENSIONS_AND_EXTRAS,
+    ],
+  ],
+  [
+    'materials.*.pbrMetallicRoughness',
+    [
+      'baseColorFactor',
+      'baseColorTexture',
+      'metallicFactor',
+      'roughnessFactor',
+      'metallicRoughnessTexture',
+      ...EXTENSIONS_AND_EXTRAS,
+    ],
+  ],
+  ['materials.*.pbrMetallicRoughness.baseColorTexture', TEXTURE_INFO],
+  ['materials.*.pbrMetallicRoughness.metallicRoughnessTexture', TEXTURE_INFO],
+  ['materials.*.normalTexture', TEXTURE_INFO],
+  ['materials.*.occlusionTexture', TEXTURE_INFO],
+  ['materials.*.emissiveTexture', TEXTURE_INFO],
+  ['meshes.*', ['primitives', 'weights', 'name', ...EXTENSIONS_AND_EXTRAS]],
+  [
+    'meshes.*.primitives.*',
+    ['attributes', 'indices', 'material', 'mode', 'targets', ...EXTENSIONS_AND_EXTRAS],
+  ],
+  [
+    'nodes.*',
+    [
+      'camera',
+      'children',
+      'skin',
+      'matrix',
+      'mesh',
+      'rotation',
+      'scale',
+      'translation',
+      'weights',
+      'name',
+      ...EXTENSIONS_AND_EXTRAS,
+    ],
+  ],
+  ['samplers.*', ['magFilter', 'minFilter', 'wrapS', 'wrapT', 'name', ...EXTENSIONS_AND_EXTRAS]],
+  ['scenes.*', ['nodes', 'name', ...EXTENSIONS_AND_EXTRAS]],
+  ['skins.*', ['inverseBindMatrices', 'skeleton', 'joints', 'name', ...EXTENSIONS_AND_EXTRAS]],
+  ['textures.*', ['sampler', 'source', 'name', ...EXTENSIONS_AND_EXTRAS]],
+  [
+    'bufferViews.*.extensions.EXT_meshopt_compression',
+    ['buffer', 'byteOffset', 'byteLength', 'byteStride', 'count', 'mode', 'filter'],
+  ],
+  ['buffers.*.extensions.EXT_meshopt_compression', ['fallback']],
+  ['textures.*.extensions.KHR_texture_basisu', ['source']],
+  ['materials.*.extensions.STANSWORLD_tint_mask', ['tintMaskTexture']],
+];
+
+/** Every property from `PROPERTIES` that the pack lacks, added with each wrong value. */
+function* additions(): Generator<Mutation> {
+  for (const at of pathsOf(pack.json)) {
+    const listed = PROPERTIES.find(([pattern]) => pattern === patternOf(at));
+    const current = valueAt(pack.json, at);
+    if (!listed || typeof current !== 'object' || current === null || Array.isArray(current)) {
+      continue;
+    }
+    for (const name of listed[1]) {
+      if (Object.hasOwn(current, name)) continue;
+      for (const [label, value] of WRONG) {
+        yield {
+          id: `${listed[0]}.${name} <- ${label}`,
+          json: patched(pack.json, [...at, name], value),
+        };
+      }
+    }
+  }
+}
+
+/**
+ * Mutations, as `path <- value`, that a gate lets through although the loader cannot read the
+ * result. The loader runs only after every gate call, and only on files the gate let through: a
+ * file the gate refuses can hold meshopt fields that make the decoder trap, and a decoder that has
+ * trapped fails every later read, which would make every later gate call refuse its file too.
+ */
+async function sweep(gate: Gate, mutations: Iterable<Mutation>) {
+  const passed: Mutation[] = [];
+  let tried = 0;
+  for (const mutation of mutations) {
+    tried++;
+    if ((await gate(mutation.json)).length === 0) passed.push(mutation);
+  }
   const holes = new Set<string>();
-  for (const [id, json] of passed) {
+  for (const { id, json } of passed) {
     if ((await loaderError(json)) !== null) holes.add(id);
   }
   return { tried, letThrough: passed.length, holes: [...holes].sort() };
@@ -180,10 +340,17 @@ describe('G11 glTF shape: wrong types against the loader', () => {
   });
 
   it('lets nothing through: no wrong value the loader cannot read passes the whole chain', async () => {
-    const { tried, letThrough, holes } = await sweep(wholeChain);
+    const { tried, letThrough, holes } = await sweep(wholeChain, replacements());
     // A sweep that tried little, or whose chain refused everything, would pass without proving anything.
-    expect(tried).toBeGreaterThan(1000);
-    expect(letThrough).toBeGreaterThan(100);
+    expect(tried, 'mutations tried').toBeGreaterThan(800);
+    expect(letThrough, 'mutations the chain let through to the loader').toBeGreaterThan(30);
+    expect(holes).toEqual([]);
+  }, 120_000);
+
+  it('lets nothing through: no property the pack lacks can be added with a wrong value', async () => {
+    const { tried, letThrough, holes } = await sweep(wholeChain, additions());
+    expect(tried, 'mutations tried').toBeGreaterThan(800);
+    expect(letThrough, 'mutations the chain let through to the loader').toBeGreaterThan(400);
     expect(holes).toEqual([]);
   }, 120_000);
 });

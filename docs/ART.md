@@ -41,7 +41,9 @@ environment or starts anything.
   and CI run it; with no committed assets it passes and says so (a folder that holds only links is
   not "no assets"). It also reports a promotion that did not finish: a `.next-*` or `.previous-*`
   generation left next to the folder, a missing folder whose previous generation is still there
-  (the message names the rename that puts it back), and a folder that is a link or a file.
+  (the message names the rename that puts it back; when more than one is parked only one can go
+  back, so a single finding lists them and leaves the choice to you), and a folder that is a link
+  or a file.
 - `npm run assets:verify [-- <target>]` (Blender, `ktx`, scratch folder) is G7: it builds twice and
   compares every hash, then damages copies of the result four ways (a flipped byte in a buffer, a
   missing texture, a stray file, a stray link to a buffer) and requires the checker to reject each.
@@ -85,7 +87,10 @@ files, lives under the scratch folder.
    live file and never deletes anything the build did not read.
    1. It refuses to start while a `<runtime>.next-*` or `<runtime>.previous-*` folder is left over
       from a promotion that did not finish (or is running at that moment), and while the tree is
-      missing, is a link or holds anything but regular files.
+      missing, is a link or holds anything but regular files. Every root a tool is given (the tree,
+      the base, the runtime folder) is first resolved to a plain path, so `assets/`, `assets/.` and
+      `assets` are one root, and a link spelled with a trailing slash is refused as the link it is
+      (the file system would follow it silently).
    2. The tree is copied as fresh files into `<runtime>.next-<token>` and verified there against
       its manifest, byte for byte, the manifest file included.
    3. A runtime folder that did not exist when the build read it must still not exist, and one that
@@ -106,9 +111,11 @@ files, lives under the scratch folder.
 
    The folder a reader finds is the old generation or the new one, never a mix. Between the two
    renames there is a moment with no runtime folder; a crash in it leaves a `.previous-*` folder,
-   which `assets:check` reports together with the rename that puts it back. The run folder is
-   removed unless `--keep` was given or the build failed. A build that fails before the take leaves
-   the runtime folder exactly as it was, and one that fails after it puts the old generation back.
+   which `assets:check` reports together with the rename that puts it back (if more than one is
+   parked, only one can go back: the report names them all, and you compare their manifests, keep
+   one and delete the rest). The run folder is removed unless `--keep` was given or the build
+   failed. A build that fails before the take leaves the runtime folder exactly as it was, and one
+   that fails after it puts the old generation back.
 
 ## Gates in place
 
@@ -160,12 +167,23 @@ Each gate has a negative control in its tests: a deliberately bad input must fai
   not use sparse storage or a fractional `byteOffset`; a buffer view with `EXT_meshopt_compression`
   needs a valid count, byteStride, mode and filter (stride rules per mode and filter, `byteLength`
   equal to count times stride, a multiple of 3 for TRIANGLES); animation samplers and channels must
-  be lists and every channel names a target and a path (translation, rotation, scale or weights). A
-  finding of that kind stops every other gate on the file, which would otherwise read damaged data.
+  be lists of objects and every channel names a target and a path (translation, rotation, scale or
+  weights). Every table the format has (accessors, animations, buffers, buffer views, cameras,
+  images, materials, meshes, nodes, samplers, scenes, skins, textures) must be a list of objects,
+  and what a loader reads out of an entry must have the type it expects: `extensions`,
+  `EXT_meshopt_compression`, `pbrMetallicRoughness`, a texture reference, an animation sampler or
+  channel and a morph target are objects, `normalized` is true or false, a stated `byteStride` is a
+  whole number above zero, and a node's `camera`, a texture's `sampler` and every morph target
+  attribute name an entry that exists. `gltfShape.sweep.test.ts` holds the rule behind all of it:
+  it gives every value of a real pack, and every property of glTF 2.0 that the pack lacks, each of
+  seven wrong values (and deletes each value), and whatever the whole chain lets through must load
+  in the gltf-transform loader with the meshopt decoder. Any finding of this shape check stops every
+  other gate on the file, which would otherwise read damaged data.
   Then the data itself is read: the meshopt decoder runs over every compressed view of a stored
   buffer and a view that does not decode is a finding; every mip level of a UASTC texture, plain or
-  Zstandard-compressed, must hold the blocks its size needs, and a Zstandard level must be one
-  valid frame that inflates to exactly the bytes it declares (inflation is capped at that length).
+  Zstandard-compressed, must hold the blocks its size needs, and a Zstandard level must inflate to
+  exactly the bytes it declares (inflation is capped at that length). The decoder reads the first
+  frame and stops, so bytes after it are not judged (see the limits).
   A pack the checker cannot evaluate is itself a finding that names the pack and the error, and
   the other packs are still judged. Basis LZ (ETC1S) payloads are not decoded yet (see the limits).
 - **Manifest** (build, check): a hash, size or file list disagrees with the folder, a file is
@@ -204,8 +222,9 @@ in the M1b pull request: a deliberate change to it must make a test fail.
   a link where either should be is refused, so are links inside them, and a promotion copies into
   a fresh folder with exclusive writes, so no existing file, and no link, is ever written through.
   The boundary is deliberately narrow: the tools trust the run folder they create and the
-  repository's Blender scripts, and the folders above a root may be links. It guards against a
-  mistake; it is not a sandbox.
+  repository's Blender scripts, and the folders above a root may be links. A root is resolved to a
+  plain path before it is judged, because the file system follows a link that is spelled with a
+  trailing slash or a dot (`alias/`, `alias/.`). It guards against a mistake; it is not a sandbox.
 
 ## Evidence (M1b, fixture)
 
@@ -241,6 +260,15 @@ Measured on the development machine with Blender 5.2.3 and KTX-Software 4.4.2:
   folder added in that gap. A promotion that starts while another one is staging or holds the old
   generation finds its `.next-*` or `.previous-*` folder and refuses as if an earlier one had not
   finished. Promote from one build at a time.
+- **The guard sees content, not identity.** A generation whose files and manifest are byte for byte
+  what the build read is accepted, whoever put it there, so a second promotion that installed the
+  same bytes first cannot be told apart from the original. Nothing is lost by it: what is in place
+  is exactly what the build read.
+- **Zstandard data after the first frame is not judged.** G11 decodes a Zstandard level with
+  Node's `zstdDecompressSync`, which stops at the end of the first frame: a second frame, a
+  truncated frame or stray bytes after it (probed on Node 24.13.1) give the same output and pass.
+  The real encoder writes one frame per level; a loader that treats trailing data as an error is
+  judged when the Basis transcoder comes in with M1c.
 - **Basis LZ payloads are not decoded.** G11 reads the header, the level table and the sizes of an
   ETC1S texture, not that its payload transcodes; the Basis transcoder comes with M1c, which also
   judges the real atlases.
