@@ -10,6 +10,7 @@ import {
 } from '@stansworld/protocol';
 import { TestClock } from '../../apps/server/src/clock';
 import { compose, type Composed } from '../../apps/server/src/compose';
+import type { Point, WorldFiles } from '@stansworld/world';
 import { INACTIVE_TTL_MS, type Scheduler } from '../../apps/server/src/expiry';
 import { makeTempDir, type TempDir } from '../../apps/server/src/testing';
 import { Client, ORIGIN, withCharacter, type Harness } from './harness';
@@ -174,6 +175,8 @@ export async function startWs(
     maxAwake?: number;
     ttlMs?: number;
     dbPath?: string;
+    // The world pack the server runs on (default: the test world A).
+    world?: WorldFiles & { capsule: Point };
     log?: (message: string) => void;
   } = {},
 ): Promise<WsFixture> {
@@ -189,6 +192,7 @@ export async function startWs(
     },
     clock,
     dbPath: options.dbPath ?? tmp.file('stansworld.sqlite'),
+    world: options.world,
     purgeScheduler: { every: () => ({ stop: () => undefined }) },
     netScheduler: sched,
     log: (m) => {
