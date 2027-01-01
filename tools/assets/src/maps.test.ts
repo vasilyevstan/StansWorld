@@ -34,17 +34,43 @@ function image(
 const flat = (r: number, g: number, b: number) => image(16, 16, () => [r, g, b]);
 
 describe('decodePng', () => {
-  it('reads back what pngjs wrote, as a copy', () => {
+  it('reads back the size and the pixels of what pngjs wrote, from plain bytes', () => {
     const source = image(4, 2, (x, y) => [x * 60, y * 100, 7]);
     const png = new PNG({ width: 4, height: 2 });
     png.data = Buffer.from(source.data);
-    const bytes = PNG.sync.write(png, { colorType: 6 });
-    const decoded = decodePng(bytes);
+    // optimise hands over bytes read from disk as a plain Uint8Array, not a Buffer
+    const decoded = decodePng(new Uint8Array(PNG.sync.write(png, { colorType: 6 })));
     expect(decoded.width).toBe(4);
     expect(decoded.height).toBe(2);
     expect(Array.from(decoded.data)).toEqual(Array.from(source.data));
-    decoded.data[0] ^= 0xff;
-    expect(decodePng(bytes).data[0]).toBe(source.data[0]);
+  });
+
+  it('returns 8-bit RGBA whatever the PNG stores, because mapStats reads four bytes per pixel', () => {
+    const grey = new PNG({ width: 2, height: 1 });
+    grey.data = Buffer.from([0, 0, 0, 255, 200, 200, 200, 255]);
+    const greyBytes = PNG.sync.write(grey, {
+      colorType: 0,
+      inputColorType: 6,
+      inputHasAlpha: true,
+    });
+    expect(Array.from(decodePng(new Uint8Array(greyBytes)).data)).toEqual([
+      0, 0, 0, 255, 200, 200, 200, 255,
+    ]);
+
+    // Multiples of 257, so the result does not depend on how a 16-bit value is rounded down
+    const deep = new PNG({ width: 2, height: 1 });
+    deep.data = Buffer.from(
+      new Uint16Array([0, 0x8080, 0xffff, 0xffff, 0x1010, 0xffff, 0, 0x8080]).buffer,
+    );
+    const deepBytes = PNG.sync.write(deep, {
+      bitDepth: 16,
+      colorType: 6,
+      inputColorType: 6,
+      inputHasAlpha: true,
+    });
+    expect(Array.from(decodePng(new Uint8Array(deepBytes)).data)).toEqual([
+      0, 128, 255, 255, 16, 255, 0, 128,
+    ]);
   });
 
   it('refuses bytes that are not a PNG', () => {
@@ -67,6 +93,19 @@ describe('hashes', () => {
     expect(imageSha256(reshaped)).not.toBe(imageSha256(a));
     expect(imageSha256(touched)).not.toBe(imageSha256(a));
   });
+
+  it('imageSha256 hashes width and height as 32-bit little-endian numbers, then the pixels', () => {
+    // The record stores this hash, so the layout is a contract. SHA-256 of the bytes
+    // 02 00 00 00 | 01 00 00 00 | 01 02 03 04 05 06 07 08, taken with Python's hashlib.
+    const pixels: RgbaImage = {
+      width: 2,
+      height: 1,
+      data: Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]),
+    };
+    expect(imageSha256(pixels)).toBe(
+      '5edafcdc512a3bd9296c32e7db7bcbfbc5f83c87a1909702fa0f20a67f27341f',
+    );
+  });
 });
 
 describe('mapStats', () => {
@@ -77,6 +116,20 @@ describe('mapStats', () => {
   it('measures a black and white split', () => {
     const half = image(16, 16, (x) => (x < 8 ? [0, 0, 0] : [255, 255, 255]));
     expect(mapStats(half)).toEqual({ std: [127.5, 127.5, 127.5], coverage: [0.5, 0.5, 0.5] });
+  });
+
+  it('rounds the spread to 0.001 and the coverage to 0.00001, and counts 128 but not 127', () => {
+    // R 0,0,255 / G 0,0,1 / B 128,127,127; expected values from Python's statistics.pstdev
+    const pixels = [
+      [0, 0, 128],
+      [0, 0, 127],
+      [255, 1, 127],
+    ] as const;
+    const three = image(3, 1, (x) => [...pixels[x]]);
+    expect(mapStats(three)).toEqual({
+      std: [120.208, 0.471, 0.471],
+      coverage: [0.33333, 0, 0.33333],
+    });
   });
 });
 
@@ -125,7 +178,12 @@ describe('G8 map content', () => {
     });
 
     it('fails a blank mask on every channel', () => {
-      expect(checkMapStats('mat_a', 'tintMask', mapStats(mask(0, 0, 0)))).toHaveLength(3);
+      expect(checkMapStats('mat_a', 'tintMask', mapStats(mask(0, 0, 0)))).toEqual(
+        ['R', 'G', 'B'].map(
+          (channel) =>
+            `material "mat_a": tintMask channel ${channel} is empty (0.00% coverage, at least 0.5% required)`,
+        ),
+      );
     });
 
     it('draws the line at 0.5% coverage (false-positive control)', () => {

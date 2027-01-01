@@ -11,7 +11,7 @@ export interface RgbaImage {
 
 export function decodePng(bytes: Uint8Array): RgbaImage {
   const png = PNG.sync.read(Buffer.from(bytes));
-  return { width: png.width, height: png.height, data: new Uint8Array(png.data) };
+  return { width: png.width, height: png.height, data: png.data };
 }
 
 export function sha256Hex(bytes: Uint8Array): string {

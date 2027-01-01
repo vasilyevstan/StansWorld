@@ -13,7 +13,6 @@ export function remapSkins(doc: Document, contract: RigContract): string[] {
   const exported = root.listSkins();
   if (exported.length === 0) return [];
   if (exported.length > 1) return [`expected one exported skin, found ${exported.length}`];
-  const nodeByName = new Map(root.listNodes().map((node) => [node.getName(), node]));
   const bandSkins = new Map<LodBand, Skin>();
   const rewritten = new Set<Accessor>();
 
@@ -21,21 +20,25 @@ export function remapSkins(doc: Document, contract: RigContract): string[] {
     const existing = bandSkins.get(band);
     if (existing) return existing;
     const sourceIbm = source.getInverseBindMatrices();
-    const indexInSource = new Map(source.listJoints().map((joint, i) => [joint.getName(), i]));
+    if (!sourceIbm) {
+      findings.add(`${band}: the exported skin has no inverse bind matrices`);
+      return null;
+    }
+    const sourceJoints = source.listJoints();
+    const indexInSource = new Map(sourceJoints.map((joint, i) => [joint.getName(), i]));
     const keep = lodJoints(contract, band);
-    const missing = keep.filter((name) => !indexInSource.has(name) || !nodeByName.has(name));
-    if (!sourceIbm || missing.length > 0) {
-      findings.add(
-        `${band}: the exported skin lacks joints ${missing.join(', ') || '(no bind matrices)'}`,
-      );
+    const missing = keep.filter((name) => !indexInSource.has(name));
+    if (missing.length > 0) {
+      findings.add(`${band}: the exported skin lacks joints ${missing.join(', ')}`);
       return null;
     }
     const matrices = new Float32Array(keep.length * 16);
     const element = new Array<number>(16);
     const skin = doc.createSkin(`skin_${band}`);
     keep.forEach((name, i) => {
-      skin.addJoint(nodeByName.get(name)!);
-      matrices.set(sourceIbm.getElement(indexInSource.get(name)!, element), i * 16);
+      const index = indexInSource.get(name)!;
+      skin.addJoint(sourceJoints[index]);
+      matrices.set(sourceIbm.getElement(index, element), i * 16);
     });
     skin.setInverseBindMatrices(
       doc.createAccessor(`ibm_${band}`).setType('MAT4').setArray(matrices),
@@ -47,7 +50,7 @@ export function remapSkins(doc: Document, contract: RigContract): string[] {
   for (const node of root.listNodes()) {
     const source = node.getSkin();
     const mesh = node.getMesh();
-    if (!source || !mesh || [...bandSkins.values()].includes(source)) continue;
+    if (!source || !mesh) continue;
     const band = bandOfNode(node.getName());
     if (!band) {
       findings.add(`skinned node "${node.getName()}" is not a LOD node`);
@@ -82,7 +85,6 @@ export function remapSkins(doc: Document, contract: RigContract): string[] {
           } else array[vertex * 4 + slot] = 0;
         }
       }
-      joints.setArray(array);
     }
     node.setSkin(skin);
   }

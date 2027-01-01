@@ -39,10 +39,11 @@ function areas(
     position.getElement(vertex, point);
     let [x, y, z] = point;
     if (matrix) {
+      // Only the 3 x 3 part: an edge between two corners does not depend on the translation
       [x, y, z] = [
-        matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12],
-        matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13],
-        matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14],
+        matrix[0] * x + matrix[4] * y + matrix[8] * z,
+        matrix[1] * x + matrix[5] * y + matrix[9] * z,
+        matrix[2] * x + matrix[6] * y + matrix[10] * z,
       ];
     }
     uv.getElement(vertex, corner);

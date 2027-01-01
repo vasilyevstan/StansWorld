@@ -2,7 +2,7 @@ import type { Document, Node } from '@gltf-transform/core';
 import { describe, expect, it } from 'vitest';
 import { type RigContract, lodJoints } from './gates/rig';
 import { type LodBand } from './lod';
-import { node, rigDocument, testContract } from './rigTesting';
+import { type Influences, node, rigDocument, testContract } from './rigTesting';
 import { remapSkins } from './skins';
 
 type Resolved = Map<string, number>[];
@@ -125,11 +125,45 @@ describe('remapSkins', () => {
     expect(remapSkins(doc, testContract)).toEqual(['skinned node "body_proxy" is not a LOD node']);
   });
 
-  it('reports a skinned primitive that has no joints or weights', () => {
+  it.each(['JOINTS_0', 'WEIGHTS_0'])('reports a skinned primitive that has no %s', (attribute) => {
     const doc = rigDocument();
-    lodNode(doc, 'lod1').getMesh()!.listPrimitives()[0].setAttribute('JOINTS_0', null);
+    lodNode(doc, 'lod1').getMesh()!.listPrimitives()[0].setAttribute(attribute, null);
     expect(remapSkins(doc, testContract)).toEqual([
       '"body_lod1" is skinned but a primitive has no JOINTS_0 or WEIGHTS_0',
+    ]);
+  });
+
+  it('takes the joints from the exported skin, not from another node with the same name', () => {
+    const doc = rigDocument();
+    const arm = node(doc, 'j03_arm');
+    // e.g. an object named like a bone; it is created later, so a lookup over all nodes by name
+    // would pick it instead of the bone
+    const stray = doc.createNode('j03_arm');
+    expect(remapSkins(doc, testContract)).toEqual([]);
+    const joints = lodNode(doc, 'lod0').getSkin()!.listJoints();
+    expect(joints).toContain(arm);
+    expect(joints).not.toContain(stray);
+  });
+
+  it('reports an exported skin without bind matrices and leaves it in place', () => {
+    const doc = rigDocument();
+    doc.getRoot().listSkins()[0].setInverseBindMatrices(null);
+    expect(remapSkins(doc, testContract)).toEqual(
+      bands.map((band) => `${band}: the exported skin has no inverse bind matrices`),
+    );
+    expect(lodNode(doc, 'lod0').getSkin()!.getName()).toBe('Armature');
+  });
+
+  it('treats a weight of 1e-7 on a dropped joint as noise, and 1e-5 as skinning', () => {
+    const lod1 = (weight: number): Influences[] => [
+      [
+        ['j02_spine', 1 - weight],
+        ['j03_arm', weight],
+      ],
+    ];
+    expect(remapSkins(rigDocument({ vertices: { lod1: lod1(1e-7) } }), testContract)).toEqual([]);
+    expect(remapSkins(rigDocument({ vertices: { lod1: lod1(1e-5) } }), testContract)).toEqual([
+      '"body_lod1": weight on joint "j03_arm", which lod1 does not keep',
     ]);
   });
 

@@ -16,7 +16,12 @@ interface QuadOptions {
   scale?: [number, number, number];
   skinned?: boolean;
   uvs?: boolean;
+  /** Three more triangles without surface: two repeat a corner, one has corners on a line. */
   extraDegenerate?: boolean;
+  /** The four corners (x, y, z each) in place of the flat unit square. */
+  corners?: number[];
+  /** Write the six corners of the two triangles out instead of indexing four vertices. */
+  unindexed?: boolean;
 }
 
 function quad(doc: Document, options: QuadOptions = {}): Node {
@@ -29,15 +34,25 @@ function quad(doc: Document, options: QuadOptions = {}): Node {
       .setArray(array as never)
       .setBuffer(buffer);
   const s = uvSide;
-  const positions = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0];
-  const uvs = [0, 0, s, 0, s, s, 0, s];
+  let positions = [...(options.corners ?? [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0])];
+  let uvs = [0, 0, s, 0, s, s, 0, s];
   const indices = [0, 1, 2, 0, 2, 3];
-  if (options.extraDegenerate) indices.push(0, 0, 0, 1, 1, 1);
+  if (options.extraDegenerate) {
+    // The fifth vertex continues the line through the first two but has its own UV, so the
+    // triangle 0, 1, 4 covers texture and no surface.
+    positions.push(2, 0, 0);
+    uvs.push(0, s);
+    indices.push(0, 0, 0, 1, 1, 1, 0, 1, 4);
+  }
+  if (options.unindexed) {
+    positions = indices.flatMap((i) => positions.slice(i * 3, i * 3 + 3));
+    uvs = indices.flatMap((i) => uvs.slice(i * 2, i * 2 + 2));
+  }
   const primitive = doc
     .createPrimitive()
     .setAttribute('POSITION', accessor('VEC3', new Float32Array(positions)))
-    .setIndices(accessor('SCALAR', new Uint32Array(indices)))
     .setMaterial(doc.createMaterial(material));
+  if (!options.unindexed) primitive.setIndices(accessor('SCALAR', new Uint32Array(indices)));
   if (options.uvs !== false)
     primitive.setAttribute('TEXCOORD_0', accessor('VEC2', new Float32Array(uvs)));
   const holder = doc
@@ -75,10 +90,45 @@ describe('G9 measureDensity', () => {
     expect(measureDensity(doc, sizes)[0].pxPerMetre).toBe(512);
   });
 
-  it('skips degenerate triangles instead of diluting the density', () => {
+  it('skips triangles without surface instead of letting their UV area raise the density', () => {
     const doc = new Document();
     quad(doc, { extraDegenerate: true });
-    expect(measureDensity(doc, sizes)[0]).toMatchObject({ pxPerMetre: 1024, triangles: 4 });
+    // All five triangles are counted; the line-shaped one would add 0.125 of UV area (1254 px/m)
+    expect(measureDensity(doc, sizes)[0]).toMatchObject({ pxPerMetre: 1024, triangles: 5 });
+  });
+
+  it('does not mistake a very small quad for a degenerate one', () => {
+    const doc = new Document();
+    quad(doc, { scale: [1e-5, 1e-5, 1e-5] });
+    expect(measureDensity(doc, sizes)[0].pxPerMetre).toBe(102_400_000);
+  });
+
+  it('measures a primitive without indices', () => {
+    const doc = new Document();
+    quad(doc, { unindexed: true });
+    expect(measureDensity(doc, sizes)[0]).toMatchObject({ pxPerMetre: 1024, triangles: 2 });
+  });
+
+  it('applies the whole world matrix: rotation and uneven scale of the node and of its parent', () => {
+    const doc = new Document();
+    // A tilted quad, so that the z terms count. Rotation, scale and translation are composed as
+    // T * R * S, parent times child; the 870.9 comes from an independent calculation in Python.
+    // The node's own matrix alone gives 845.2, and a transposed matrix entry gives 733.3.
+    const holder = quad(doc, { corners: [0, 0, 0, 1, 0, 0.3, 1, 1, 0.5, 0, 1, 0.2] })
+      .setTranslation([5, -3, 2])
+      .setRotation([
+        0.14498851137041008, -0.28997702274082016, 0.28997702274082016, 0.9004471023526769,
+      ])
+      .setScale([1.5, 0.8, 2.2]);
+    doc
+      .createNode('rig')
+      .setTranslation([-1, 4, 2])
+      .setRotation([
+        -0.19701347110755968, -0.09850673555377984, 0.19701347110755968, 0.955336489125606,
+      ])
+      .setScale([1, 2, 0.5])
+      .addChild(holder);
+    expect(measureDensity(doc, sizes)[0].pxPerMetre).toBe(870.9);
   });
 
   it('reports 0 px/m for a primitive without UVs', () => {
@@ -136,5 +186,15 @@ describe('G9 judgeDensity', () => {
     quad(doc, { node: 'body_lod1', uvSide: 0.01 });
     quad(doc, { node: 'lantern', uvSide: 0.01 });
     expect(judgeDensity(measureDensity(doc, sizes), rules)).toEqual([]);
+  });
+
+  it('holds the hero band to its own, higher minimum', () => {
+    const doc = new Document();
+    quad(doc, { node: 'body_lodH', uvSide: 0.25 });
+    const [hero] = measureDensity(doc, sizes);
+    expect(hero).toMatchObject({ band: 'lodH', pxPerMetre: 512 });
+    expect(judgeDensity([hero], rules)).toEqual([
+      '"body_lodH" material "skin_face": 512 px/m is below the 768 px/m minimum for lodH',
+    ]);
   });
 });
