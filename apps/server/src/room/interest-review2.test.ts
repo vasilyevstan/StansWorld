@@ -455,11 +455,11 @@ describe('H3: a positive id above the wire limit leaves the index at the purge, 
     fx.close();
     fx = makeFixture({ room: { listener: { onForget: (ids) => heard.push([...ids]) } } });
     const first = fx.character(2, 'First', 150, 300);
+    const me = fx.character(1, 'Ann', 150, 301);
     poison(`UPDATE sqlite_sequence SET seq = ${VARINT_MAX} WHERE name = 'characters'`);
     const big = fx.character(3, 'Big', 160, 300);
     expect(big.id).toBe(VARINT_MAX + 1);
     fx.reopen();
-    const me = fx.character(1, 'Ann', 150, 301);
     const { sink } = fx.join(1, me.id);
     sink.clear();
     expect(sleeperIndexSize(fx.room)).toBe(2);
