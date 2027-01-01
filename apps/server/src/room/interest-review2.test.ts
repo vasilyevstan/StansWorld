@@ -11,6 +11,7 @@ import {
   playerBytes,
   RecordingSink,
   sleeperIndexSize,
+  spyRefreshSleeper,
   type Fixture,
 } from './kit';
 import { Session, type SessionHost } from './session';
@@ -613,5 +614,83 @@ describe('H9: a stale record keeps its owner for the wire order', () => {
     interest.tick();
     const listed = cellsOf(w.take()).find((c) => c.cell === cellA);
     expect(listed?.sleepers.map((s) => s.id)).toEqual([own.id, foreign.id, fresh.id]);
+  });
+});
+
+// Survivors of the round-4 re-check (Z08, Z10-Z13): the tests below pass on the fixed source and
+// are proven by mutation.
+
+describe('Z12: a takeover does not carry the old subscription over', () => {
+  it('a sleeper held only in a cell the new session never received is not forgotten to it', () => {
+    const far = fx.character(2, 'Far', OLD + 128, centre.z);
+    start();
+    const first = joinAt(1, 901);
+    expect(sleepersOf(first.take()).map((s) => s.id)).toEqual([far.id]);
+    const authority = first.viewer.validator.authority as { x: number };
+    authority.x = quantise(OLD - 64);
+    interest.moved(first.viewer);
+    const second = watcher(1, 901, OLD - 64, centre.z);
+    interest.attach(second.viewer, second.session, 'takeover');
+    expect(sleepersOf(second.take())).toEqual([]);
+    interest.forgotten([far.id], ForgetReason.expired);
+    expect(second.take()).toEqual([]);
+  });
+});
+
+describe('Z13: all 48 stale records are reserved', () => {
+  it('48 moved, expired sleepers keep every slot; the newcomer overflows; each is forgotten once', () => {
+    const moved = Array.from({ length: CELL_SLEEPER_CAP }, (_, i) =>
+      fx.character(2, `M${i}`, OLD, centre.z),
+    );
+    start();
+    const w = joinAt(1, 901);
+    w.take();
+    poison(`UPDATE characters SET x = ${NEW} WHERE id IN (${moved.map((m) => m.id).join(',')})`);
+    for (const m of moved) interest.changed(m.id);
+    fx.clock.advance(fx.room.config.ttlMs);
+    const fresh = fx.character(3, 'Fresh', OLD + 1, centre.z);
+    interest.changed(fresh.id);
+    mono += 10_000;
+    interest.tick();
+    const listed = cellsOf(w.take()).find((c) => c.cell === cellA)!;
+    expect(listed.sleepers.map((s) => s.id)).toEqual(moved.map((m) => m.id));
+    expect(listed.overflow).toBe(1);
+    interest.forgotten(
+      moved.map((m) => m.id),
+      ForgetReason.expired,
+    );
+    expect(w.take()).toEqual(moved.map((m) => expiredForget(m.id)));
+  });
+});
+
+describe('Z08: an oversized id alone in a purge batch still leaves the index', () => {
+  it('no valid id in the batch: the index is emptied of it, nothing is sent', () => {
+    const me = fx.character(1, 'Ann', 150, 300);
+    poison(`UPDATE sqlite_sequence SET seq = ${VARINT_MAX} WHERE name = 'characters'`);
+    const big = fx.character(3, 'Big', 160, 300);
+    fx.reopen();
+    const { sink } = fx.join(1, me.id);
+    sink.clear();
+    expect(sleeperIndexSize(fx.room)).toBe(1);
+    fx.room.forget([big.id]);
+    expect(sleeperIndexSize(fx.room)).toBe(0);
+    expect(sink.all).toEqual([]);
+  });
+});
+
+describe('Z10 and Z11: the refresh spy counts every call and forwards it', () => {
+  it('a counted call reaches the room (FORGET for a deleted sleeper), and a refused id is counted and still throws', () => {
+    const me = fx.character(1, 'Ann', 150, 300);
+    const bob = fx.character(2, 'Bob', 160, 300);
+    fx.room.refreshSleeper(bob.id);
+    const { sink } = fx.join(1, me.id);
+    sink.clear();
+    const calls: number[] = [];
+    spyRefreshSleeper(fx.room, (id) => calls.push(id));
+    fx.store.deleteAsleepCharacter(playerBytes(2), bob.id);
+    fx.room.refreshSleeper(bob.id);
+    expect(sink.all).toEqual([{ type: 'FORGET', id: bob.id, reason: ForgetReason.deleted }]);
+    expect(() => fx.room.refreshSleeper(0)).toThrow(RangeError);
+    expect(calls).toEqual([bob.id, 0]);
   });
 });
