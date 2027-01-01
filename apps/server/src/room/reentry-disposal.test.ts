@@ -5,6 +5,7 @@ import { RoomError } from './errors';
 import { frame, hello, makeFixture, moveTo, type Fixture, type FixtureOptions } from './kit';
 
 const SLEEP = frame({ type: 'SLEEP' });
+const ACTIVE = frame({ type: 'ACTIVE' });
 const ping = (t: number) => frame({ type: 'PING', t });
 
 let fx: Fixture;
@@ -104,6 +105,65 @@ describe('F23 a connect made while the queue is disposed is a dead handle', () =
     );
     assertDisposed(handles, bob.id);
     drainAndShutdown(second, handles, 300);
+  });
+
+  it('a sink that connects again on every close cannot keep the room busy forever', () => {
+    build();
+    const ann = fx.character(1, 'Ann');
+    const trigger = fx.join(1, ann.id);
+    const handles: Handle[] = [];
+    let on = true;
+    const spawn = (): void => {
+      if (!on || handles.length >= 5000) return;
+      const handle = fx.connect(2);
+      handles.push(handle);
+      handle.sink.onClose = spawn;
+    };
+    armCap(trigger, spawn);
+    expect(thrown(() => trigger.session.receive(ping(1000)))).toBeInstanceOf(RoomError);
+    on = false;
+    expect(handles.length).toBeLessThanOrEqual(101);
+    expect(handles.every((h) => h.session.state === 'closed')).toBe(true);
+  });
+
+  it('a queued job whose error cannot be printed is flushed and the next call runs', () => {
+    const lines: string[] = [];
+    build({ room: { log: (m) => lines.push(m) } });
+    const a = fx.character(1, 'Ann');
+    const one = fx.join(1, a.id);
+    const two = fx.join(2, fx.character(2, 'Bob').id);
+    let seen = 0;
+    two.sink.onSend = (messages) => {
+      if (!messages.some((m) => m.type === 'PONG') || seen++ > 0) return;
+      one.session.receive(SLEEP);
+    };
+    const real = fx.store.sleepCharacter;
+    fx.store.sleepCharacter = () => {
+      throw unprintable();
+    };
+    two.session.receive(ping(1));
+    fx.store.sleepCharacter = real;
+    expect(lines.some((l) => l.includes('a queued operation failed: an error that cannot'))).toBe(
+      true,
+    );
+    two.session.receive(ping(2));
+    expect(two.sink.messages.filter((m) => m.type === 'PONG')).toHaveLength(2);
+  });
+
+  it('a checkpoint whose error cannot be printed is logged and advance does not throw', () => {
+    const lines: string[] = [];
+    build({ room: { log: (m) => lines.push(m) } });
+    const c = fx.character(1, 'Ann');
+    const { session } = fx.join(1, c.id);
+    session.receive(ACTIVE);
+    const real = fx.store.checkpointAwake;
+    fx.store.checkpointAwake = () => {
+      throw unprintable();
+    };
+    fx.clock.advance(5000);
+    expect(() => fx.room.advance(fx.clock.monotonic())).not.toThrow();
+    fx.store.checkpointAwake = real;
+    expect(lines.some((l) => l.includes('checkpoint failed: an error that cannot'))).toBe(true);
   });
 
   it('a normal cap disposes siblings and a close-spawned child, in connect order, before the throw', () => {

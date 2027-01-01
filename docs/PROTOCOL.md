@@ -193,13 +193,19 @@ limits, the session rules or whether a name or look is acceptable; the server do
   caller input (frame bytes, id arrays) is copied first. A chain is capped at 1,000 operations per
   outermost call (`MAX_CHAINED_OPERATIONS`); the cap is checked before an operation starts, so an
   executed operation is always flushed, and at the cap the rest is dropped and the outermost call
-  throws `RoomError('reentry_limit')`. A connect dropped at the cap is disposed like any other
-  session: terminal, its sink closed once (it sent nothing), removed from the registry, so its handle
-  wakes nothing. The cap bounds executed work, not the queue length: what one callback queues is that
-  callback's own business.
+  throws `RoomError('reentry_limit')`. The dropped jobs are disposed (`disposeQueue`), never just
+  cleared: a dropped connect is terminal, its sink closed once (it sent nothing), removed from the
+  registry, so its handle wakes nothing. While the queue is disposed, a connect made by a close
+  callback returns a dead handle of the same kind and queues nothing, so a chain of
+  connect-in-close cannot produce a live unregistered session; `frame()` also ignores a session the
+  room does not track. The cap bounds executed work, not the queue length: what one callback queues
+  is that callback's own business.
 - **Observers cannot affect the room.** `log` and every listener hook (`onAttach`, `onSleep`,
   `onMove`, `onProfile`, `onForget`) are wrapped once: an error in a hook is logged and swallowed,
-  a logger that throws is dropped silently, and every executed operation is flushed in a `finally`.
+  a logger that throws is dropped silently, a thrown value that cannot be printed is logged with a
+  fixed text, and every executed operation is flushed in a `finally` (defence in depth). An error of
+  the outermost operation itself (for example a failed SLEEP write) still reaches its caller; a
+  queued operation's error is logged.
 - **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.
 
 ## Targets for M2
