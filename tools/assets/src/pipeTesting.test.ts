@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { mkdtemp, open, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -22,6 +22,10 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  // A reader the helper failed to free would hold a thread of the test process for ever. Its test
+  // ends on its own timeout, and this frees the reader so that the run can end too. There is no
+  // guard inside a test that could win a race against the helper on a slow machine.
+  await unstick();
   vi.mocked(open).mockReset();
   await rm(scratch, { recursive: true, force: true });
 });
@@ -30,11 +34,12 @@ afterEach(async () => {
 const connectedPipe = { stat: async () => ({ isFIFO: () => true }), close: async () => undefined };
 
 /**
- * Every writer the helper opens stays connecting until `letThrough`. `calls` counts the attempts,
- * `connecting` those that are not through yet, and `firstAttempt` settles when the first starts.
+ * Every writer the helper opens stays connecting until `letThrough` (it connects) or `refuse` (it
+ * finds nobody reading, ENXIO). `calls` counts the attempts, `connecting` those that are not
+ * settled yet, and `firstAttempt` settles when the first starts.
  */
 function slowWriters() {
-  const releases: Array<() => void> = [];
+  const settlers: Array<{ through: () => void; refuse: () => void }> = [];
   const tally = { calls: 0, connecting: 0 };
   let started = () => {};
   const firstAttempt = new Promise<void>((resolve) => {
@@ -42,12 +47,18 @@ function slowWriters() {
   });
   vi.mocked(open).mockImplementation(
     () =>
-      new Promise((resolve) => {
+      new Promise((resolve, reject) => {
         tally.calls += 1;
         tally.connecting += 1;
-        releases.push(() => {
-          tally.connecting -= 1;
-          resolve(connectedPipe as never);
+        settlers.push({
+          through: () => {
+            tally.connecting -= 1;
+            resolve(connectedPipe as never);
+          },
+          refuse: () => {
+            tally.connecting -= 1;
+            reject(Object.assign(new Error('ENXIO'), { code: 'ENXIO' }));
+          },
         });
         started();
       }) as never,
@@ -55,7 +66,8 @@ function slowWriters() {
   return {
     tally,
     firstAttempt,
-    letThrough: () => releases.splice(0).forEach((release) => release()),
+    letThrough: () => settlers.splice(0).forEach((settler) => settler.through()),
+    refuse: () => settlers.splice(0).forEach((settler) => settler.refuse()),
   };
 }
 
@@ -67,23 +79,32 @@ async function unstick() {
   await writer?.close();
 }
 
-/** What `run` answers, or 'stuck' when the helper freed nothing in time; a reader left stuck is freed either way. */
-async function orStuck<T>(run: Promise<T>): Promise<T | 'stuck'> {
-  const limit = new AbortController();
-  try {
-    return await Promise.race([run, sleep(3000, 'stuck' as const, { signal: limit.signal })]);
-  } finally {
-    limit.abort();
-    await unstick();
-  }
+/**
+ * Lets every open through to the real thing and says when the first one has started, so that an
+ * action can wait for the helper's first attempt instead of guessing how long it takes.
+ */
+async function watchOpens() {
+  const { open: real } =
+    await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  let started = () => {};
+  const firstAttempt = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  vi.mocked(open).mockImplementation(((...args: Parameters<typeof real>) => {
+    started();
+    return real(...args);
+  }) as never);
+  return { firstAttempt };
 }
 
 describe('runWatched', () => {
   it('does not say the action waited when it was only slow and nothing was reading the pipe', async () => {
+    const watched = await watchOpens();
     const outcome = await runWatched(
       pipe,
       async () => {
-        await sleep(400);
+        // The helper did try, and found nobody reading: the run is slow, not stuck.
+        await watched.firstAttempt;
         return 'done';
       },
       100,
@@ -92,28 +113,16 @@ describe('runWatched', () => {
   });
 
   it('frees an action that is stuck opening the pipe for reading, and says it waited', async () => {
-    // Were the reader not freed, its open would hold a thread of the test process for ever; the
-    // guard turns that into a failed test instead of a run that never ends.
-    const guard = setInterval(() => {
-      void open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).then(
-        (writer) => writer.close(),
-        () => undefined,
-      );
-    }, 1000);
-    try {
-      const outcome = await runWatched(
-        pipe,
-        async () => {
-          const reader = await open(pipe, 'r');
-          await reader.close();
-          return 'read it';
-        },
-        100,
-      );
-      expect(outcome).toEqual({ result: 'read it', waited: true });
-    } finally {
-      clearInterval(guard);
-    }
+    const outcome = await runWatched(
+      pipe,
+      async () => {
+        const reader = await open(pipe, 'r');
+        await reader.close();
+        return 'read it';
+      },
+      100,
+    );
+    expect(outcome).toEqual({ result: 'read it', waited: true });
   });
 
   // An attempt that is still connecting when the action answers is waited for and counted, and no
@@ -183,36 +192,37 @@ describe('runWatched', () => {
   });
 
   // A writer can open a plain file whether or not anything reads it; only a named pipe with a reader counts.
-  it('does not count a file that is not a named pipe, though a writer can open it', async () => {
+  it('does not count a file that is not a named pipe, though a writer can open it, and leaves it as it was', async () => {
     const plain = path.join(scratch, 'plain');
     await writeFile(plain, 'not a pipe');
+    const watched = await watchOpens();
     const outcome = await runWatched(
       plain,
       async () => {
-        await sleep(400);
+        await watched.firstAttempt;
         return 'done';
       },
       100,
     );
     expect(outcome).toEqual({ result: 'done', waited: false });
+    expect(vi.mocked(open)).toHaveBeenCalledWith(plain, constants.O_WRONLY | constants.O_NONBLOCK);
+    expect(await readFile(plain, 'utf8')).toBe('not a pipe');
   });
 
-  it('does not let an attempt that fails be seen, even when the action answers while it is failing', async () => {
-    vi.mocked(open).mockImplementation(
-      () =>
-        new Promise((_resolve, reject) => {
-          setTimeout(() => reject(Object.assign(new Error('ENXIO'), { code: 'ENXIO' })), 400);
-        }) as never,
-    );
-    const outcome = await runWatched(
+  it('does not count an attempt that fails, even when the action answers while it is failing', async () => {
+    const writers = slowWriters();
+    const running = runWatched(
       pipe,
       async () => {
-        await sleep(300);
+        await writers.firstAttempt;
         return 'done';
       },
       100,
     );
-    expect(outcome).toEqual({ result: 'done', waited: false });
+    await writers.firstAttempt;
+    writers.refuse();
+    expect(await running).toEqual({ result: 'done', waited: false });
+    expect(writers.tally.calls).toBe(1);
   });
 
   it('keeps trying: a reader that starts waiting after the first attempts found nobody is freed too', async () => {
@@ -222,7 +232,7 @@ describe('runWatched', () => {
       await reader.close();
       return 'read it';
     };
-    expect(await orStuck(runWatched(pipe, late, 100))).toEqual({ result: 'read it', waited: true });
+    expect(await runWatched(pipe, late, 100)).toEqual({ result: 'read it', waited: true });
   });
 
   it('keeps watching after it freed a reader: the next reader is freed too', async () => {
@@ -234,7 +244,7 @@ describe('runWatched', () => {
       }
       return 'read twice';
     };
-    expect(await orStuck(runWatched(pipe, twice, 100))).toEqual({
+    expect(await runWatched(pipe, twice, 100)).toEqual({
       result: 'read twice',
       waited: true,
     });
@@ -249,24 +259,35 @@ describe('runWatched', () => {
       await reader.close();
       return 'read it';
     };
-    expect(await orStuck(runWatched(link, viaLink, 100))).toEqual({
+    expect(await runWatched(link, viaLink, 100)).toEqual({
       result: 'read it',
       waited: true,
     });
   });
 
-  it.each([[false], [0], [''], [null], [undefined]])(
-    'returns %j exactly as the action answered it',
-    async (answer) => {
-      expect(await runWatched(pipe, async () => answer, 5000)).toStrictEqual({
-        result: answer,
-        waited: false,
-      });
-    },
-  );
+  // What the action answered, or failed with, is handed on as it is: the same value, not a copy.
+  it.each([
+    ['false', false],
+    ['0', 0],
+    ['an empty string', ''],
+    ['null', null],
+    ['undefined', undefined],
+    ['an object', { nested: [1, 2] }],
+    ['an array', [1, 2]],
+  ])('returns %s exactly as the action answered it', async (_name, answer) => {
+    const outcome = await runWatched(pipe, async () => answer, 5000);
+    expect(outcome).toStrictEqual({ result: answer, waited: false });
+    expect(outcome.result).toBe(answer);
+  });
 
-  it('fails with the very error the action failed with', async () => {
-    const failure = new Error('the action failed');
+  it.each([
+    ['an Error', new Error('the action failed')],
+    ['0', 0],
+    ['an empty string', ''],
+    ['null', null],
+    ['undefined', undefined],
+    ['an object', { code: 'EFAIL' }],
+  ])('fails with the very value the action failed with: %s', async (_name, failure) => {
     await expect(
       runWatched(
         pipe,
@@ -315,14 +336,19 @@ describe('runWatched on fake timers', () => {
   }
   type Watched = ReturnType<typeof watch>;
 
-  const handle = (isFIFO: boolean) =>
-    ({ stat: async () => ({ isFIFO: () => isFIFO }), close: async () => undefined }) as never;
+  const handle = (isFIFO: boolean, closes = { count: 0 }) =>
+    ({
+      stat: async () => ({ isFIFO: () => isFIFO }),
+      close: async () => {
+        closes.count += 1;
+      },
+    }) as never;
 
   it('waits 3 seconds by default before it tries, and then tries every 50 ms', async () => {
     const run = watch();
-    await pass(2999);
+    await pass(3049);
     expect(opens()).toBe(0);
-    await pass(51);
+    await pass(1);
     expect(opens()).toBe(1);
     await pass(150);
     expect(opens()).toBe(4);
@@ -338,6 +364,36 @@ describe('runWatched on fake timers', () => {
     expect(opens()).toBe(1);
     run.answer('done');
     await run.done;
+  });
+
+  it('takes an explicit patience of 0 as 0, not as the default: it tries at the first tick', async () => {
+    const run = watch(0);
+    await pass(49);
+    expect(opens()).toBe(0);
+    await pass(2);
+    expect(opens()).toBe(1);
+    run.answer('done');
+    await run.done;
+  });
+
+  it('opens the path it is given as it is given, for writing and without blocking, and nothing else', async () => {
+    const relative = path.join('some', 'folder', 'pipe');
+    const run = watch(100, relative);
+    await pass(160);
+    expect(vi.mocked(open).mock.calls).toEqual([
+      [relative, constants.O_WRONLY | constants.O_NONBLOCK],
+    ]);
+    run.answer('done');
+    await run.done;
+  });
+
+  it('runs the action at once and only once', async () => {
+    const action = vi.fn(async () => 'done');
+    const done = runWatched(pipe, action, 100);
+    expect(action).toHaveBeenCalledTimes(1);
+    await pass(1000);
+    expect(await done).toEqual({ result: 'done', waited: false });
+    expect(action).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -470,13 +526,16 @@ describe('runWatched on fake timers', () => {
   });
 
   // The handle says what the writer connected to; the path may be something else by then.
-  it('asks the handle it opened what it is, not the path: a pipe by name but not by handle is no reader', async () => {
-    vi.mocked(open).mockImplementation(async () => handle(false));
+  it('asks the handle it opened what it is, not the path: a pipe by name but not by handle is no reader, and is closed', async () => {
+    const closes = { count: 0 };
+    vi.mocked(open).mockImplementation(async () => handle(false, closes));
     const run = watch(100, pipe);
     await pass(160);
     run.answer('done');
     await run.done;
     expect(run.outcome()).toEqual({ result: 'done', waited: false });
+    expect(opens()).toBe(1);
+    expect(closes.count).toBe(1);
   });
 
   it('asks the handle it opened what it is, not the path: a plain file by name but a pipe by handle is a reader', async () => {
@@ -514,5 +573,18 @@ describe('runWatched on fake timers', () => {
     expect(opens()).toBe(2);
     run.answer('done');
     await run.done;
+  });
+
+  it('takes a failing lookup of the pipe as nothing to free, and still lets the action answer', async () => {
+    const where = vi.fn((): string => {
+      throw new Error('the staging folder is not there yet');
+    });
+    const run = watch(100, where);
+    await pass(300);
+    expect(where).toHaveBeenCalledTimes(4);
+    expect(opens()).toBe(0);
+    run.answer('done');
+    await run.done;
+    expect(run.outcome()).toEqual({ result: 'done', waited: false });
   });
 });

@@ -764,6 +764,7 @@ describe('a file that is replaced after its folder was listed', () => {
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(ELOOP/);
     await expect(refused).rejects.toMatchObject({ cause: { code: 'ELOOP' } });
+    await expect(refused).rejects.toHaveProperty('cause', expect.any(Error));
     expect(await exists(at('tree', victim))).toBe(false);
   });
 
@@ -780,6 +781,7 @@ describe('a file that is replaced after its folder was listed', () => {
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/test\.bin cannot be copied \(ELOOP/);
     await expect(refused).rejects.toMatchObject({ cause: { code: 'ELOOP' } });
+    await expect(refused).rejects.toHaveProperty('cause', expect.any(Error));
     expect(await entries()).toEqual(['out', 'outside.bin', 'tree']);
   });
 
@@ -794,6 +796,7 @@ describe('a file that is replaced after its folder was listed', () => {
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/test\.bin cannot be copied \(ELOOP/);
     await expect(refused).rejects.toMatchObject({ cause: { code: 'ELOOP' } });
+    await expect(refused).rejects.toHaveProperty('cause', expect.any(Error));
     expect(await exists(at('tree', victim))).toBe(false);
   });
 
