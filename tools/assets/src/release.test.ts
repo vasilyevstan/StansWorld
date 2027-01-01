@@ -19,6 +19,7 @@ import { diskReader } from './files';
 import { type PackCheck, checkRuntimePack } from './format';
 import {
   type BuildRecord,
+  type Manifest,
   ManifestError,
   emptyManifest,
   serialiseManifest,
@@ -59,6 +60,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
+// A test can act between verifying a staged copy and the step that follows it.
+vi.mock('./manifest', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./manifest')>();
+  return { ...actual, verifyFiles: vi.fn(actual.verifyFiles) };
+});
+
 const checksFor = async (target: string) => (target === 'tiny' ? tinyChecks : undefined);
 
 let scratch: string;
@@ -71,6 +78,7 @@ afterEach(async () => {
   vi.mocked(readdir).mockReset();
   vi.mocked(rename).mockReset();
   vi.mocked(rm).mockReset();
+  vi.mocked(verifyFiles).mockReset();
   await rm(scratch, { recursive: true, force: true });
 });
 
@@ -175,9 +183,19 @@ describe('readManifest', () => {
     await expect(readManifest(at('empty'))).rejects.toThrow('manifest.json is not valid JSON');
   });
 
-  it('does not hide a read error that is not "no such file"', async () => {
+  it('does not hide a read error that is not "no such file", and says which file it was', async () => {
     await mkdir(at('odd', 'manifest.json'), { recursive: true });
-    await expect(readManifest(at('odd'))).rejects.toMatchObject({ code: 'EISDIR' });
+    const reading = readManifest(at('odd'));
+    await expect(reading).rejects.toMatchObject({ code: 'EISDIR' });
+    await expect(reading).rejects.toThrow(/^manifest\.json cannot be read \(EISDIR/);
+  });
+
+  it('says which file it was when a link to a device stands in the place of the manifest', async () => {
+    await mkdir(at('device'));
+    await symlink('/dev/null', at('device', 'manifest.json'));
+    await expect(readManifest(at('device'))).rejects.toThrow(
+      'manifest.json cannot be read (it is a device, not a regular file)',
+    );
   });
 });
 
@@ -617,14 +635,17 @@ describe('a named pipe in the place of the manifest of a runtime folder', () => 
     await makePipe(at('assets', 'manifest.json'));
   });
 
-  it('is refused by readManifest by name, not waited for', async () => {
+  it('is refused by readManifest, with the file named, and not waited for', async () => {
     const outcome = await runWatched(at('assets', 'manifest.json'), () =>
       readManifest(at('assets')).then(
         () => 'read it',
         (error: Error) => error.message,
       ),
     );
-    expect(outcome).toEqual({ result: 'it is a named pipe, not a regular file', waited: false });
+    expect(outcome).toEqual({
+      result: 'manifest.json cannot be read (it is a named pipe, not a regular file)',
+      waited: false,
+    });
   }, 20_000);
 
   it('is refused before a build reads the base, as an entry that is not a regular file (control)', async () => {
@@ -1581,6 +1602,87 @@ describe('promoteTree', () => {
     );
 
     expect(await entries()).toEqual(['out', 'tree']);
+  });
+
+  // The staged folder is the tool's own, so what follows is a replacement from outside between two of
+  // its steps; the promotion must report it, not wait for a writer that never comes.
+  describe('a staged manifest that is replaced while the copy is checked', () => {
+    let staged: string | undefined;
+    beforeEach(() => {
+      staged = undefined;
+    });
+
+    /** Promote a fresh tree; what it answered, and whether it had to be freed from waiting for a writer. */
+    async function promoteWatched() {
+      const built = await build(at('out'));
+      const assembly = await assemble(built, at('out'), at('tree'), null);
+      return runWatched(
+        () => staged,
+        () =>
+          promoteTree(at('tree'), at('runtime'), assembly).then(
+            () => 'promoted',
+            (error: Error) => error.message,
+          ),
+      );
+    }
+
+    /** Apply `change` to the staged manifest as soon as the promotion has verified the staged copy. */
+    async function changeAfterVerified(change: (manifest: string) => Promise<void>) {
+      const actual = await vi.importActual<typeof import('./manifest')>('./manifest');
+      vi.mocked(verifyFiles).mockImplementation((async (root: string, manifest: Manifest) => {
+        const problems = await actual.verifyFiles(root, manifest);
+        if (root.includes('.next-')) {
+          staged = path.join(root, 'manifest.json');
+          await change(staged);
+        }
+        return problems;
+      }) as never);
+    }
+
+    it('is left to the verification, and not read again, when it was a named pipe before the check', async () => {
+      const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+      vi.mocked(readdir).mockImplementation((async (target: string, options: never) => {
+        if (staged === undefined && String(target).includes('.next-')) {
+          staged = path.join(String(target), 'manifest.json');
+          await actual.rm(staged);
+          await makePipe(staged);
+        }
+        return actual.readdir(target, options);
+      }) as never);
+
+      expect(await promoteWatched()).toEqual({
+        result:
+          'the copy of the checked tree does not match its manifest: manifest.json is not a regular file',
+        waited: false,
+      });
+      expect(await entries()).toEqual(['out', 'tree']);
+    }, 20_000);
+
+    it('is refused by name, and not waited for, when it became a named pipe after the check', async () => {
+      await changeAfterVerified(async (manifest) => {
+        await rm(manifest);
+        await makePipe(manifest);
+      });
+
+      expect(await promoteWatched()).toEqual({
+        result:
+          'the copy of the checked tree does not match its manifest: ' +
+          'manifest.json cannot be read (it is a named pipe, not a regular file)',
+        waited: false,
+      });
+      expect(await entries()).toEqual(['out', 'tree']);
+    }, 20_000);
+
+    it('is refused when it is gone after the check', async () => {
+      await changeAfterVerified((manifest) => rm(manifest));
+
+      expect(await promoteWatched()).toEqual({
+        result:
+          'the copy of the checked tree does not match its manifest: manifest.json is missing',
+        waited: false,
+      });
+      expect(await entries()).toEqual(['out', 'tree']);
+    });
   });
 
   it('reports, after the promotion happened, a replaced generation that it could not remove', async () => {
