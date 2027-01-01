@@ -130,10 +130,37 @@ describe('G11 glTF shape', () => {
     ['nodes as a string', ['nodes', 'root'], 'nodes must be a list'],
     ['a node that is a number', ['nodes.1', 5], 'nodes 1 must be an object'],
     ['a buffer that is null', ['buffers.0', null], 'buffers 0 must be an object'],
+    ['cameras as an object', ['cameras', {}], 'cameras must be a list'],
+    ['samplers as text', ['samplers', 'x'], 'samplers must be a list'],
+    ['a sampler that is null', ['samplers', [null]], 'samplers 0 must be an object'],
   ])('tables: %s', (_name, [path, value], expected) => {
     const json = valid();
     set(json, path, value);
     expect(checkGltfShape(json)).toContain(expected);
+  });
+
+  it.each([
+    'accessors',
+    'animations',
+    'buffers',
+    'bufferViews',
+    'cameras',
+    'images',
+    'materials',
+    'meshes',
+    'nodes',
+    'samplers',
+    'scenes',
+    'skins',
+    'textures',
+  ])('every table of the format is a list, or the file is refused: %s', (name) => {
+    for (const value of [null, true, 'x', -1, 1.5, {}]) {
+      const json = valid();
+      set(json, name, value);
+      expect(checkGltfShape(json), `${name} = ${JSON.stringify(value)}`).toContain(
+        `${name} must be a list`,
+      );
+    }
   });
 
   describe('buffers and buffer views', () => {
@@ -208,6 +235,61 @@ describe('G11 glTF shape', () => {
         'compressed data that starts past the end',
         ['bufferViews.1.extensions.EXT_meshopt_compression.byteOffset', 160],
         'buffer view 1 (compressed data) ends at byte 210, beyond the 200 bytes of buffer 0',
+      ],
+      [
+        'a view whose extensions is true',
+        ['bufferViews.1.extensions', true],
+        'buffer view 1: extensions must be an object',
+      ],
+      [
+        'a view whose extensions is null',
+        ['bufferViews.1.extensions', null],
+        'buffer view 1: extensions must be an object',
+      ],
+      [
+        'a compressed descriptor that is true, which would skip the decoder',
+        ['bufferViews.1.extensions.EXT_meshopt_compression', true],
+        'buffer view 1: EXT_meshopt_compression must be an object',
+      ],
+      [
+        'a compressed descriptor that is null',
+        ['bufferViews.1.extensions.EXT_meshopt_compression', null],
+        'buffer view 1: EXT_meshopt_compression must be an object',
+      ],
+      [
+        'a compressed descriptor that is a list',
+        ['bufferViews.1.extensions.EXT_meshopt_compression', []],
+        'buffer view 1: EXT_meshopt_compression must be an object',
+      ],
+      [
+        'a compressed descriptor that is text',
+        ['bufferViews.1.extensions.EXT_meshopt_compression', 'x'],
+        'buffer view 1: EXT_meshopt_compression must be an object',
+      ],
+      [
+        'a compressed descriptor that is a number',
+        ['bufferViews.1.extensions.EXT_meshopt_compression', 5],
+        'buffer view 1: EXT_meshopt_compression must be an object',
+      ],
+      [
+        'a view stride with a fraction',
+        ['bufferViews.0.byteStride', 1.5],
+        'buffer view 0 has a byteStride that is not a whole number above zero',
+      ],
+      [
+        'a view stride of zero',
+        ['bufferViews.0.byteStride', 0],
+        'buffer view 0 has a byteStride that is not a whole number above zero',
+      ],
+      [
+        'a view stride that is text',
+        ['bufferViews.0.byteStride', '20'],
+        'buffer view 0 has a byteStride that is not a whole number above zero',
+      ],
+      [
+        'a compressed view whose stride is text: one finding, not two',
+        ['bufferViews.1.byteStride', '20'],
+        'buffer view 1 has a byteStride that is not a whole number above zero',
       ],
     ])('%s', (_name, [path, value], expected) => {
       const json = valid();
@@ -452,10 +534,31 @@ describe('G11 glTF shape', () => {
         ['accessors.0.sparse', { count: 1, indices: { bufferView: 9 }, values: { bufferView: 9 } }],
         'accessor 0 uses sparse storage, which this pipeline does not support',
       ],
+      [
+        'normalized as text (a loader that tests for truth would normalise it)',
+        ['accessors.0.normalized', 'true'],
+        'accessor 0: normalized must be true or false',
+      ],
+      [
+        'normalized as a number',
+        ['accessors.0.normalized', 1],
+        'accessor 0: normalized must be true or false',
+      ],
+      [
+        'normalized as null',
+        ['accessors.0.normalized', null],
+        'accessor 0: normalized must be true or false',
+      ],
     ])('%s', (_name, [path, value], expected) => {
       const json = valid();
       set(json, path, value);
       expect(checkGltfShape(json)).toEqual([expected]);
+    });
+
+    it.each([true, false])('accepts normalized: %j (control)', (value) => {
+      const json = valid();
+      set(json, 'accessors.0.normalized', value);
+      expect(checkGltfShape(json)).toEqual([]);
     });
 
     it('does not ask an accessor without a view for bytes (it reads as zeros)', () => {
@@ -503,10 +606,31 @@ describe('G11 glTF shape', () => {
         ['meshes.0.primitives.0.attributes.POSITION', -1],
         'mesh 0 primitive 0: POSITION accessor -1 does not exist',
       ],
+      [
+        'morph targets that are not a list',
+        ['meshes.0.primitives.0.targets', {}],
+        'mesh 0 primitive 0: targets must be a list',
+      ],
+      [
+        'a morph target that is not an object',
+        ['meshes.0.primitives.0.targets', [3]],
+        'mesh 0 primitive 0 target 0 must be an object',
+      ],
+      [
+        'a morph target over an accessor that does not exist',
+        ['meshes.0.primitives.0.targets', [{ POSITION: 9 }]],
+        'mesh 0 primitive 0 target 0: POSITION accessor 9 does not exist',
+      ],
     ])('%s', (_name, [path, value], expected) => {
       const json = valid();
       set(json, path, value);
       expect(checkGltfShape(json)).toEqual([expected]);
+    });
+
+    it('accepts morph targets whose accessors exist (control)', () => {
+      const json = valid();
+      set(json, 'meshes.0.primitives.0.targets', [{ POSITION: 0 }, {}]);
+      expect(checkGltfShape(json)).toEqual([]);
     });
   });
 
@@ -557,10 +681,18 @@ describe('G11 glTF shape', () => {
         ['skins.0.inverseBindMatrices', 8],
         'skin 0: inverse bind matrices accessor 8 does not exist',
       ],
+      ['a camera that does not exist', ['nodes.1.camera', 0], 'node 1: camera 0 does not exist'],
     ])('%s', (_name, [path, value], expected) => {
       const json = valid();
       set(json, path, value);
       expect(checkGltfShape(json)).toEqual([expected]);
+    });
+
+    it('accepts a camera that exists (control)', () => {
+      const json = valid();
+      set(json, 'cameras', [{ type: 'perspective' }]);
+      set(json, 'nodes.1.camera', 0);
+      expect(checkGltfShape(json)).toEqual([]);
     });
 
     it('reports a node that is its own child, and a loop of two', () => {
@@ -666,6 +798,26 @@ describe('G11 glTF shape', () => {
         ['animations.0.channels', undefined],
         'animation 0: channels must be a list',
       ],
+      [
+        'a sampler that is null',
+        ['animations.0.samplers.0', null],
+        'animation 0 sampler 0 must be an object',
+      ],
+      [
+        'a sampler that is text',
+        ['animations.0.samplers.0', 'x'],
+        'animation 0 sampler 0 must be an object',
+      ],
+      [
+        'a channel that is null',
+        ['animations.0.channels.0', null],
+        'animation 0 channel 0 must be an object',
+      ],
+      [
+        'a channel that is a list',
+        ['animations.0.channels.0', []],
+        'animation 0 channel 0 must be an object',
+      ],
     ])('%s', (_name, [path, value], expected) => {
       const json = valid();
       set(json, path, value);
@@ -764,6 +916,21 @@ describe('G11 glTF shape', () => {
         ['images.0.bufferView', 9],
         'image 0: buffer view 9 does not exist',
       ],
+      [
+        'a texture sampler that does not exist',
+        ['textures.0.sampler', 0],
+        'texture 0: sampler 0 does not exist',
+      ],
+      [
+        'a texture sampler that is text',
+        ['textures.0.sampler', 'x'],
+        'texture 0: sampler x does not exist',
+      ],
+      [
+        'a texture sampler below zero',
+        ['textures.0.sampler', -1],
+        'texture 0: sampler -1 does not exist',
+      ],
       ['an image URI that is not text', ['images.0.uri', 12], 'image 0: uri must be text'],
       [
         'an image mime type that is not text',
@@ -774,6 +941,13 @@ describe('G11 glTF shape', () => {
       const json = valid();
       set(json, path, value);
       expect(checkGltfShape(json)).toContain(expected);
+    });
+
+    it('accepts a texture whose sampler exists (control)', () => {
+      const json = valid();
+      set(json, 'samplers', [{ magFilter: 9729, wrapS: 10497 }]);
+      set(json, 'textures.0.sampler', 0);
+      expect(checkGltfShape(json)).toEqual([]);
     });
   });
 

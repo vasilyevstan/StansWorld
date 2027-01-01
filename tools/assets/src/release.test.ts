@@ -215,6 +215,19 @@ describe('findLeftovers', () => {
 
     expect(await findLeftovers(at('assets'))).toEqual(names);
   });
+
+  it.each(['/', '/.', '//'])(
+    'finds the same neighbours when the folder is spelled with %j at the end',
+    async (ending) => {
+      await mkdir(at('assets'));
+      await mkdir(at('assets.next-ffeeddcc'));
+      await mkdir(at('assets.previous-0a1b2c3d'));
+      expect(await findLeftovers(at('assets') + ending)).toEqual([
+        'assets.next-ffeeddcc',
+        'assets.previous-0a1b2c3d',
+      ]);
+    },
+  );
 });
 
 describe('checkRuntimeFolder', () => {
@@ -266,6 +279,50 @@ describe('checkRuntimeFolder', () => {
       usable: true,
     });
   });
+
+  it('tells nobody to rename two parked generations back: with more than one the state is ambiguous', async () => {
+    await mkdir(at('assets.previous-aabbccdd'));
+    await mkdir(at('assets.previous-11223344'));
+    await mkdir(at('assets.next-0a1b2c3d'));
+    expect(await checkRuntimeFolder(at('assets'))).toEqual({
+      findings: [
+        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
+        'assets is missing and 2 generations are parked next to it ' +
+          '(assets.previous-11223344, assets.previous-aabbccdd); only one of them can go back as ' +
+          'assets: compare their manifest.json files, rename the one to keep and delete the rest',
+      ],
+      usable: true,
+    });
+  });
+
+  it('counts every parked generation, and still says "delete it" for each of them while the folder is there', async () => {
+    for (const name of ['assets.previous-aabbccdd', 'assets.previous-11223344']) {
+      await mkdir(at(name));
+    }
+    expect((await checkRuntimeFolder(at('assets'))).findings[0]).toContain(
+      'assets is missing and 2 generations are parked',
+    );
+    await mkdir(at('assets'));
+    expect(await checkRuntimeFolder(at('assets'))).toEqual({
+      findings: [
+        'assets.previous-11223344 is left over from a promotion that did not finish: delete it',
+        'assets.previous-aabbccdd is left over from a promotion that did not finish: delete it',
+      ],
+      usable: true,
+    });
+  });
+
+  it.each(['/', '/.', '//'])(
+    'refuses a link spelled with %j at the end: lstat would follow it',
+    async (ending) => {
+      await mkdir(at('real'));
+      await symlink(at('real'), at('assets'));
+      expect(await checkRuntimeFolder(at('assets') + ending)).toEqual({
+        findings: ['assets is a link; the runtime folder must be a real folder'],
+        usable: false,
+      });
+    },
+  );
 });
 
 describe('assembleTree', () => {
@@ -463,6 +520,20 @@ describe('assembleTree', () => {
       expect(await readdir(at('outside'))).toEqual([]);
     });
 
+    it.each(['/', '/.', '//'])(
+      'a tree that is a link, spelled with %j at the end: lstat would follow it, so nothing may be written',
+      async (ending) => {
+        await mkdir(at('outside'));
+        await symlink(at('outside'), at('tree'));
+
+        expect(await refusal(at('tree') + ending)).toBe(
+          `${at('tree')} is a link; the tree must be a new, empty folder`,
+        );
+
+        expect(await readdir(at('outside'))).toEqual([]);
+      },
+    );
+
     it('a tree that is a file', async () => {
       await writeFile(at('tree'), 'not a folder');
 
@@ -548,6 +619,19 @@ describe('assembleTree', () => {
       );
       await untouched();
     });
+
+    it.each(['/', '/.', '//'])(
+      'a base folder that is a link, spelled with %j at the end',
+      async (ending) => {
+        await baseWith(async (base) => {
+          await symlink(base, at('linked-base'));
+        });
+        expect(await refusal(at('linked-base') + ending)).toBe(
+          `${at('linked-base')} is a link; the runtime folder must be a real folder`,
+        );
+        await untouched();
+      },
+    );
 
     it('a base that is a file', async () => {
       await baseWith(async () => writeFile(at('file-base'), 'not a folder'));
@@ -997,6 +1081,64 @@ describe('promoteTree', () => {
 
     expect(await entries()).toEqual(['out', 'real-tree', 'tree']);
     expect(renamed()).toEqual([]);
+  });
+
+  it.each(['/', '/.'])(
+    'refuses a tree that is a link, spelled with %j at the end, and stages nothing',
+    async (ending) => {
+      const built = await build(at('out'));
+      const assembly = await assemble(built, at('out'), at('real-tree'), null);
+      await symlink(at('real-tree'), at('tree'));
+      const before = await snapshot(at('real-tree'));
+
+      const refused = promoteTree(at('tree') + ending, at('runtime'), assembly);
+      await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+      await expect(refused).rejects.toThrow(
+        `${at('tree')} is a link; the tree must be a real folder`,
+      );
+
+      expect(await entries()).toEqual(['out', 'real-tree', 'tree']);
+      expect(await snapshot(at('real-tree'))).toEqual(before);
+      expect(renamed()).toEqual([]);
+    },
+  );
+
+  it.each(['/', '/.'])(
+    'refuses a runtime folder that is a link, spelled with %j at the end, and writes nothing through it',
+    async (ending) => {
+      const built = await build(at('out'));
+      const assembly = await assemble(built, at('out'), at('tree'), null);
+      await mkdir(at('real'));
+      await symlink(at('real'), at('runtime'));
+
+      const refused = promoteTree(at('tree'), at('runtime') + ending, assembly);
+      await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+      await expect(refused).rejects.toThrow(
+        `${at('runtime')} is a link; the runtime folder must be a real folder`,
+      );
+
+      expect(await readdir(at('real'))).toEqual([]);
+      expect(await entries()).toEqual(['out', 'real', 'runtime', 'tree']);
+      expect(renamed()).toEqual([]);
+    },
+  );
+
+  it('lets roots below a linked folder through, whichever way they are spelled: only the root itself may not be a link', async () => {
+    await mkdir(at('real-parent'));
+    await symlink(at('real-parent'), at('linked-parent'));
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('linked-parent', 'tree') + '/', null);
+
+    await promoteTree(
+      at('linked-parent', 'tree') + '/.',
+      at('linked-parent', 'runtime') + '/',
+      assembly,
+    );
+
+    expect(await snapshot(at('real-parent', 'runtime'))).toEqual(
+      await snapshot(at('real-parent', 'tree')),
+    );
+    expect(await readdir(at('real-parent'))).toEqual(['runtime', 'tree']);
   });
 
   it('refuses a tree that is not there', async () => {
