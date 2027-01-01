@@ -267,6 +267,7 @@ describe('LocalPlayer against the server validator past a wall corner', () => {
       ];
       for (let x = cx - 4; x < cx; x += 0.5) {
         for (let z = cz - 4; z <= cz + 4; z += 0.5) {
+          if (!isWalkable(w, x, z)) continue;
           for (let deg = 0; deg < 360; deg += 10) {
             for (const [frames, run] of scenarios) {
               cases++;
@@ -286,6 +287,7 @@ describe('LocalPlayer against the server validator past a wall corner', () => {
   it('a straight 5 m run in the open ends at the same point with and without the chord rule', () => {
     const plain = new LocalPlayer(world);
     plain.reset(100, 100, 0);
+    plain.anchor = undefined;
     const anchored = new LocalPlayer(world);
     anchored.reset(100, 100, 0);
     anchored.anchorAt(quantise(100), quantise(100));

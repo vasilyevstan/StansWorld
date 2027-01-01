@@ -137,7 +137,7 @@ describe('a listener that moves the session on inside an announcement', () => {
       });
     });
     rig.client.enter(p.ids[0]);
-    await waitTurns(() => armed >= 0, 'the end of the WELCOME handling');
+    await sim.until(() => armed >= 0, 'the end of the WELCOME handling');
     expect(armed).toBe(0);
     expect(rig.events.some((e) => e.type === 'welcome')).toBe(false);
     expect(rig.io.sentLog.map((m) => m.type)).toEqual(['HELLO']);
