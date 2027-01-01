@@ -622,15 +622,17 @@ export class Room implements SessionHost {
         );
       }
     }
-    const copy = ids.filter((id) => {
-      if (id <= MAX_FORGET_ID) return true;
-      if (!this.skippedIds.has(id)) {
+    const big = ids.filter((id) => id > MAX_FORGET_ID);
+    const copy = ids.filter((id) => id <= MAX_FORGET_ID);
+    this.submit(undefined, () => {
+      // Ids the wire cannot carry leave the interest index silently; their skip is logged (user
+      // code) here, inside the operation, so anything the logger calls queues behind the purge.
+      this.interest.discard(big);
+      for (const id of big) {
+        if (this.skippedIds.has(id)) continue;
         this.skippedIds.add(id);
         this.log(`room: purge id ${id} is above ${MAX_FORGET_ID} and cannot be announced; skipped`);
       }
-      return false;
-    });
-    this.submit(undefined, () => {
       const gone = copy.filter((id) => !this.byId.has(id));
       if (gone.length !== copy.length) this.log('room: ignored awake ids in a purge notification');
       if (gone.length > 0) this.listener.onForget?.(gone);

@@ -58,15 +58,17 @@ export class SleeperIndex {
 
   // What a client of `ownerKey` is told about a cell: its own sleepers first, then ascending id,
   // at most K of the visible ones, with the number left out. The cap is hard for everyone. Entries
-  // the client already holds and that the room still keeps only until the purge (`reserved`) take
+  // the client already holds and that the room still keeps only until the purge (`reserved`, plus
+  // `stale`: records the client holds for a sleeper that has since moved to another cell) take
   // their slots first, so ranking never evicts them; the free slots go to the rest in that order.
   list(
     cell: number,
     ownerKey: string,
     visible: (entry: IndexedSleeper) => boolean,
     reserved: (entry: IndexedSleeper) => boolean = () => false,
+    stale: readonly IndexedSleeper[] = [],
   ): CellListing {
-    const held: IndexedSleeper[] = [];
+    const held: IndexedSleeper[] = [...stale];
     const own: IndexedSleeper[] = [];
     const rest: IndexedSleeper[] = [];
     for (const entry of this.byCell.get(cell)?.values() ?? []) {

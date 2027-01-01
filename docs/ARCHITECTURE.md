@@ -161,12 +161,22 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   per session even if the sleeper is held in two cells. A
   cell lists at most 48 sleepers: the viewer's own first, then ascending id, plus an overflow count.
   A replacement CELL keeps an entry the session already knows even after it expires, until the purge
-  sends FORGET(expired); those entries take their slots first (ranking never evicts them), the free
-  slots go to the rest (own, then id) and what does not fit counts as overflow. Expired sleepers are
-  never admitted to a first listing or a new subscription. A row whose id or revision is not an
+  sends FORGET(expired): the session's knowledge of an expired sleeper ends only at a FORGET (purge,
+  woke, deleted) or at the CELL_DROP of the cell that lists it, never because the sleeper moved. The
+  last records sent per cell (id, x, z, heading, revision) are the snapshot: a replacement CELL
+  reserves first every snapshot record whose sleeper is expired and not yet forgotten, using the
+  current row where the sleeper still stands in that cell and the record as last sent where it moved
+  (stale for at most the rest of the purge interval). Those entries take their slots first (ranking
+  never evicts them), the free slots go to the rest (own, then id) and what does not fit counts as
+  overflow. The purge clears the sleeper from every snapshot and queues one FORGET per session.
+  Expired sleepers are never admitted to a first listing or a new subscription, and an expired row
+  nobody knows is not indexed by a refresh (a later wall-clock rollback does not bring it back until
+  it is refreshed or the server restarts). A row whose id or revision is not an
   integer in 0..2^28-1 cannot be encoded: it is left out of every CELL (not counted as overflow)
-  and logged once per id, so one bad row never breaks a neighbour's join. `room.forget` skips an id
-  above 2^28-1 (logged once) and still processes the rest of the batch. The API does not stop such
+  and logged once per id, so one bad row never breaks a neighbour's join. `room.forget` takes an id
+  above 2^28-1 out of the interest index without any message or listener call, logs the skip once
+  per id inside the purge operation (so anything the logger calls queues behind the purge) and
+  still processes the rest of the batch. The API does not stop such
   values, it only makes them impractical: creation is limited to 1 per minute sustained and
   appearance edits to 4 per second, so one character needs about 2 years of continuous editing
   (2^28 / 4 per s = 67 million s) to reach a revision past the limit; rename alone is 1 per 10 s.

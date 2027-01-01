@@ -1,4 +1,10 @@
-import { ForgetReason, VARINT_MAX, quantise, type ServerMessage } from '@stansworld/protocol';
+import {
+  ForgetReason,
+  VARINT_MAX,
+  quantise,
+  type ServerMessage,
+  type Sleeper,
+} from '@stansworld/protocol';
 import { isExpired } from '../expiry';
 import { playerKey } from '../identity';
 import type { CharacterRow, Store } from '../store';
@@ -14,7 +20,6 @@ import {
 import type { Session } from './session';
 import { SleeperIndex, type CellListing, type IndexedSleeper, type SleeperEntry } from './sleepers';
 
-const NOTHING_KNOWN: ReadonlySet<number> = new Set();
 const isVarint = (value: number): boolean =>
   Number.isInteger(value) && value >= 0 && value <= VARINT_MAX;
 
@@ -155,6 +160,12 @@ export class Interest {
     for (const id of ids) this.remove(id, reason);
   }
 
+  // Rows the wire cannot name (an id above the varint range) leave the index and every client's
+  // record without a message: nobody was ever told about them.
+  discard(ids: readonly number[]): void {
+    for (const id of ids) this.remove(id, ForgetReason.expired, false);
+  }
+
   // Re-reads one character from the store and brings the index in line with it: a new or edited
   // sleeper is listed (after the next tick), one that is gone, awake or expired is forgotten.
   changed(id: number): void {
@@ -180,8 +191,7 @@ export class Interest {
       for (const cell of [...sub.cells.keys()].sort((a, b) => a - b)) {
         const state = sub.cells.get(cell)!;
         if (!state.dirty) continue;
-        const known = new Set(state.known.sleepers.map((s) => s.id));
-        const built = this.build(sub.playerKey, cell, known);
+        const built = this.build(sub.playerKey, cell, state.known.sleepers);
         if (sameListing(built, state.known)) {
           state.dirty = false;
         } else if (mono - state.sentAt >= CELL_RESEND_MS) {
@@ -196,19 +206,25 @@ export class Interest {
     return cellOf(x, z);
   }
 
-  private build(
-    owner: string,
-    cell: number,
-    known: ReadonlySet<number> = NOTHING_KNOWN,
-  ): CellListing {
+  private build(owner: string, cell: number, records: readonly Sleeper[] = []): CellListing {
     const wall = this.options.wall();
+    const known = new Set(records.map((r) => r.id));
     const expired = (entry: IndexedSleeper) =>
       isExpired(wall, entry.lastActiveAt, this.options.ttlMs);
+    // The client knows an expired sleeper until the purge forgets it, wherever it now stands: a
+    // record for one that moved to another cell is kept as it was last sent.
+    const stale: IndexedSleeper[] = [];
+    for (const record of records) {
+      const entry = this.index.get(record.id);
+      if (!entry || entry.cell === cell || !expired(entry)) continue;
+      stale.push({ ...entry, ...record, cell });
+    }
     return this.index.list(
       cell,
       owner,
       (entry) => this.encodable(entry) && (known.has(entry.id) || !expired(entry)),
       (entry) => known.has(entry.id) && expired(entry),
+      stale,
     );
   }
 
@@ -257,13 +273,13 @@ export class Interest {
 
   // Takes a sleeper out of the index and tells every client that was listing it: one FORGET per
   // session, even when the sleeper is held in two cells (it moved while the old CELL was throttled).
-  private remove(id: number, reason: number): void {
+  private remove(id: number, reason: number, announce = true): void {
     const removed = this.index.remove(id);
     for (const sub of this.subs.values()) {
       let told = false;
       for (const state of sub.cells.values()) {
         if (!state.known.sleepers.some((s) => s.id === id)) continue;
-        if (!told) {
+        if (announce && !told) {
           sub.session.queue({ type: 'FORGET', id, reason });
           told = true;
         }

@@ -223,7 +223,9 @@ limits, the session rules or whether a name or look is acceptable; the server do
   expired, deleted) is immediate and only for ids the client was told about, one per session. Expired
   sleepers are not admitted to a first listing or a new subscription, but a replacement CELL keeps an
   expired entry the client already knows (it holds its slot first) until the purge announces
-  FORGET(expired); a refresh never does. An id or revision beyond 2^28-1 (or a fractional one) is
+  FORGET(expired); a refresh never does. That knowledge ends only at a FORGET or at the CELL_DROP of
+  the cell that lists the entry, not when the sleeper moves: the cell it was listed in keeps the
+  record as last sent until the purge. An id or revision beyond 2^28-1 (or a fractional one) is
   left out of listings. A takeover of a character in its grace period gets the full AOI again.
 - **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.
 
