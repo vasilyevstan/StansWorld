@@ -105,6 +105,16 @@ describe('backpressure', () => {
     expect(above.dirtySlots).toEqual([1]);
   });
 
+  it('at exactly 16 KiB a tick over the frame limit still keeps positions in order, above it does not', () => {
+    const big = Array.from({ length: 50 }, (_, i) => bigCell(i));
+    const mixed = () => outbound([update(1, [1, 10])], big, big, big, big, big);
+    const at = decodeAll(mixed().flush(SOFT_BUFFER_BYTES).frames);
+    expect(at[0]).toMatchObject({ type: 'UPDATE' });
+    expect(at).toHaveLength(251);
+    const above = decodeAll(mixed().flush(SOFT).frames);
+    expect(above).toEqual([]);
+  });
+
   it('keeps every other record, in order, and counts its bytes', () => {
     const out = outbound([pong(1), update(1, [1, 10]), pong(2)]);
     expect(out.flush(SOFT).frames).toEqual([]);

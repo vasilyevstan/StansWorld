@@ -284,4 +284,18 @@ describe('shutdown', () => {
     }
     expect(() => store.getCharacter(rows[0])).toThrow();
   });
+
+  it('stop does not wait for a reader that never answers the close: it ends within the grace', async () => {
+    const a = await fx.player('Ada');
+    const ca = await fx.connect(a.client);
+    await join(ca, a.ids[0]);
+    ca.socket.pause();
+    const stopped = fx.app.stop().then(() => true);
+    const outcome = await Promise.race([
+      stopped,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8_000)),
+    ]);
+    expect(outcome).toBe(true);
+    expect(fx.app.server.listening).toBe(false);
+  }, 15_000);
 });
