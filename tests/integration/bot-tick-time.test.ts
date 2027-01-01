@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   describeTicks,
+  gcInside,
   MEASURED_TICKS,
   measureTicks,
   p50,
@@ -110,6 +111,17 @@ describe('tick time gate', () => {
     expect(describeTicks(total, advance, [0, 0.5, 0, 1.5])).toBe(
       'tick [p50 4.000 p99 8.000] advance [p50 3.000 p99 5.000] flush [p50 1.000 p99 3.000] gc in 2 ticks (2.00 ms)',
     );
+  });
+
+  it('counts only the GC pauses that start inside the timed part of the tick', () => {
+    const entries = [
+      { startTime: 9.9, duration: 1 },
+      { startTime: 10, duration: 2 },
+      { startTime: 12, duration: 4 },
+      { startTime: 12.1, duration: 8 },
+    ];
+    expect(gcInside(entries, 10, 12)).toBe(6);
+    expect(gcInside(entries, 20, 30)).toBe(0);
   });
 
   it('records the GC pause that falls inside a tick', async () => {

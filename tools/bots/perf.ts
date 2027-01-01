@@ -36,18 +36,27 @@ export async function measureTicks(
       await after();
       // GC entries are queued shortly after the pause: read them once the loop has yielded.
       await new Promise<void>((resolve) => setImmediate(resolve));
-      const pauses = observer
-        .takeRecords()
-        .filter((entry) => entry.startTime >= start && entry.startTime <= start + took);
+      const pauses = gcInside(observer.takeRecords(), start, start + took);
       if (i >= warmup) {
         samples.push(took);
-        gc.push(pauses.reduce((sum, entry) => sum + entry.duration, 0));
+        gc.push(pauses);
       }
     }
   } finally {
     observer.disconnect();
   }
   return { samples, load, gc };
+}
+
+// Milliseconds of GC pause that started inside [from, to] (the timed part of one tick).
+export function gcInside(
+  entries: readonly { startTime: number; duration: number }[],
+  from: number,
+  to: number,
+): number {
+  return entries
+    .filter((entry) => entry.startTime >= from && entry.startTime <= to)
+    .reduce((sum, entry) => sum + entry.duration, 0);
 }
 
 export function p50(samples: readonly number[]): number {
