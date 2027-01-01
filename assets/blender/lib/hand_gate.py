@@ -13,7 +13,9 @@ MIN_WIDTH = 0.030
 MIN_RATIO = 0.6
 MIN_TIP = 0.008
 LENGTH, LENGTH_TOL = 0.132, 0.010
-GATED = ('lodH', 'lod0')
+GATED = ('lodH', 'lod0', 'lod1')
+BAND_TIP = {'lod1': 0.006}  # the lod1 mitt has no finger caps; its tip is the rounded palm end
+BAND_LENGTH = {'lod1': (0.128, 0.012)}  # the lod1 mitt is a merged hand of about the lod0 length
 
 
 def section_points(points, faces, z0):
@@ -63,10 +65,12 @@ def check_hand(band, m):
         bad.append('no silhouette at the finger mid-point (ratio undefined)')
     elif lo / hi < MIN_RATIO:
         bad.append(f'min/max {lo / hi:.2f} < {MIN_RATIO}')
-    if float(m['tip'].min()) < MIN_TIP:
-        bad.append(f'fingertip width {float(m["tip"].min()) * 1000:.1f} mm < {MIN_TIP * 1000:.0f}')
-    if abs(m['length'] - LENGTH) > LENGTH_TOL:
-        bad.append(f'length {m["length"] * 1000:.1f} mm outside {LENGTH * 1000:.0f} +-{LENGTH_TOL * 1000:.0f}')
+    tip = BAND_TIP.get(band, MIN_TIP)
+    if float(m['tip'].min()) < tip:
+        bad.append(f'fingertip width {float(m["tip"].min()) * 1000:.1f} mm < {tip * 1000:.0f}')
+    length, tol = BAND_LENGTH.get(band, (LENGTH, LENGTH_TOL))
+    if abs(m['length'] - length) > tol:
+        bad.append(f'length {m["length"] * 1000:.1f} mm outside {length * 1000:.0f} +-{tol * 1000:.0f}')
     return bad
 
 

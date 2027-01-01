@@ -201,6 +201,9 @@ HAND_ROLL = 35.0  # degrees about the forearm axis, modelled in the mesh (the ri
 LEGACY_WRIST = False  # True leaves the lod2 sleeve open at the wrist (round 3): the body gate's small-gap control
 LEGACY_HAND = False  # True rebuilds the round-4 hand (flat palm rolled 35 deg): the turntable gate's negative control
 LEGACY_HAIRCAP = False  # True rebuilds the 1b471ef lod1/lod2 hair cap (facets inside the skull): the hair cover control
+LEGACY_BOOT = False  # True rebuilds the 1b471ef lod2 boot (pointed cone ends): the boot gate's negative control
+LEGACY_DECALS = False  # True puts the flag and patches back under the pack straps (1b471ef): the decal gate's control
+LEGACY_CARDS = False  # True leaves the strand cards where 1b471ef put them (up to 9 mm off the hair shell): the card gate's control
 
 
 def roll_blocks(shape, first, origin, axis, s, degrees=None):
@@ -330,12 +333,14 @@ def build_suit_top(b):
     for mat, dx in (('suit_accent', -0.025), ('light_green', 0.0), ('light_red', 0.025)):
         ellipsoid(panel, (dx, -0.1345, 0.584), (0.0085, 0.0045, 0.0085), S(12), R(5), mat, 'torso')
     patches = out.d('patches')
-    ny = suit_y(0.088, 0.642)
-    disc(patches, (0.088, ny - 0.002, 0.642), (0.35, -0.93, 0), 0.024, 0.006, S(20), 'suit_trim', 'torso')
-    disc(patches, (0.088, ny - 0.005, 0.642), (0.35, -0.93, 0), 0.015, 0.006, S(20), 'suit_accent', 'torso')
+    fx, fz = (0.088, 0.642) if LEGACY_DECALS else (0.062, 0.672)  # inside the strap (x 0.089..0.121), clear of the panel
+    ny = suit_y(fx, fz)
+    disc(patches, (fx, ny - 0.002, fz), (0.35, -0.93, 0), 0.024 if LEGACY_DECALS else 0.02, 0.006, S(20), 'suit_trim', 'torso')
+    disc(patches, (fx, ny - 0.005, fz), (0.35, -0.93, 0), 0.015 if LEGACY_DECALS else 0.0125, 0.006, S(20), 'suit_accent', 'torso')
+    px0 = -0.088 if LEGACY_DECALS else -0.064
     for i, mat in enumerate(('suit_trim', 'suit_main', 'suit_accent')):
-        pz = 0.642 + 0.009 * (1 - i)
-        pillbox(patches, (-0.088, suit_y(-0.088, pz) - 0.003, pz), (0.0045, 0.022, 0.0045), S(8), mat, 'torso',
+        pz = (0.642 if LEGACY_DECALS else 0.672) + 0.009 * (1 - i)
+        pillbox(patches, (px0, suit_y(px0, pz) - 0.003, pz), (0.0045, 0.022 if LEGACY_DECALS else 0.02, 0.0045), S(8), mat, 'torso',
                 axis_dir=(0, -1, 0), front=(0, 0, 1), p=3.0)
     zip_ = out.d('zip')
     path_tube(zip_, [(0.0, suit_y(0, z) - 0.002, z) for z in np.linspace(0.73, 0.47, 6)], 0.0045, S(8), 'metal', 'torso')
@@ -380,8 +385,18 @@ def build_suit_top(b):
         n_sh, n_fg = len(sh.verts), len(fingers.verts)
         mitten = b.level >= 2 and not LEGACY_HAND  # lodH and lod0: a bulky rounded mitten, no flat plate
         palm = ((0.044, (0.0235, 0.031, 0.044)) if mitten else
+                (0.064, (0.022, 0.032, 0.064)) if b.level == 1 and not LEGACY_HAND else  # lod1: a long rounded mitt
                 (0.024 if b.level else 0.022, (0.0175, 0.031, 0.027 if b.level else 0.036)))
-        ellipsoid(sh, wr + d * palm[0], palm[1], S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
+        if b.level == 0 and not LEGACY_HAND:
+            # lod2: a blunt box mitt with flat ends instead of a diamond with pointed tips
+            mitt = [(wr + d * 0.004, 0.0265, 0.0265), (wr + d * 0.040, 0.0335, 0.0335), (wr + d * 0.074, 0.030, 0.030)]
+            mitt = [(mitt[0][0], 0, 0)] + mitt + [(mitt[-1][0], 0, 0)]  # poles on the end rings: flat fans, no cap islands
+            palm_call = (stations_loft, (sh, mitt, S(20), 'suit_main', 'hands'),
+                         dict(p=4.0, front=(0.7071, 0.0, 0.7071)))
+        else:
+            palm_call = (ellipsoid, (sh, wr + d * palm[0], palm[1], S(20), R(12), 'suit_main', 'hands'),
+                         dict(axes=frame_z(d)))
+        palm_call[0](*palm_call[1], **palm_call[2])  # one call site, so both shapes share the palm's UV island
         base = 44 if side == 'l' else 54
         inward = np.array([-s, 0.0, 0.0])
         t_root = wr + d * 0.006 + np.array([0.0, -0.022, 0.0]) + inward * 0.010
@@ -467,7 +482,17 @@ def build_boots(b):
         st = [((x, 0.102, 0.058), 0, 0), ((x, 0.094, 0.060), 0.046, 0.046), ((x, 0.055, 0.066), 0.062, 0.062),
               ((x, -0.02, 0.060), 0.066, 0.052), ((x, -0.09, 0.050), 0.068, 0.044),
               ((x, -0.15, 0.042), 0.060, 0.036), ((x, -0.20, 0.036), 0.036, 0.026), ((x, -0.212, 0.034), 0, 0)]
-        stations_loft(sh, st, S(28), 'boot_main', 'boot', front=(1, 0, 0), p=2.4)
+        if b.level == 0 and not LEGACY_BOOT:
+            # lod2: a blunt, flat-soled block with the lod1 footprint (no cone tips). Square sections (half side w)
+            # turned 45 degrees, so each ring is a flat-soled box; r = w / cos 45.
+            w = [0.0388, 0.0600, 0.0640, 0.0446]
+            ys = [0.098, 0.060, -0.050, -0.208]
+            st = [((x, y, v), v * 1.4142, v * 1.4142) for y, v in zip(ys, w)]
+            st = [(st[0][0], 0, 0)] + st + [(st[-1][0], 0, 0)]  # poles on the end rings: flat fans, no cap islands
+            boot_front, boot_p = (0.7071, 0, 0.7071), 4.0
+        else:
+            boot_front, boot_p = (1, 0, 0), 2.4
+        stations_loft(sh, st, S(28), 'boot_main', 'boot', front=boot_front, p=boot_p)
         sole = [((x, 0.104, 0.014), 0, 0), ((x, 0.097, 0.014), 0.049, 0.014), ((x, 0.055, 0.014), 0.067, 0.014),
                 ((x, -0.02, 0.014), 0.072, 0.014), ((x, -0.09, 0.014), 0.074, 0.014),
                 ((x, -0.15, 0.014), 0.066, 0.014), ((x, -0.205, 0.014), 0.040, 0.014), ((x, -0.218, 0.014), 0, 0)]
@@ -710,13 +735,29 @@ def hair_cards(target, b, dirs, length, width, seed, reach):
              ('card', (width, length * 1.2)))
 
 
+def root_cards(cards, shell):
+    """Translate each card (connected piece) so that its vertex nearest the hair shell lies on the shell surface."""
+    from lib import card_gate as cg
+    pts = cards.points().copy()
+    samples = cg.surface_samples(shell.points(), shell.faces)
+    for comp in cg.components(len(pts), cards.faces):
+        d = np.linalg.norm(pts[comp][:, None, :] - samples[None, :, :], axis=2)
+        i, j = np.unravel_index(np.argmin(d), d.shape)
+        pts[comp] += samples[j] - pts[comp][i]
+    cards.set_points(pts)
+
+
 def build_hair(b):
     out = Parts('hair_03_short', b.band)
     build_hair_cap(out, b, cropped=False)
+    clamp_to_dome(out.main)
     hair_cards(out.d('cards', 0), b, pick_dirs(b.pick(44, 6, 6, 2), 1, card_ok), 0.075, 0.040, 1, 0.45)
     hair_cards(out.d('flyaways'), b, pick_dirs(b.pick(18, 4, 0, 0), 2, flyaway_ok), 0.085, 0.014, 2, 0.95)
-    for shape in [out.main, *out.det.values()]:
+    for shape in out.det.values():
+        if b.level >= 2 and not LEGACY_CARDS:
+            root_cards(shape, out.main)
         clamp_to_dome(shape)
+    clamp_to_dome(out.main)  # the cards baked into the main mesh at the coarse bands
     return out
 
 
@@ -1112,6 +1153,84 @@ def hair_cover_report(bands=ALL_BANDS):
             assert old > hc.MAX_PIXELS, f'the 1b471ef hair cap passes the hair cover gate at {band}'
 
 
+def card_report(bands=('lodH', 'lod0')):
+    """Every strand card is rooted on the hair shell within 4 mm; the 1b471ef cards (up to 9 mm off) must fail."""
+    from lib import card_gate as cg
+    global LEGACY_CARDS
+    cg.negative_controls()
+
+    def worst(band):
+        h = build_parts(band, ['hair_03_short'])['hair_03_short']
+        return max(max(cg.root_distances(s.points(), s.faces, h.main.points(), h.main.faces)) for s in h.det.values())
+
+    for band in bands:
+        w = worst(band)
+        print('CARD_ROOT', band, f'max_root_mm={w * 1000:.1f}', 'ok' if w <= cg.MAX_ROOT else 'FAIL')
+        cg.enforce(band, [w])
+    LEGACY_CARDS = True
+    try:
+        for band in bands:
+            old = worst(band)
+            print('CARD_ROOT_CONTROL 1b471ef', band, f'max_root_mm={old * 1000:.1f}', 'FAILS' if old > cg.MAX_ROOT else 'PASSES')
+            assert old > cg.MAX_ROOT, f'the 1b471ef cards pass the card gate at {band}'
+    finally:
+        LEGACY_CARDS = False
+
+
+def decal_report(bands=('lodH', 'lod0')):
+    """The chest flag and patches stay at least 90 % visible from the front; the 1b471ef placement must fail."""
+    from lib import body_gate as bg
+    from lib import decal_gate as dg
+    global LEGACY_DECALS
+    dg.negative_controls()
+
+    def fraction(band):
+        nodes = ['top_01_cosmonaut_suit', 'back_01_cosmonaut_backpack', 'body']
+        parts = build_parts(band, nodes)
+        top = parts['top_01_cosmonaut_suit']
+        decal = top.det['patches']
+        cover = [bg.fan(s.points(), s.faces) for n, o in parts.items() for s in [o.main, *[d for k, d in o.det.items() if not (n == top_node and k == 'patches')]]]
+        return dg.visible_fraction(bg.fan(decal.points(), decal.faces), np.vstack(cover))
+
+    top_node = 'top_01_cosmonaut_suit'
+    for band in bands:
+        f = fraction(band)
+        print('DECAL_GATE', band, f'visible_from_front={f:.3f}', 'ok' if f >= dg.MIN_VISIBLE else 'FAIL')
+        dg.enforce(band, f)
+    LEGACY_DECALS = True
+    try:
+        for band in bands:
+            old = fraction(band)
+            print('DECAL_GATE_CONTROL 1b471ef', band, f'visible_from_front={old:.3f}', 'FAILS' if old < dg.MIN_VISIBLE else 'PASSES')
+            assert old < dg.MIN_VISIBLE, f'the 1b471ef decal placement passes the decal gate at {band}'
+    finally:
+        LEGACY_DECALS = False
+
+
+def boot_report(bands=('lod1', 'lod2')):
+    """The boot footprint (a cut just above the ground) must be most of the boot length and a real boot width; the
+    1b471ef lod2 boot (cone tips) must fail."""
+    from lib import boot_gate as bt
+    global LEGACY_BOOT
+    bt.negative_controls()
+
+    def fp(band):
+        boots = build_parts(band, ['shoes_01_cosmonaut_boots'])['shoes_01_cosmonaut_boots'].main
+        return bt.footprint(boots.points(), boots.faces)
+
+    for band in bands:
+        f = fp(band)
+        print('BOOT_GATE', band, f'footprint={f[0] * 1000:.0f}mm x {f[1] * 1000:.0f}mm of {f[2] * 1000:.0f}mm', 'ok' if not bt.check(band, f) else 'FAIL')
+        bt.enforce(band, f)
+    LEGACY_BOOT = True
+    try:
+        old = fp('lod2')
+    finally:
+        LEGACY_BOOT = False
+    print('BOOT_GATE_CONTROL 1b471ef lod2', f'footprint={old[0] * 1000:.0f}mm x {old[1] * 1000:.0f}mm of {old[2] * 1000:.0f}mm', 'FAILS' if bt.check('lod2', old) else 'PASSES')
+    assert bt.check('lod2', old), 'the 1b471ef lod2 boot passes the boot gate'
+
+
 def hair_gate_report(bands=('lodH', 'lod0')):
     """Lock spread (coefficient of variation of width and length) per band; uniform round-3 locks must fail."""
     from lib import hair_gate as hg
@@ -1176,7 +1295,7 @@ def shape_gate_report(bands=ALL_BANDS):
             bad = hg.check_hand(band, hm)
             print('HAND_GATE', hg.summary(band, name, hm), ('FAIL ' + '; '.join(bad)) if bad else ('ok' if band in hg.GATED else 'reported'))
             hg.enforce_hand(band, name, hm)
-            if band in ('lodH', 'lod0'):
+            if band in ('lodH', 'lod0', 'lod1'):
                 global LEGACY_HAND
                 LEGACY_HAND = True
                 try:
@@ -1232,6 +1351,10 @@ def main():
         print(f'ATLAS {page} {size}px rows_used={rows} fill={area / (size * size):.3f} density={atlas.DENSITY[page]}')
     shape_gate_report()
     body_visibility_report()
+    hair_cover_report()
+    boot_report()
+    decal_report()
+    card_report()
     face_gate_report(assets)
     hair_gate_report()
     bare, total = measure_height(objects['lodH'])
