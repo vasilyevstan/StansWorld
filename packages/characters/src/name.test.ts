@@ -14,6 +14,26 @@ describe('validateName', () => {
     expect(validateName('\uff33\uff54\uff41\uff4e')).toEqual({ ok: true, name: 'Stan' });
   });
 
+  it('rejects control, format and default-ignorable code points, and stray marks', () => {
+    for (const bad of [
+      'A\u034F',
+      'A\ufe0F',
+      'A\u200bB',
+      'A\u200dB',
+      'A\u200eB',
+      'A\u202eB',
+      'A\u2060B',
+      'A\u0007B',
+      'A\u3164B',
+    ]) {
+      expect(problem(bad), JSON.stringify(bad)).toBe('characters');
+    }
+    expect(problem('\u0308ab')).toBe('characters');
+    expect(problem('\u0308b')).toBe('characters');
+    expect(problem('Zoe\u0308')).toBe('ok');
+    expect(problem('Jose\u0301 ')).toBe('ok');
+  });
+
   it('counts code points: 2 to 16', () => {
     expect(problem('a')).toBe('length');
     expect(problem('ab')).toBe('ok');

@@ -97,7 +97,11 @@
     }
   ],
   "haircuts": [
-    { "id": 1, "name": "Bald", "nodes": { "full": "hair_01_bald" } },
+    {
+      "id": 1,
+      "name": "Bald",
+      "nodes": { "full": "hair_01_bald", "cropped": "hair_01_bald_cropped" }
+    },
     {
       "id": 3,
       "name": "Short",
