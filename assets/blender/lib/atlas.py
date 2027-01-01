@@ -252,13 +252,17 @@ def paint_hair(layout, islands):
     }
 
 
+# Glass alpha profile: centre, the outer band at the base of the dome, the two highlight arcs.
+GLASS_CENTRE, GLASS_EDGE, GLASS_ARC = 0.10, 0.40, 0.60
+
+
 def paint_glass(layout, islands):
     """Slight blue-grey tint; alpha rises toward the island edges (a baked fresnel-like rim) and along a streak."""
     size = PAGES['glass']
     rng = np.random.RandomState(99)
     base = np.zeros((size, size, 4), np.float32)
     base[..., :3] = np.array([150, 180, 208], np.float32)
-    base[..., 3] = 0.20 * 255
+    base[..., 3] = GLASS_CENTRE * 255
     noise = _noise(size, size, 16, rng)
     for key in sorted(layout.rect):
         page, x0, y0, w, h = layout.rect[key]
@@ -268,11 +272,20 @@ def paint_glass(layout, islands):
         rows = np.arange(h, dtype=np.float32)[:, None]
         cols = np.arange(w, dtype=np.float32)[None, :]
         v = 1.0 - rows / max(h - 1, 1)  # 0 at the base of the dome, 1 at the crown
-        rim = np.exp(-(v / 0.07) ** 2)
-        streak = np.exp(-(((cols / max(w - 1, 1)) - 0.18) / 0.02) ** 2) * np.exp(-((v - 0.55) / 0.28) ** 2)
-        alpha = 0.24 + 0.34 * rim + 0.22 * streak + 0.05 * (noise[s] - 0.5)
+        u = cols / max(w - 1, 1)  # 0.75 is the front (-Y), 0.625 front right of the character, 0.875 front left
+        # a see-through centre, an opaque-ish band along the base (the outer 10 percent of the island)
+        base_band = np.clip((0.18 - v) / 0.08, 0.0, 1.0)
+        base_band = np.where(v <= 0.10, 1.0, base_band)
+        alpha = GLASS_CENTRE + (GLASS_EDGE - GLASS_CENTRE) * base_band
+        # two painted highlight arcs (long one upper left of the face, short one lower right)
+        arc1 = np.exp(-((v - (0.66 + 0.9 * (u - 0.64) ** 2 * 2.0)) / 0.018) ** 2) * np.clip((u - 0.56) / 0.04, 0, 1) \
+            * np.clip((0.72 - u) / 0.04, 0, 1)
+        arc2 = np.exp(-((v - (0.44 - 0.9 * (u - 0.86) ** 2 * 2.0)) / 0.014) ** 2) * np.clip((u - 0.82) / 0.03, 0, 1) \
+            * np.clip((0.90 - u) / 0.03, 0, 1)
+        streak = np.maximum(arc1, 0.8 * arc2)
+        alpha = alpha + (GLASS_ARC - alpha) * streak + 0.02 * (noise[s] - 0.5)
         base[s][..., 3] = np.clip(alpha, 0, 1) * 255
-        base[s][..., :3] = base[s][..., :3] * (1.0 + 0.12 * streak[..., None]) + 30 * streak[..., None]
+        base[s][..., :3] = base[s][..., :3] * (1.0 - streak[..., None]) + np.array([240, 248, 255], np.float32) * streak[..., None]
     normal = normal_from_height(noise * 2.0, 0.6)
     orm = np.zeros((size, size, 3), np.float32)
     orm[..., 0], orm[..., 1], orm[..., 2] = 255, 0.06 * 255 + (noise - 0.5) * 24, 0

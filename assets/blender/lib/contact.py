@@ -273,3 +273,25 @@ def glass_shadow_passthrough(name='cosmo_glass'):
     nt.links.new(bsdf.outputs[0], mix.inputs[1])
     nt.links.new(tr.outputs[0], mix.inputs[2])
     nt.links.new(mix.outputs[0], out.inputs['Surface'])
+
+
+def glass_fresnel_edge(name='cosmo_glass', strength=0.6):
+    """Render-only stand-in for the runtime glass shader: alpha rises toward the silhouette (fresnel)."""
+    mat = bpy.data.materials.get(name)
+    if mat is None:
+        return
+    nt = mat.node_tree
+    bsdf = nt.nodes['Principled BSDF']
+    link = next(l for l in nt.links if l.to_socket == bsdf.inputs['Alpha'])
+    fres = nt.nodes.new('ShaderNodeLayerWeight')
+    fres.inputs['Blend'].default_value = 0.35
+    scale = nt.nodes.new('ShaderNodeMath')
+    scale.operation = 'MULTIPLY'
+    scale.inputs[1].default_value = strength
+    add = nt.nodes.new('ShaderNodeMath')
+    add.operation = 'ADD'
+    add.use_clamp = True
+    nt.links.new(fres.outputs['Fresnel'], scale.inputs[0])
+    nt.links.new(link.from_socket, add.inputs[0])
+    nt.links.new(scale.outputs[0], add.inputs[1])
+    nt.links.new(add.outputs[0], bsdf.inputs['Alpha'])

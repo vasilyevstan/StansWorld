@@ -163,7 +163,7 @@ from it with one deterministic function.
 
 | Measured (real optimised pack)       | lodH            | lod0            | lod1          | lod2        |
 | ------------------------------------ | --------------- | --------------- | ------------- | ----------- |
-| Triangles (budget)                   | 35,934 (40,000) | 10,770 (12,000) | 3,706 (4,000) | 988 (1,000) |
+| Triangles (budget)                   | 36,202 (40,000) | 11,814 (12,000) | 3,918 (4,000) | 994 (1,000) |
 | Bones                                | 64              | 64              | 40            | 24          |
 | Atlas texel density, min px/m (rule) | 772 (768)       | 701 (384)       | 760 (720)     | 752 (720)   |
 | Glass / hair min px/m                | 324 / 1,524     | 321 / 1,535     | 318 / 1,606   | 319 / 1,531 |

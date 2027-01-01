@@ -64,7 +64,7 @@ def main():
     def configure(p):
         p.add_argument('--out', required=True)
         p.add_argument('--look', default='day')
-        p.add_argument('--bands', default='lodH,lod0')
+        p.add_argument('--bands', default='lodH,lod0,lod1,lod2')
         p.add_argument('--distances', default='close,mid,far')
         p.add_argument('--views', default='front,threeq,back')
         p.add_argument('--strip', action='store_true')
@@ -78,6 +78,7 @@ def main():
     assets = cosmonaut.prepare(out / 'maps')
     cosmonaut.make_real_materials(assets)
     cam, lights, look = contact.build_stage(args.look)
+    contact.glass_fresnel_edge()
     contact.glass_shadow_passthrough()
     digest = contact.sha256_of(SOURCES, ' '.join(sys.argv[sys.argv.index('--') + 1:]))
     short = digest[:10]
