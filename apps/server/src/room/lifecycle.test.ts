@@ -438,6 +438,39 @@ describe('outside input to the room', () => {
     expect(fx.room.awakeCount).toBe(0);
   });
 
+  it('after a backwards advance activity is still stamped with the high-water time', () => {
+    const c = fx.character(1, 'Ann');
+    const { session } = fx.join(1, c.id);
+    fx.room.advance(100_000);
+    fx.room.advance(0);
+    session.receive(moveTo(150.25, 300, 0, 1));
+    fx.room.advance(219_999);
+    expect(fx.room.awakeCount).toBe(1);
+    fx.room.advance(220_000);
+    expect(fx.room.awakeCount).toBe(0);
+  });
+
+  it('an accepted RENAME restarts the 120 s idle timer', () => {
+    const c = fx.character(1, 'Ann');
+    const { session } = fx.join(1, c.id);
+    fx.room.advance(100_000);
+    session.receive(frame({ type: 'RENAME', name: 'Anna' }));
+    fx.room.advance(219_999);
+    expect(fx.room.awakeCount).toBe(1);
+    fx.room.advance(220_000);
+    expect(fx.room.awakeCount).toBe(0);
+  });
+
+  it('a wall clock that steps backwards never lowers the saved last_active_at of an awake character', () => {
+    const c = fx.character(1, 'Ann');
+    const { session } = fx.join(1, c.id);
+    const woke = fx.store.getCharacter(c.id)!.lastActiveAt;
+    fx.clock.set(woke - 3_600_000);
+    session.receive(moveTo(150.25, 300, 0, 1));
+    fx.room.advance(5_000);
+    expect(fx.store.getCharacter(c.id)!.lastActiveAt).toBe(woke);
+  });
+
   it('a huge forward jump sleeps everything once and does not throw', () => {
     const c = fx.character(1, 'Ann');
     fx.join(1, c.id);
