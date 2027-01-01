@@ -19,11 +19,14 @@ export async function runBlender(environment: BuildEnvironment, run: BlenderRun)
   );
   child.stdout.pipe(log, { end: false });
   child.stderr.pipe(log, { end: false });
-  const code = await new Promise<number | null>((resolve, reject) => {
-    child.on('error', reject);
-    child.on('close', resolve);
-  });
+  const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>(
+    (resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+    },
+  );
   log.end();
   await finished(log);
+  if (signal) throw new Error(`Blender was stopped by ${signal}; see ${run.logPath}`);
   if (code !== 0) throw new Error(`Blender exited with code ${code}; see ${run.logPath}`);
 }
