@@ -1,5 +1,6 @@
 import { loadavg } from 'node:os';
-import { performance } from 'node:perf_hooks';
+import { performance, PerformanceObserver } from 'node:perf_hooks';
+import { p99 } from './gates';
 
 export const WARMUP_TICKS = 100;
 export const MEASURED_TICKS = 600;
@@ -7,6 +8,8 @@ export const MEASURED_TICKS = 600;
 export interface TickRun {
   samples: number[];
   load: number;
+  // Milliseconds of garbage-collection pause inside each measured tick.
+  gc: number[];
 }
 
 // Times only `work` (the server's tick: advance plus flush). `before` (clock, bot frames in) and
@@ -20,15 +23,45 @@ export async function measureTicks(
 ): Promise<TickRun> {
   const load = loadavg()[0];
   const samples: number[] = [];
-  for (let i = 0; i < warmup + measured; i++) {
-    await before();
-    const start = performance.now();
-    work();
-    const took = performance.now() - start;
-    await after();
-    if (i >= warmup) samples.push(took);
+  const gc: number[] = [];
+  const observer = new PerformanceObserver(() => undefined);
+  observer.observe({ entryTypes: ['gc'] });
+  try {
+    for (let i = 0; i < warmup + measured; i++) {
+      await before();
+      observer.takeRecords();
+      const start = performance.now();
+      work();
+      const took = performance.now() - start;
+      const pauses = observer.takeRecords().filter((entry) => entry.startTime >= start);
+      await after();
+      if (i >= warmup) {
+        samples.push(took);
+        gc.push(pauses.reduce((sum, entry) => sum + entry.duration, 0));
+      }
+    }
+  } finally {
+    observer.disconnect();
   }
-  return { samples, load };
+  return { samples, load, gc };
+}
+
+export function p50(samples: readonly number[]): number {
+  const sorted = [...samples].sort((a, b) => a - b);
+  return sorted[Math.ceil(0.5 * sorted.length) - 1];
+}
+
+// One line for the CI log: where the tick time goes (totals, the advance part, GC inside ticks).
+export function describeTicks(
+  samples: readonly number[],
+  advance: readonly number[],
+  gc: readonly number[],
+): string {
+  const flush = samples.map((total, i) => total - (advance[i] ?? 0));
+  const fmt = (values: readonly number[]): string =>
+    `p50 ${p50(values).toFixed(3)} p99 ${p99(values).toFixed(3)}`;
+  const gcTicks = gc.filter((ms) => ms > 0).length;
+  return `tick [${fmt(samples)}] advance [${fmt(advance)}] flush [${fmt(flush)}] gc in ${gcTicks} ticks (${gc.reduce((a, b) => a + b, 0).toFixed(2)} ms)`;
 }
 
 // Waits (polling) until the one-minute load average is below `max`, for at most `timeoutMs`.

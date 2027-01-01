@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  describeTicks,
   MEASURED_TICKS,
   measureTicks,
   p99,
@@ -22,12 +23,25 @@ afterEach(async () => {
   sim = undefined;
 });
 
-async function measureSwarm(): Promise<{ samples: number[]; load: number }> {
+async function measureSwarm(): Promise<{
+  samples: number[];
+  load: number;
+  advance: number[];
+  gc: number[];
+}> {
   sim = await Sim.start({ bots: 100, walk: true });
   await sim.connectAll();
   await sim.joinAll();
   await sim.run(12_000);
   const s = sim;
+  const room = s.fx.app.room;
+  const real = room.advance.bind(room);
+  const advance: number[] = [];
+  room.advance = (now: number): void => {
+    const start = performance.now();
+    real(now);
+    advance.push(performance.now() - start);
+  };
   const run = await measureTicks(
     () => s.pre(),
     () => s.work(),
@@ -35,7 +49,7 @@ async function measureSwarm(): Promise<{ samples: number[]; load: number }> {
   );
   await sim.stop();
   sim = undefined;
-  return run;
+  return { ...run, advance: advance.slice(-MEASURED_TICKS) };
 }
 
 describe('tick time gate', () => {
@@ -47,9 +61,11 @@ describe('tick time gate', () => {
     const results: string[] = [];
     let failures: string[] = [];
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const { samples, load: at } = await measureSwarm();
+      const { samples, load: at, advance, gc } = await measureSwarm();
       failures = tickTimeFailures(samples, MEASURED_TICKS);
-      results.push(`run ${attempt}: p99 ${p99(samples).toFixed(3)} ms, load ${at.toFixed(2)}`);
+      results.push(
+        `run ${attempt}: p99 ${p99(samples).toFixed(3)} ms, load ${at.toFixed(2)}, ${describeTicks(samples, advance, gc)}`,
+      );
       if (failures.length === 0) break;
     }
     console.log(
