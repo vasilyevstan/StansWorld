@@ -123,6 +123,44 @@ describe('spawnPosition', () => {
     expect(seen.size).toBeGreaterThan(250);
   });
 
+  it('stays exactly 2 to 4 m from the capsule on the wire grid near the world edges', () => {
+    const max = 1023.984375;
+    const capsules = [
+      { x: 0, z: 0 },
+      { x: max, z: max },
+      { x: 0, z: max },
+      { x: max, z: 0 },
+      { x: 0, z: 300 },
+      { x: max, z: 300 },
+      { x: 512, z: 0 },
+      { x: 512, z: max },
+      { x: 1, z: 1 },
+      { x: max - 1, z: max - 1 },
+      { x: 1, z: 700 },
+      { x: max - 1, z: 700 },
+      { x: 700, z: 1 },
+      { x: 700, z: max - 1 },
+      { x: 512, z: 300 },
+    ];
+    const ids = [...Array.from({ length: 4096 }, (_, i) => i), 2 ** 32, 2 ** 40 + 7];
+    ids.push(Number.MAX_SAFE_INTEGER);
+    for (const capsule of capsules) {
+      for (const id of ids) {
+        const p = spawnPosition(world, capsule, id);
+        const r = Math.hypot(p.x - capsule.x, p.z - capsule.z);
+        expect(r >= 2 && r <= 4, `capsule ${capsule.x},${capsule.z} id ${id} r ${r}`).toBe(true);
+        expect((p.x * 64) % 1 === 0 && (p.z * 64) % 1 === 0).toBe(true);
+        expect(isWalkable(world, p.x, p.z)).toBe(true);
+        expect(spawnPosition(world, capsule, id)).toEqual(p);
+      }
+    }
+  });
+
+  it('throws no_walkable when every candidate on the ring is blocked', () => {
+    const blocked = worldWith([], [{ kind: 'circle', x: 600, z: 700, radius: 6 }]);
+    expect(() => spawnPosition(blocked, { x: 600, z: 700 }, 5)).toThrow(WorldError);
+  });
+
   it('still lands on a walkable cell when part of the ring is blocked', () => {
     const wallSide = { x: 203, z: 250 };
     for (let id = 0; id < 100; id++) {

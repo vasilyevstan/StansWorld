@@ -1,7 +1,7 @@
 import { dequantise, quantise } from '@stansworld/protocol';
 import { WorldError } from './errors';
 import { NAV_CELL_M, NAV_SIZE } from './formats';
-import { isWalkable, type World } from './sample';
+import { insideWorld, isWalkable, type World } from './sample';
 
 export interface Point {
   x: number;
@@ -70,8 +70,9 @@ function mix32(v: number): number {
   return h >>> 0;
 }
 
-// A deterministic spot 2 to 4 m from the capsule, on the 1/64 m wire grid, on a walkable point.
-// The id picks an angle and a radius; a blocked spot tries the next of 16 evenly spaced angles.
+// A deterministic spot 2 to 4 m from the capsule (measured after snapping), on the 1/64 m wire grid,
+// on a walkable point. The id picks an angle and a radius; a candidate outside the world, off the
+// ring after snapping or not walkable gives way to the next of 16 evenly spaced angles.
 export function spawnPosition(world: World, capsule: Point, characterId: number): Point {
   checkPoint(capsule);
   if (!Number.isSafeInteger(characterId) || characterId < 0) {
@@ -85,8 +86,14 @@ export function spawnPosition(world: World, capsule: Point, characterId: number)
     (mix32(lo + 0x7f4a7c15 + hi) / 2 ** 32) * (SPAWN_RING_MAX_M - SPAWN_RING_MIN_M);
   for (let i = 0; i < SPAWN_ANGLE_TRIES; i++) {
     const angle = angle0 + (i * 2 * Math.PI) / SPAWN_ANGLE_TRIES;
-    const x = dequantise(quantise(capsule.x + Math.cos(angle) * radius));
-    const z = dequantise(quantise(capsule.z + Math.sin(angle) * radius));
+    const rawX = capsule.x + Math.cos(angle) * radius;
+    const rawZ = capsule.z + Math.sin(angle) * radius;
+    // quantise clamps, so a candidate outside the world is skipped rather than snapped.
+    if (!insideWorld(rawX, rawZ)) continue;
+    const x = dequantise(quantise(rawX));
+    const z = dequantise(quantise(rawZ));
+    const snapped = Math.hypot(x - capsule.x, z - capsule.z);
+    if (snapped < SPAWN_RING_MIN_M || snapped > SPAWN_RING_MAX_M) continue;
     if (isWalkable(world, x, z)) return { x, z };
   }
   throw new WorldError('no_walkable', 'no walkable spot in the spawn ring');
