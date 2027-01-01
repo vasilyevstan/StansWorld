@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'node:net';
-import WebSocket from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { dequantise, quantise, type ServerMessage } from '@stansworld/protocol';
 import { lookCode, ORIGIN } from './harness';
 import { startWs, rawUpgrade, tryUpgrade, type WsClient, type WsFixture } from './ws-harness';
@@ -66,6 +66,40 @@ describe('the upgrade path contains its faults', () => {
     await fx.wait(() => fx.logs.some((l) => l.includes('room down')), 'the failure to be logged');
     expect(close).toHaveBeenCalledWith(1011);
     expect(fx.app.net.inspect()).toEqual([]);
+  });
+});
+
+describe('the upgrade backstop', () => {
+  it('a throw before the 101 answers 500 and the server goes on', async () => {
+    const { client, ids } = await fx.player('Ada');
+    vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementationOnce(() => {
+      throw new Error('handshake blew up');
+    });
+    expect(await tryUpgrade(fx.port, { origin: ORIGIN, cookie: client.cookie })).toEqual({
+      status: 500,
+    });
+    expect(fx.logs.some((l) => l.includes('upgrade failed: handshake blew up'))).toBe(true);
+    expect(await health()).toBe(200);
+    await join(await fx.connect(client), ids[0]);
+  });
+
+  it('a throw after the 101 destroys the socket and never writes HTTP into it', async () => {
+    const { client, ids } = await fx.player('Ada');
+    const real = WebSocketServer.prototype.handleUpgrade;
+    vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementationOnce(function (
+      this: WebSocketServer,
+      ...args: Parameters<typeof real>
+    ) {
+      real.apply(this, args);
+      throw new Error('late blow up');
+    });
+    const broken = await fx.connect(client);
+    await fx.wait(() => broken.closed, 'the socket to be destroyed');
+    // An HTTP status line written into the upgraded stream would make the client close with 1002.
+    expect(broken.closeCode).toBe(1006);
+    expect(fx.logs.some((l) => l.includes('upgrade failed: late blow up'))).toBe(true);
+    expect(await health()).toBe(200);
+    await join(await fx.connect(client), ids[0]);
   });
 });
 
