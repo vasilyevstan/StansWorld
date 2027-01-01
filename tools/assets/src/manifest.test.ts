@@ -182,6 +182,11 @@ describe('parseManifest', () => {
       /\.coverage must be three numbers/,
     ],
     [
+      'coverage that is a three-letter string',
+      (raw) => void (first(raw.textures).coverage = 'abc'),
+      /\.coverage must be three numbers/,
+    ],
+    [
       'a pack with an unknown key',
       (raw) => void (first(raw.packs).extra = 1),
       /has an unknown key "extra"/,
@@ -237,6 +242,14 @@ describe('parseManifest', () => {
     expect(
       parseManifest(JSON.stringify(raw)).packs['characters/test.gltf'].density[0].band,
     ).toBeNull();
+  });
+
+  it.each(['lodH', 'lod0', 'lod1', 'lod2'])('accepts %s as a density band', async (band) => {
+    const { manifest } = await committed();
+    const raw = JSON.parse(serialiseManifest(manifest)) as Raw;
+    density(raw).band = band;
+    const parsed = parseManifest(JSON.stringify(raw));
+    expect(parsed.packs['characters/test.gltf'].density[0].band).toBe(band);
   });
 
   it('rejects a number that overflows to infinity', async () => {
