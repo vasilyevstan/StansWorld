@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { encodeServerFrame, type ServerMessage } from '@stansworld/protocol';
+import { encodeServerFrame, quantise, type ServerMessage } from '@stansworld/protocol';
 import { createTestWorld } from '@stansworld/world';
 import { TestClock } from '../clock';
 import { CharacterState } from '../store';
@@ -213,7 +213,11 @@ describe('R6-2 F26 a second encoder fault cannot wedge the drain', () => {
     throw new Error('the encoder accepted a message it must refuse');
   };
 
-  const setup = (poisoned: ServerMessage[], withConnect: boolean) => {
+  const setup = (
+    poisoned: ServerMessage[],
+    withConnect: boolean,
+    onLateClose?: (handles: Handle[]) => void,
+  ) => {
     const forgotten: number[][] = [];
     const holder: { handles: Handle[]; late?: Handle } = { handles: [] };
     build({
@@ -223,7 +227,10 @@ describe('R6-2 F26 a second encoder fault cannot wedge the drain', () => {
           onMove: () => {
             poisoned.forEach((m, i) => holder.handles[i + 1].session.queue(m));
             holder.handles[3].session.queue({ type: 'PONG', t: 7, serverTime: 8 });
-            if (withConnect) holder.late = fx.connect(5);
+            if (withConnect) {
+              holder.late = fx.connect(5);
+              holder.late.sink.onClose = () => onLateClose?.(holder.handles);
+            }
           },
         },
       },
@@ -267,6 +274,43 @@ describe('R6-2 F26 a second encoder fault cannot wedge the drain', () => {
     expect(holder.late!.session.state).toBe('closed');
     expect(holder.late!.sink.closed).toBe(1);
     expect(fx.room.registeredSessions.has(holder.late!.session)).toBe(false);
+  });
+
+  it('a second fault raised while the queue is disposed is logged; the first reaches the caller', () => {
+    const { holder } = setup([poisonA], true, (handles) => handles[2].session.queue(poisonB));
+    expect((move(holder) as Error).message).toBe(errorOf(poisonA));
+    expect(fx.logs.some((l) => l.includes('second fault') && l.includes(errorOf(poisonB)))).toBe(
+      true,
+    );
+    expect(holder.late!.sink.closed).toBe(1);
+  });
+
+  it('an encoder fault wins over the operation’s own error', () => {
+    const { holder } = setup([poisonA], false);
+    const real = fx.store.sleepCharacter;
+    fx.store.sleepCharacter = () => {
+      throw new Error('disk says no');
+    };
+    const both = frame(
+      { type: 'MOVE', x: quantise(150.25), z: quantise(300), heading: 0, state: 1 },
+      { type: 'SLEEP' },
+    );
+    const error = thrown(() => holder.handles[0].session.receive(both)) as Error;
+    fx.store.sleepCharacter = real;
+    expect(error.message).toBe(errorOf(poisonA));
+  });
+
+  it('an encoder fault raised while the capped queue is disposed wins over reentry_limit', () => {
+    build();
+    const trigger = fx.join(1, fx.character(1, 'Ann').id);
+    const b = fx.join(2, fx.character(2, 'Bob').id);
+    armCap(trigger, () => {
+      const late = fx.connect(5);
+      late.sink.onClose = () => b.session.queue(poisonA);
+    });
+    const error = thrown(() => trigger.session.receive(ping(1000))) as Error;
+    expect(error).not.toBeInstanceOf(RoomError);
+    expect(error.message).toBe(errorOf(poisonA));
   });
 });
 
