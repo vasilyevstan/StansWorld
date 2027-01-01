@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { type Stats, constants } from 'node:fs';
-import { copyFile, lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { diskReader, listFiles } from './files';
+import { diskReader, listFiles, readRegular } from './files';
 import type { PackCheck } from './format';
 import {
   type BuildRecord,
@@ -211,17 +211,31 @@ export function judgeRuntimeFolder(folder: RuntimeFolder, valid: boolean): strin
   return findings;
 }
 
-async function copyFileInto(from: string, to: string, file: string): Promise<void> {
+/**
+ * Copy `file` from `from` into `to`. The file is read as `readRegular` reads it, through the open
+ * file and without waiting, so a named pipe that took its place after its folder was listed is
+ * refused by name instead of holding the build for ever. A `wx` copy is a new file and writes
+ * through nothing that is already there, a link included; `w` replaces what is there.
+ */
+async function copyRegular(
+  from: string,
+  to: string,
+  file: string,
+  flag: 'w' | 'wx',
+): Promise<void> {
+  let bytes: Uint8Array;
+  try {
+    bytes = await readRegular(path.join(from, file));
+  } catch (error) {
+    throw new ReleaseError(`${file} cannot be copied (${reason(error)})`, { cause: error });
+  }
   await mkdir(path.dirname(path.join(to, file)), { recursive: true });
-  await copyFile(path.join(from, file), path.join(to, file));
+  await writeFile(path.join(to, file), bytes, { flag });
 }
 
 /** Copy `files` into a folder that holds none of them, as fresh files: nothing existing is ever written through. */
 async function copyFresh(from: string, to: string, files: readonly string[]): Promise<void> {
-  for (const file of files) {
-    await mkdir(path.dirname(path.join(to, file)), { recursive: true });
-    await copyFile(path.join(from, file), path.join(to, file), constants.COPYFILE_EXCL);
-  }
+  for (const file of files) await copyRegular(from, to, file, 'wx');
 }
 
 export interface Assembly {
@@ -272,7 +286,7 @@ export async function assembleTree(options: {
   await requireEmptyTree(tree);
   const { manifest, obsolete } = mergePack(inherited?.manifest ?? emptyManifest(), described);
   if (base && inherited) await copyFresh(base, tree, inherited.files);
-  for (const file of Object.keys(described.files)) await copyFileInto(out, tree, file);
+  for (const file of Object.keys(described.files)) await copyRegular(out, tree, file, 'w');
   for (const file of obsolete) await rm(path.join(tree, file), { force: true });
   await writeFile(path.join(tree, MANIFEST_NAME), serialiseManifest(manifest));
   return {

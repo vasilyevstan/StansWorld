@@ -18,7 +18,7 @@ function oddKind(stat: Stats): string {
  * without waiting and looked at before anything is read. What is neither a regular file nor a folder
  * is refused by name; a folder fails when it is read (EISDIR), as it always did.
  */
-async function readRegular(file: string): Promise<Uint8Array> {
+export async function readRegular(file: string): Promise<Uint8Array> {
   const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();

@@ -52,7 +52,9 @@ environment or starts anything.
   place. An entry of the runtime folder that cannot be read (a folder, a link to itself, a named
   pipe or a device where a file should be, a folder that cannot be listed) is a finding that names
   it, not an exception; a named pipe or a device is refused by name, without waiting for a writer
-  and without reading it as an empty file.
+  and without reading it as an empty file. The copies a build makes (the files of the runtime
+  folder, the new pack, the checked tree) read a file the same way, so one that is replaced by a
+  named pipe after its folder was listed is refused by name too, not waited for.
 - `npm run assets:verify [-- <target>]` (Blender, `ktx`, scratch folder) is G7: it builds twice and
   compares every hash, then damages copies of the result four ways (a flipped byte in a buffer, a
   missing texture, a stray file, a stray link to a buffer) and requires the checker to reject each.
@@ -246,6 +248,8 @@ in the M1b pull request: a deliberate change to it must make a test fail.
   assembled tree must be a new, empty folder and the runtime folder a real folder of regular files:
   a link where either should be is refused, so are links inside them, and a promotion copies into
   a fresh folder with exclusive writes, so no existing file, and no link, is ever written through.
+  Every copy reads its source through the open file, without waiting (`readRegular`): a named pipe
+  that takes the place of a listed file is refused by name, not waited for.
   The boundary is deliberately narrow: the tools trust the run folder they create and the
   repository's Blender scripts, and the folders above a root may be links. A root is resolved to a
   plain path before it is judged, because the file system follows a link that is spelled with a
