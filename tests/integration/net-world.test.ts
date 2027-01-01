@@ -271,6 +271,21 @@ describe('the session starts from nothing at WELCOME', () => {
     expect(fresh.client.view.players.size).toBe(0);
   });
 
+  it('HELLO on the same client object (sleep, then wake): the view is cleared, the hysteresis peer is not replayed', async () => {
+    const { ra } = await hysteresisPair();
+    ra.visibility.set(true);
+    await sim.advance(60_000);
+    await sim.until(() => ra.client.state.kind === 'asleep', 'Asleep');
+    ra.visibility.set(false);
+    ra.client.view.cells.set(255, { sleepers: new Map(), overflow: 3, seq: 0 });
+    ra.client.wake();
+    await sim.until(() => ra.client.state.kind === 'world', 'the world again');
+    await sim.step();
+    expect(ra.events.filter((e) => e.type === 'welcome')).toHaveLength(2);
+    expect(ra.client.view.cells.has(255)).toBe(false);
+    expect(ra.client.view.players.size).toBe(0);
+  });
+
   it('the view of one client object is cleared at WELCOME, whatever it held before', async () => {
     const { ra } = await hysteresisPair();
     const held = [...ra.client.view.cells.keys()];
