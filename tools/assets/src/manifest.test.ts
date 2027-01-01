@@ -1,4 +1,13 @@
-import { mkdtemp, readFile, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -468,6 +477,15 @@ describe('verifyFiles (the hash chain)', () => {
     await truncate(path.join(root, 'characters/test.bin'), 10);
     expect(await verifyFiles(root, manifest)).toEqual([
       'characters/test.bin is 10 bytes, the manifest says 64',
+      'characters/test.bin does not match its manifest hash',
+    ]);
+  });
+
+  it('notices a file with extra bytes by its size and its hash', async () => {
+    const { manifest } = await committed();
+    await appendFile(path.join(root, 'characters/test.bin'), 'x');
+    expect(await verifyFiles(root, manifest)).toEqual([
+      'characters/test.bin is 65 bytes, the manifest says 64',
       'characters/test.bin does not match its manifest hash',
     ]);
   });
