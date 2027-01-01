@@ -190,12 +190,17 @@ describe('runWatched', () => {
     expect(writers.tally.calls).toBe(atAnswer.calls);
   });
 
-  it('starts no attempt once the action has answered, even when the patience had not run out', async () => {
-    expect(await runWatched(pipe, async () => 'done', 300)).toEqual({
-      result: 'done',
-      waited: false,
-    });
-    await sleep(600);
+  it('starts no attempt before the patience has run out, nor after the action has answered', async () => {
+    const outcome = await runWatched(
+      pipe,
+      async () => {
+        await sleep(200);
+        return 'done';
+      },
+      500,
+    );
+    expect(outcome).toEqual({ result: 'done', waited: false });
+    await sleep(700);
     expect(vi.mocked(open)).not.toHaveBeenCalled();
   });
 
@@ -214,10 +219,19 @@ describe('runWatched', () => {
     expect(outcome).toEqual({ result: 'done', waited: false });
   });
 
-  it('counts a writer that connected even when closing it fails', async () => {
-    vi.mocked(open).mockImplementation(
-      async () => ({ ...connectedPipe, close: () => Promise.reject(new Error('EIO')) }) as never,
-    );
+  it('closes every writer it connected, and counts it even when closing fails', async () => {
+    let connected = 0;
+    let closed = 0;
+    vi.mocked(open).mockImplementation(async () => {
+      connected += 1;
+      return {
+        ...connectedPipe,
+        close: () => {
+          closed += 1;
+          return Promise.reject(new Error('EIO'));
+        },
+      } as never;
+    });
     const outcome = await runWatched(
       pipe,
       async () => {
@@ -227,6 +241,26 @@ describe('runWatched', () => {
       100,
     );
     expect(outcome).toEqual({ result: 'done', waited: true });
+    expect(connected).toBeGreaterThan(0);
+    expect(closed).toBe(connected);
+  });
+
+  it('does not let an attempt that fails be seen, even when the action answers while it is failing', async () => {
+    vi.mocked(open).mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          setTimeout(() => reject(Object.assign(new Error('ENXIO'), { code: 'ENXIO' })), 400);
+        }) as never,
+    );
+    const outcome = await runWatched(
+      pipe,
+      async () => {
+        await sleep(300);
+        return 'done';
+      },
+      100,
+    );
+    expect(outcome).toEqual({ result: 'done', waited: false });
   });
 
   it('keeps trying: a reader that starts waiting after the first attempts found nobody is freed too', async () => {
