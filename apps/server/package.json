@@ -8,9 +8,11 @@
   "dependencies": {
     "@stansworld/characters": "*",
     "@stansworld/protocol": "*",
-    "@stansworld/world": "*"
+    "@stansworld/world": "*",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@types/ws": "^8.18.2",
     "tsx": "^4.23.18"
   }
 }

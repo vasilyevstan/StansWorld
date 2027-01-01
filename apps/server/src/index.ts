@@ -8,7 +8,9 @@ import { readConfig } from './config';
 const config = readConfig();
 const { host, port } = config;
 
-const dataDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../data');
+const dataDir = process.env.DATA_DIR?.trim()
+  ? resolve(process.env.DATA_DIR)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../../data');
 mkdirSync(dataDir, { recursive: true });
 const { server, stop } = compose({
   config,

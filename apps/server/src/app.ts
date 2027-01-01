@@ -19,6 +19,7 @@ export interface AppDeps {
   // Shared with the WebSocket layer so HTTP and socket edits draw on the same buckets.
   limiters?: Limiters;
   spawn?: SpawnFor;
+  onCharacterChanged?: (id: number) => void;
   log?: (message: string) => void;
 }
 
@@ -42,6 +43,7 @@ export function createApp(deps?: AppDeps): Server {
     ttlMs: deps.ttlMs,
     limiters: deps.limiters ?? createLimiters(),
     spawn: deps.spawn ?? defaultSpawn,
+    onCharacterChanged: deps.onCharacterChanged,
     log: deps.log ?? console.log,
   };
   return createServer((req, res) => {
@@ -60,6 +62,14 @@ export function createApp(deps?: AppDeps): Server {
       if (!api || !(await handleApi(req, res, path, api))) {
         sendJson(res, 404, { error: 'not_found' });
       }
-    })();
+    })().catch(() => {
+      // Whatever failed, the request must end: answer 500 if nothing was sent, else cut it.
+      try {
+        if (res.headersSent) res.destroy();
+        else sendJson(res, 500, { error: 'internal' });
+      } catch {
+        res.destroy();
+      }
+    });
   });
 }

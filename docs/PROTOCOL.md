@@ -248,9 +248,20 @@ limits, the session rules or whether a name or look is acceptable; the server do
   knew and rebuilds from the resend. A takeover or RESUME starts a fresh AOI (ENTER only within 2
   cells), so a peer the old socket kept by hysteresis appears when it comes within 2 cells.
 
+## Transport rules (M2a-3c)
+
+- One WebSocket per session at `/ws`; client frames are binary, at most 256 B (a text frame or a
+  longer frame closes the socket). The server sends one binary frame per tick and socket, only when
+  it has something to say; a frame is at most 65,535 B. Exception: when one tick's messages exceed
+  that, they are split between whole messages into several frames (a message is never cut).
+- A socket silent for 45 s (no binary frame) is terminated. A socket whose unsent bytes pass 16 KiB
+  gets position updates as the latest position per slot after the drain, lifecycle records first;
+  past 256 KiB pending it is terminated.
+
 ## Targets for M2
 
-These are budgets to be measured in M2a-3b to 3d. None is measured by the room PR (3a).
+These are budgets to be measured in M2a-3b to 3d. None is measured by the room PR (3a). The net
+layer (3c) adds the transport rules above; its bandwidth and tick-time gates are 3d.
 
 | Case                            | Budget     |
 | ------------------------------- | ---------- |
