@@ -181,6 +181,23 @@ describe('R6-1 F25 disposal is one bounded pass and nothing joins the queue whil
     });
   }
 
+  it('a normal exit runs no extra flush: a chain of closes past the settle bound ends on the next call', () => {
+    build();
+    const trigger = fx.join(1, fx.character(1, 'Ann').id);
+    const chain: Handle[] = [];
+    for (let i = 0; i < 150; i++) {
+      const handle = fx.connect(2);
+      if (i > 0) handle.sink.onClose = () => chain[i - 1].session.terminate('quiet');
+      chain.push(handle);
+    }
+    chain[149].session.terminate('quiet');
+    trigger.session.receive(ping(1));
+    expect(chain.filter((h) => h.sink.closed === 1)).toHaveLength(MAX_SETTLE_PASSES);
+    trigger.session.receive(ping(2));
+    expect(chain.every((h) => h.sink.closed === 1)).toBe(true);
+    expect(fx.room.registeredSessions.size).toBe(1);
+  });
+
   it('arguments are still validated while the queue is disposed', () => {
     build();
     const ann = fx.character(1, 'Ann');
