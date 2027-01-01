@@ -121,15 +121,20 @@ export class Presence {
     };
     for (const viewer of this.viewing.values()) {
       const movers: Mover[] = [];
+      let ascending = true;
       for (const [subject, shown] of viewer.known) {
         const now = shownOfId(subject);
         if (!now) continue;
         if (same(shown, now)) continue;
         viewer.known.set(subject, now);
-        movers.push({ slot: now.slot, x: now.x, z: now.z, heading: now.heading, state: now.state });
+        // Shown is a Mover and is never mutated, so every viewer shares the one object.
+        if (ascending && movers.length > 0 && movers[movers.length - 1]!.slot > now.slot) {
+          ascending = false;
+        }
+        movers.push(now);
       }
       if (movers.length === 0) continue;
-      movers.sort((a, b) => a.slot - b.slot);
+      if (!ascending) movers.sort((a, b) => a.slot - b.slot);
       viewer.session.queue({ type: 'UPDATE', tick: stamp, movers });
     }
   }
