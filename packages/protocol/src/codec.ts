@@ -169,7 +169,7 @@ class Writer {
 
   u8(value: number, what = 'u8'): void {
     // An integer 0..255 is its own low byte; anything else takes the slow path and throws.
-    if (value !== (value & 0xff)) this.uint(value, 0xff, what);
+    if (typeof value !== 'number' || value !== (value & 0xff)) this.uint(value, 0xff, what);
     this.byte(value);
   }
 

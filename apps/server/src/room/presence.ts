@@ -127,7 +127,7 @@ export class Presence {
         if (!now) continue;
         if (same(shown, now)) continue;
         viewer.known.set(subject, now);
-        // Shown is a Mover and is never mutated, so every viewer shares the one object.
+        // Shown is frozen, so every viewer shares the one object and no write can reach another.
         if (ascending && movers.length > 0 && movers[movers.length - 1]!.slot > now.slot) {
           ascending = false;
         }
@@ -148,13 +148,13 @@ export class Presence {
     const { character } = entry;
     const { x, z, heading } = character.validator.authority;
     const idle = this.options.mono() - entry.lastMoveMono >= IDLE_AFTER_MS;
-    return {
+    return Object.freeze({
       slot: character.slot,
       x,
       z,
       heading,
       state: idle ? 0 : character.motion,
-    };
+    });
   }
 
   // A row whose id or revision the wire cannot carry (only a poisoned store reaches it) is never
