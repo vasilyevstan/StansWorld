@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 // rest of the integration suite: the file is excluded from one step and is the only file of the other.
 
 const GATE = 'tests/integration/bot-tick-time.test.ts';
+const EXACT = `test:integration is not exactly \`vitest run tests/integration --exclude ${GATE}\``;
 
 export function splitProblems(scripts: Record<string, string>): string[] {
   const problems: string[] = [];
@@ -34,16 +35,35 @@ describe('the tick gate runs alone', () => {
     expect(splitProblems(scripts)).toEqual([]);
   });
 
-  it('NEGATIVE: the gate in both steps, or in neither, is refused', () => {
+  it('NEGATIVE: the gate in both steps, in neither, or a weak exclusion is refused', () => {
     const good = {
+      test: 'vitest run packages apps tools',
       'test:integration': `vitest run tests/integration --exclude ${GATE}`,
       'test:tickgate': `vitest run ${GATE}`,
       check: 'npm test && npm run test:integration && npm run test:tickgate',
     };
     expect(splitProblems(good)).toEqual([]);
     expect(splitProblems({ ...good, 'test:integration': 'vitest run tests/integration' })).toEqual([
-      'the tick gate is not excluded from test:integration',
+      EXACT,
     ]);
+    // A typo in the excluded path leaves the gate in both steps.
+    expect(
+      splitProblems({
+        ...good,
+        'test:integration': `vitest run tests/integration --exclude ${GATE}x`,
+      }),
+    ).toEqual([EXACT]);
+    // A second exclusion hides another file from the first step.
+    expect(
+      splitProblems({
+        ...good,
+        'test:integration': `${good['test:integration']} --exclude tests/integration/bots.test.ts`,
+      }),
+    ).toEqual([EXACT]);
+    // The unit step naming tests/integration would run the gate beside other files.
+    expect(
+      splitProblems({ ...good, test: 'vitest run packages apps tools tests/integration' }),
+    ).toEqual(['the unit step (`test`) names tests/integration']);
     expect(splitProblems({ ...good, check: 'npm test && npm run test:integration' })).toEqual([
       'check does not run test:tickgate',
     ]);

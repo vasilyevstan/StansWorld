@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import type { ServerMessage } from '@stansworld/protocol';
 import {
   BANDS,
+  Bot,
   Meter,
   bandFailures,
+  healthFailures,
   idleFailures,
   moverFailures,
   movingUpFailures,
   sleeperFailures,
+  tickTimeFailures,
   type Band,
 } from '../../tools/bots';
 
@@ -213,5 +217,43 @@ describe('sleeperFailures', () => {
     expect(sleeperFailures(m.tally(T0, T0 + 1000), 0)).toEqual(['the bot sees no sleeper']);
     m.down({ t: T0 + 1, bytes: 1, types: ['CELL'], movers: [], ticks: [] });
     expect(sleeperFailures(m.tally(T0, T0 + 1000), 40)).toEqual(['1 B beyond the keep-alive']);
+  });
+});
+
+describe('tickTimeFailures: at most 5 ms at p99', () => {
+  const run = (high: number): number[] => [...Array(593).fill(1), ...Array(7).fill(high)];
+
+  it('exactly 5.000 ms passes and 5.001 fails (kills: p99 <= 5 made < 5, or 5 made 5.001)', () => {
+    expect(tickTimeFailures(run(5))).toEqual([]);
+    expect(tickTimeFailures(run(5.001))).toEqual([expect.stringContaining('over 5 ms')]);
+  });
+});
+
+describe('healthFailures', () => {
+  const bot = (): Bot => {
+    const b = new Bot({ url: 'ws://127.0.0.1:1/ws', headers: {}, characterId: 1 });
+    b.welcomeCount = 1;
+    return b;
+  };
+
+  it('a clean session has none', () => {
+    expect(healthFailures(bot())).toEqual([]);
+  });
+
+  it('a CORRECT received fails (kills: the CORRECT check dropped)', () => {
+    const b = bot();
+    b.corrects.push({ x: 1, z: 1 });
+    expect(healthFailures(b)).toEqual(['1 CORRECT received']);
+  });
+
+  it('UPDATE records for an unknown slot fail (kills: the unknown-slot check dropped)', () => {
+    const b = bot();
+    const update = {
+      type: 'UPDATE',
+      tick: 1,
+      movers: [{ slot: 9, x: 1, z: 1, heading: 0, state: 0 }],
+    };
+    b.world.apply(update as unknown as ServerMessage);
+    expect(healthFailures(b)).toEqual(['UPDATE records for unknown slots']);
   });
 });
