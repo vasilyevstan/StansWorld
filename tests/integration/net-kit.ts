@@ -250,7 +250,7 @@ let rigs = 0;
 // assertion after a bounded number of turns.
 export async function waitTurns(done: () => boolean, what: string): Promise<void> {
   for (let turns = 0; !done(); turns++) {
-    if (turns > 300_000) throw new Error(`gave up waiting for ${what}`);
+    if (turns > 50_000) throw new Error(`gave up waiting for ${what}`);
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
@@ -404,7 +404,7 @@ export class Sim {
     for (let turns = 0; ; turns++) {
       await new Promise<void>((resolve) => setImmediate(resolve));
       if (this.quiet()) return;
-      if (turns > 300_000) {
+      if (turns > 50_000) {
         throw new Error(
           `never quiet: server got ${this.serverReceived}, clients sent ${this.rigs
             .map((r) => r.io.sent)
