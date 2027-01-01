@@ -724,6 +724,22 @@ describe('a file that is replaced after its folder was listed', () => {
     }) as never);
   }
 
+  /** Opening `file` and reading it work, but closing it fails with `failure`, after it was closed. */
+  async function closeFails(file: string, failure: Error) {
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(open).mockImplementation((async (target: string, ...rest: [number]) => {
+      const handle = await actual.open(target, ...rest);
+      if (target === file) {
+        const close = handle.close.bind(handle);
+        handle.close = (async () => {
+          await close();
+          throw failure;
+        }) as never;
+      }
+      return handle;
+    }) as never);
+  }
+
   /** What opening `file` failed with, as the code under test received it. */
   function openRejection(file: string): unknown {
     const { calls, settledResults } = vi.mocked(open).mock;
@@ -847,6 +863,22 @@ describe('a file that is replaced after its folder was listed', () => {
     const readFailure = Object.assign(new Error('EACCES: the read failed'), { code: 'EACCES' });
     const closeFailure = Object.assign(new Error('EIO: the close failed'), { code: 'EIO' });
     await readFails(at('base', victim), readFailure, closeFailure);
+
+    const refused = assemble(built, at('out'), at('tree'), at('base'));
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(EIO/);
+    expect(await causeOf(refused)).toBe(closeFailure);
+    expect(await exists(at('tree', victim))).toBe(false);
+  });
+
+  // The file is closed in a `finally`, so a close that fails after a read that worked is refused
+  // too: the bytes that were read are not copied, and the error of the close is the cause.
+  it('is refused with the error of the close when the read through the open file worked and the close fails', async () => {
+    const old = await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const victim = binOf(old.pack);
+    const closeFailure = Object.assign(new Error('EIO: the close failed'), { code: 'EIO' });
+    await closeFails(at('base', victim), closeFailure);
 
     const refused = assemble(built, at('out'), at('tree'), at('base'));
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);

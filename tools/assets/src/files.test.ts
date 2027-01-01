@@ -245,14 +245,15 @@ describe('diskReader and the file it looked at', () => {
   );
 
   it('reports a file that cannot be closed instead of hiding it', async () => {
+    const closeFailure = Object.assign(new Error('EIO: the close failed'), { code: 'EIO' });
     await opening((handle) => {
       const close = handle.close;
       handle.close = async () => {
         await close();
-        throw new Error('close failed');
+        throw closeFailure;
       };
     });
-    await expect(diskReader(root)('a/z.bin')).rejects.toThrow('close failed');
+    await expect(diskReader(root)('a/z.bin')).rejects.toBe(closeFailure);
   });
 
   // The file is closed in a `finally`, so a close that fails after a read that failed is the error
@@ -271,6 +272,39 @@ describe('diskReader and the file it looked at', () => {
     });
     await expect(readRegular(path.join(root, 'a/z.bin'))).rejects.toBe(closeFailure);
   });
+
+  // The same holds wherever the look or the read went wrong first: a stat that fails, or a kind of
+  // file that is refused, and then a close that fails, end with the error of the close.
+  it.each<[string, (handle: Awaited<ReturnType<typeof open>>) => void]>([
+    [
+      'looking at it fails',
+      (handle) => {
+        handle.stat = (async () => {
+          throw new Error('stat failed');
+        }) as never;
+      },
+    ],
+    [
+      'it is refused as a kind of file',
+      (handle) => {
+        handle.stat = fakeStat();
+      },
+    ],
+  ])(
+    'fails with the error of the close when %s and then the close fails',
+    async (_when, refuse) => {
+      const closeFailure = Object.assign(new Error('EIO: the close failed'), { code: 'EIO' });
+      await opening((handle) => {
+        const close = handle.close;
+        refuse(handle);
+        handle.close = async () => {
+          await close();
+          throw closeFailure;
+        };
+      });
+      await expect(diskReader(root)('a/z.bin')).rejects.toBe(closeFailure);
+    },
+  );
 
   it('does not answer before the file is closed', async () => {
     let closeStarted: () => void = () => {};
