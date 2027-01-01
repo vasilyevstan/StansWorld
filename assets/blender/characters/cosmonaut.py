@@ -198,13 +198,16 @@ def arm_dir(s):
 HAND_ROLL = 35.0  # degrees about the forearm axis, modelled in the mesh (the rig and the A30 pose are unchanged)
 
 
-def roll_blocks(shape, first, origin, axis, s):
+LEGACY_HAND = False  # True rebuilds the round-4 hand (flat palm rolled 35 deg): the turntable gate's negative control
+
+
+def roll_blocks(shape, first, origin, axis, s, degrees=None):
     """Roll the vertex blocks added since `first` about the line through `origin` along `axis`; the sign turns the
     palm normal (-s, 0, 0) toward the front (-y), so the two hands are exact mirrors."""
     k = shapes.unit(axis)
     normal = np.array([-s, 0.0, 0.0])
     sign = 1.0 if np.dot(np.cross(k, normal), (0.0, -1.0, 0.0)) > 0 else -1.0
-    a = math.radians(HAND_ROLL) * sign
+    a = math.radians(HAND_ROLL if degrees is None else degrees) * sign
     for i in range(first, len(shape.verts)):
         v = shape.verts[i] - origin
         shape.verts[i] = origin + v * math.cos(a) + np.cross(k, v) * math.sin(a) + np.outer(v @ k, k) * (1 - math.cos(a))
@@ -250,7 +253,7 @@ def build_body(b):
         d = arm_dir(s)
         n_hand = len(sh.verts)
         ellipsoid(sh, wr + d * 0.020, (0.010, 0.022, 0.019), Hd(20), R(12), 'skin', 'hands', axes=frame_z(d))
-        roll_blocks(sh, n_hand, wr, d, s)  # rolled like the glove so it stays inside it
+        roll_blocks(sh, n_hand, wr, d, s, None if (LEGACY_HAND or b.level <= 1) else 0.0)  # rolled like the glove
         leg_n = 14 if s == 1 else 18
         hip, knee, ankle = (P[f'j{leg_n:02d}_thigh_{side}'][0], P[f'j{leg_n + 1:02d}_shin_{side}'][0],
                             P[f'j{leg_n + 2:02d}_foot_{side}'][0])
@@ -373,15 +376,18 @@ def build_suit_top(b):
         # a flat palm that ends at the knuckles; the thumb is short and thick and starts at the palm base.
         # The whole hand is modelled rolled HAND_ROLL degrees about the forearm axis (palm turned toward the front).
         n_sh, n_fg = len(sh.verts), len(fingers.verts)
-        ellipsoid(sh, wr + d * (0.024 if b.level else 0.022), (0.0175, 0.031, 0.027 if b.level else 0.036), S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
+        mitten = b.level >= 2 and not LEGACY_HAND  # lodH and lod0: a bulky rounded mitten, no flat plate
+        palm = ((0.044, (0.0235, 0.031, 0.044)) if mitten else
+                (0.024 if b.level else 0.022, (0.0175, 0.031, 0.027 if b.level else 0.036)))
+        ellipsoid(sh, wr + d * palm[0], palm[1], S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
         base = 44 if side == 'l' else 54
         inward = np.array([-s, 0.0, 0.0])
         t_root = wr + d * 0.006 + np.array([0.0, -0.022, 0.0]) + inward * 0.010
         t_tip = wr + d * 0.034 + np.array([0.0, -0.036, 0.0]) + inward * 0.012
-        capsule(fingers, t_root, t_tip, 0.0130, 0.0105, S(10), R(3), 'suit_main', 'hands', mid=1)
+        capsule(fingers, t_root, t_tip, 0.0130 * (1.15 if mitten else 1.0), 0.0105 * (1.15 if mitten else 1.0), S(10), R(3), 'suit_main', 'hands', mid=1)
         for i, fname in enumerate(('index', 'middle', 'ring', 'pinky'), start=1):
             a1, a2 = P[f'j{base + 2 * i:02d}_{fname}_1_{side}'], P[f'j{base + 2 * i + 1:02d}_{fname}_2_{side}']
-            r = 0.0098 if fname != 'pinky' else 0.0090
+            r = (0.0098 if fname != 'pinky' else 0.0090) * (1.2 if mitten else 1.0)
             root = a1[0] - d * 0.014
 
             def grow(q):
@@ -391,8 +397,9 @@ def build_suit_top(b):
             capsule(fingers, root, tip, r, r * (0.96 if b.level == 3 else 0.88), S(10), R(3), 'suit_main', 'hands', mid=1)
             if b.level == 3:
                 capsule(fingers, grow(a2[0]), grow(a2[1]), r * 0.96, r * 0.88, S(10), R(3), 'suit_main', 'hands', mid=1)
-        roll_blocks(sh, n_sh, wr, d, s)
-        roll_blocks(fingers, n_fg, wr, d, s)
+        angle = None if not mitten else 0.0
+        roll_blocks(sh, n_sh, wr, d, s, angle)
+        roll_blocks(fingers, n_fg, wr, d, s, angle)
     return out
 
 
@@ -998,21 +1005,23 @@ def build_character(bands=('lodH', 'lod0'), assets=None, suffix='', location=(0,
     return arm, objects, stats
 
 
-def left_hand_metrics(top):
+def hand_metrics(top, side):
+    """Turntable metrics of one hand (side +1 left, -1 right) from the suit top's 'hands' faces."""
     from lib import hand_gate as hg
     pts, tris, off = [], [], 0
     for name, sh in [('main', top.main)] + list(top.det.items()):
         if name not in ('main', 'fingers'):
             continue
         p, tg = sh.points(), np.array(sh.vtags)
-        m = (tg == 'hands') & (p[:, 0] > 0)
+        m = (tg == 'hands') & (p[:, 0] * side > 0)
         if not m.any():
             continue
         idx = np.cumsum(m) - 1
         tris += [tuple(int(idx[i]) + off for i in f) for f in sh.faces if all(m[i] for i in f)]
         off += int(m.sum())
         pts.append(p[m])
-    return hg.hand_metrics(np.vstack(pts), tris, rigspec.joint_positions()['j09_hand_l'][0], arm_dir(1))
+    wrist = rigspec.joint_positions()['j09_hand_l' if side == 1 else 'j13_hand_r'][0]
+    return hg.hand_metrics(np.vstack(pts), tris, wrist, arm_dir(side))
 
 
 def body_visibility_report(bands=('lod1', 'lod2')):
@@ -1098,10 +1107,23 @@ def shape_gate_report(bands=ALL_BANDS):
     rows = []
     for band in bands:
         parts = build_parts(band, ['body', 'top_01_cosmonaut_suit', 'bottom_01_cosmonaut_suit', 'hair_03_short'])
-        hm = left_hand_metrics(parts['top_01_cosmonaut_suit'])
-        bad = hg.check_hand(band, hm, hg.ROUND2[band])
-        print('HAND_GATE', band, ' '.join(f'{k}_mm={v * 1000:.1f}' for k, v in hm.items()), 'FAIL ' + '; '.join(bad) if bad else 'ok')
-        assert not bad, bad
+        for side, name in ((1, 'L'), (-1, 'R')):
+            if band == 'lod2' and side == -1:
+                continue  # lod2 keeps only the left limb of each region
+            hm = hand_metrics(parts['top_01_cosmonaut_suit'], side)
+            bad = hg.check_hand(band, hm)
+            print('HAND_GATE', hg.summary(band, name, hm), ('FAIL ' + '; '.join(bad)) if bad else ('ok' if band in hg.GATED else 'reported'))
+            assert not bad, bad
+            if band in hg.GATED:
+                global LEGACY_HAND
+                LEGACY_HAND = True
+                try:
+                    old = hand_metrics(build_parts(band, ['top_01_cosmonaut_suit'])['top_01_cosmonaut_suit'], side)
+                finally:
+                    LEGACY_HAND = False
+                oldbad = hg.check_hand(band, old)
+                print('HAND_GATE_CONTROL 4de3fa5', hg.summary(band, name, old), 'FAILS' if oldbad else 'PASSES')
+                assert oldbad, f'the 4de3fa5 hand passes the turntable gate at {band} {name}'
         suit = [parts[n].main.points() for n in ('top_01_cosmonaut_suit', 'bottom_01_cosmonaut_suit')]
         for n in ('top_01_cosmonaut_suit', 'bottom_01_cosmonaut_suit'):
             suit += [sh.points() for sh in parts[n].det.values()]
