@@ -38,6 +38,8 @@ export interface InterestOptions {
   mono(): number;
   wall(): number;
   log?: (message: string) => void;
+  // The PROFILE of a row for the push to clients that list an edited sleeper.
+  profileOf?(row: CharacterRow): ServerMessage | undefined;
 }
 
 // What one client has been told about one cell.
@@ -121,6 +123,16 @@ export class Interest {
     return sub ? [...sub.cells.keys()].sort((a, b) => a - b) : [];
   }
 
+  // Whether this viewer's client lists the sleeper in a cell it currently follows.
+  knows(viewerId: number, id: number): boolean {
+    const sub = this.subs.get(viewerId);
+    if (!sub) return false;
+    for (const state of sub.cells.values()) {
+      if (state.known.sleepers.some((s) => s.id === id)) return true;
+    }
+    return false;
+  }
+
   // A session now controls the character. A woken character stops being a sleeper first (viewers
   // are told), then the client gets its whole AOI.
   attach(viewer: Viewer, session: Session, kind: 'wake' | 'takeover'): void {
@@ -182,6 +194,22 @@ export class Interest {
     this.index.add(entry);
     if (before) this.markDirty(before.cell);
     this.markDirty(this.index.get(id)!.cell);
+    if (before && !expired && before.revision !== entry.revision) this.pushProfile(row);
+  }
+
+  // A listed sleeper's name or look changed: the clients that list it are sent the new PROFILE
+  // once (the next refresh at the same revision finds the index already current and sends nothing).
+  private pushProfile(row: CharacterRow): void {
+    const message = this.options.profileOf?.(row);
+    if (!message) return;
+    for (const sub of this.subs.values()) {
+      for (const state of sub.cells.values()) {
+        if (state.known.sleepers.some((s) => s.id === row.id)) {
+          sub.session.queue(message);
+          break;
+        }
+      }
+    }
   }
 
   // Resends the cells whose content changed and whose 10 s have passed.

@@ -1,5 +1,4 @@
 import { ByeReason, type ClientMessage } from '@stansworld/protocol';
-import { encodeAppearance, renderableAppearance } from '@stansworld/characters';
 import { isGone } from '../api/view';
 import type { AwakeCharacter } from './awake';
 import type { RoomCore } from './core';
@@ -55,22 +54,25 @@ export function ping(core: RoomCore, session: Session, t: number): void {
   session.queue({ type: 'PONG', t, serverTime: core.wall() });
 }
 
-// PROFILE_REQ: this stage serves the requester's own characters only (the viewer profile cache
-// comes with the next stage). Unknown, foreign, deleted and expired ids get no reply, and over
-// 4 requests per second the request is dropped.
-export function profileRequest(core: RoomCore, session: Session, message: Of<'PROFILE_REQ'>): void {
+// PROFILE_REQ: answered for the requester's own characters and for characters this client was told
+// about (an ENTER or a CELL listing, so the cache misses of its AOI). Unknown, foreign-and-unseen,
+// deleted and expired ids, and rows the wire cannot carry, get no reply; over 4 requests per second
+// the request is dropped.
+export function profileRequest(
+  core: RoomCore,
+  session: Session,
+  character: AwakeCharacter,
+  message: Of<'PROFILE_REQ'>,
+): void {
   if (!session.profileBucket.tryTake(1, core.mono())) return;
   const now = core.wall();
   for (const id of new Set(message.ids)) {
     const row = core.store.getCharacter(id);
-    if (!row || Buffer.compare(row.playerId, session.playerId) !== 0) continue;
+    if (!row) continue;
+    const own = Buffer.compare(row.playerId, session.playerId) === 0;
+    if (!own && !core.knows(character, id)) continue;
     if (isGone(row, now, core.config.ttlMs)) continue;
-    session.queue({
-      type: 'PROFILE',
-      id: row.id,
-      revision: row.revision,
-      name: row.name,
-      appearance: encodeAppearance(renderableAppearance(core.catalog, row.appearance)),
-    });
+    const profile = core.profileOf(row);
+    if (profile) session.queue(profile);
   }
 }

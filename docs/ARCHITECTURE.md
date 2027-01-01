@@ -210,7 +210,7 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   order differ solely in what a logger sees of a queue at the instant a failing hook logs (the
   room's own hook logs before presence has queued its SLEEP); ordinary sleep delivery is unchanged.
   Backpressure, tick framing
-  and the 256 KiB rule are 3c; profiles (PROFILE, size gates) are 3b-3.
+  and the 256 KiB rule are 3c.
 - **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
   WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
 - **Sleep order** (commit, then notify). Save position and `last_active_at`, state asleep; queue SLEEP
@@ -221,7 +221,12 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   where AOI cells, ENTER/LEAVE/UPDATE/SLEEP/FORGET and the viewer profile cache attach without
   touching the handlers; `room.forget(ids)` is the purge hook (awake ids are ignored);
   `spawnFor(id)` feeds `createApp`'s spawn provider; `worldHash` comes from the room's world.
-  `PROFILE_REQ` serves only the requester's own characters until the cache exists.
+  `PROFILE_REQ` is answered for the requester's own characters and for characters the session was
+  told about (`RoomCore.knows`: presence `known` or a listed CELL record); rows the wire cannot
+  carry are built by `createProfileBuilder` (trial encoding, logged once, never thrown), so an
+  unencodable revision is saved but neither echoed nor pushed. The PROFILE push to viewers goes
+  through `RoomCore.viewersOf` (awake edits) and `Interest.changed` (listed sleepers, once per
+  revision because the index is already current on the second refresh).
 - **Sharing with HTTP.** The room and the API take the same `Limiters`, so the appearance (4/s) and
   rename (1 per 10 s) buckets are one budget per player. An awake character cannot be edited or
   deleted over HTTP (409).

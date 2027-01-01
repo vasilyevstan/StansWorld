@@ -25,6 +25,7 @@ import { ClockError, describeError, RoomError } from './errors';
 import { appearance, rename } from './edits';
 import { Interest } from './interest';
 import { Presence } from './presence';
+import { createProfileBuilder } from './profiles';
 import { join } from './join';
 import { move, ping, profileRequest } from './play';
 import {
@@ -116,6 +117,7 @@ export class Room implements SessionHost {
   // Which sleepers each client is told about (CELL, CELL_DROP, FORGET); fed by the hooks below.
   private readonly interest: Interest;
   private readonly presence: Presence;
+  private readonly profileOf: RoomCore['profileOf'];
   private highMono = 0;
   private cur: Sample;
   private lastGood: Sample;
@@ -153,7 +155,9 @@ export class Room implements SessionHost {
     if (!Number.isInteger(worldEpochMs) || worldEpochMs < 0 || worldEpochMs > U48_MAX) {
       throw new RoomError('bad_config', `world epoch ${describeError(worldEpochMs)} is not a u48`);
     }
+    this.profileOf = createProfileBuilder(this.catalog, this.log);
     this.interest = new Interest({
+      profileOf: this.profileOf,
       store: this.store,
       ttlMs: this.config.ttlMs,
       mono: () => this.cur.mono,
@@ -191,6 +195,10 @@ export class Room implements SessionHost {
           this.log(`room: presence moved failed: ${describeError(error)}`);
         }
       },
+      profileOf: this.profileOf,
+      knows: (viewer, id) =>
+        this.presence.knows(viewer.id, id) || this.interest.knows(viewer.id, id),
+      viewersOf: (id) => this.presence.viewersOf(id),
       sleepIfDue: (character) => this.sleepIfDue(character),
     });
   }
@@ -578,7 +586,7 @@ export class Room implements SessionHost {
         rename(this.core, session, character, message);
         break;
       case 'PROFILE_REQ':
-        profileRequest(this.core, session, message);
+        profileRequest(this.core, session, character, message);
         break;
       case 'PING':
         ping(this.core, session, message.t);

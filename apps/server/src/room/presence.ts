@@ -47,6 +47,20 @@ export class Presence {
 
   constructor(private readonly options: PresenceOptions) {}
 
+  // Whether this viewer's client has been told about the awake player and not yet told it left.
+  knows(viewerId: number, id: number): boolean {
+    return this.viewing.get(viewerId)?.known.has(id) ?? false;
+  }
+
+  // The sessions whose clients currently see the awake player.
+  viewersOf(id: number): Session[] {
+    const sessions: Session[] = [];
+    for (const viewer of this.viewing.values()) {
+      if (viewer.known.has(id)) sessions.push(viewer.session);
+    }
+    return sessions;
+  }
+
   attach(character: AwakeCharacter, session: Session, kind: 'wake' | 'takeover'): void {
     if (kind === 'wake') {
       const row = this.options.store.getCharacter(character.id);

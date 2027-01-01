@@ -1,4 +1,4 @@
-import { decodeAppearance, encodeAppearance, renderableAppearance } from '@stansworld/characters';
+import { decodeAppearance, encodeAppearance } from '@stansworld/characters';
 import { ByeReason, RejectReason, type ClientMessage } from '@stansworld/protocol';
 import type { CharacterRow } from '../store';
 import type { AwakeCharacter } from './awake';
@@ -43,13 +43,15 @@ function commit(
   character.lastActiveAt = activeAt;
   character.lastActivityMono = mono;
   character.dirty = true;
-  session.queue({
-    type: 'PROFILE',
-    id: row.id,
-    revision: row.revision,
-    name: row.name,
-    appearance: encodeAppearance(renderableAppearance(core.catalog, row.appearance)),
-  });
+  // An unencodable row (only a poisoned store reaches it) is saved but not announced: the editor
+  // gets no echo and nobody a push, and the room never throws out of the operation.
+  const profile = core.profileOf(row);
+  if (profile) {
+    session.queue(profile);
+    if (row.revision !== current.revision) {
+      for (const viewer of core.viewersOf(character.id)) viewer.queue(profile);
+    }
+  }
   if (row.revision !== current.revision) core.listener.onProfile?.(character, row.revision);
   return true;
 }

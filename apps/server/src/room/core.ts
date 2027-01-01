@@ -1,9 +1,10 @@
 import type { Catalog, NameFilter } from '@stansworld/characters';
 import type { Clock } from '../clock';
 import type { Limiters } from '../rateLimit';
-import type { Store } from '../store';
+import type { CharacterRow, Store } from '../store';
 import type { AwakeCharacter, RoomListener } from './awake';
 import type { RoomConfig } from './config';
+import type { ProfileMessage } from './profiles';
 import type { Session } from './session';
 import type { RoomWorld } from './world';
 
@@ -38,6 +39,12 @@ export interface RoomCore {
   markActive(character: AwakeCharacter, mono: number): void;
   // An accepted MOVE, changed or repeated: presence's idle clock and cell follow it. Guarded.
   moveAccepted(character: AwakeCharacter): void;
+  // The PROFILE of a stored row, or undefined (logged once) when the wire cannot carry it.
+  profileOf(row: CharacterRow): ProfileMessage | undefined;
+  // Whether this session's client was told about the character (ENTER or a CELL listing).
+  knows(viewer: AwakeCharacter, id: number): boolean;
+  // The sessions whose clients see the awake character (it was announced to them with ENTER).
+  viewersOf(id: number): Session[];
   // Puts a character to sleep when its one applicable deadline (grace without a socket, else idle)
   // has passed at the current sample.
   sleepIfDue(character: AwakeCharacter): void;
