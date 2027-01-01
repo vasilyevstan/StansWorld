@@ -29,7 +29,7 @@ DISTANCES = {'close': (1.5, 720, 1080, 1), 'mid': (8.0, 160, 200, 4), 'far': (40
 def sha256_of(paths, extra=''):
     h = hashlib.sha256()
     for p in sorted(str(x) for x in paths):
-        h.update(p.encode())
+        h.update(f'{Path(p).parent.name}/{Path(p).name}'.encode())  # no absolute path, so a checkout elsewhere gives the same digest
         h.update(Path(p).read_bytes())
     h.update(extra.encode())
     return h.hexdigest()

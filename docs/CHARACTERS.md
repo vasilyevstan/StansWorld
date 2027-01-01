@@ -153,20 +153,47 @@ from it with one deterministic function.
   (`optimiseRegions.test.ts`); `gates/bodyRegions.ts` checks order, emptiness and the single material.
 - **Detail nodes.** `catalog.json` items take an optional `detail: string[]` (lower_snake_case, unique). A detail
   is a child of its part named `<node>__<detail>_<band>`, on the same skin, visible and non-empty, at `lodH` and
-  `lod0`; `lod1` and `lod2` bake them into the part. Any other child is an orphan (G3). The body's face details
+  `lod0`; at `lod1` and `lod2` only the details listed under "Details per band" below survive (baked into the part
+  mesh); the others are dropped, and the face is painted. Any other child is an orphan (G3). The body's face details
   (eyes, eyelids, brows, nose, lips, ears) and the hair cards and flyaways are listed in `targets.ts`.
 - **Materials.** Per band exactly one opaque atlas (`cosmo_atlas`, one page), one alpha-tested (`cosmo_hair`) and
   one glass (`cosmo_glass`); `gates/submissions.ts` fails a fourth material or a second atlas page. Merging the
   visible parts into three submissions is the client's job (M2b/M3), proven in M1d.
 - **Height.** `gates/bodyHeight.ts` is a ratio gate (positions share one scene scale): bare body ÷ whole lodH
-  composition × 1.262. Blender asserts and prints the absolute `HEIGHT bare=… total=…`.
+  composition × 1.262. Blender asserts and prints the absolute heights (bare 1.2000, shell apex 1.2620, composition
+  1.2625). The dome shell apex and the composition are recorded separately; hair cards and flyaways
+  are clamped in 3D below the shell apex (`clamp_to_dome`), so the composition is within 0.5 mm of the shell.
 
 | Measured (real optimised pack)       | lodH            | lod0            | lod1          | lod2        |
 | ------------------------------------ | --------------- | --------------- | ------------- | ----------- |
 | Triangles (budget)                   | 36,942 (40,000) | 11,894 (12,000) | 3,918 (4,000) | 998 (1,000) |
 | Bones                                | 64              | 64              | 40            | 24          |
-| Atlas texel density, min px/m (rule) | 772 (768)       | 701 (384)       | 760 (720)     | 752 (720)   |
-| Glass / hair min px/m                | 324 / 1,524     | 321 / 1,535     | 318 / 1,606   | 319 / 1,531 |
+| Atlas texel density, min px/m (rule) | 771.9 (768)     | 714.0 (384)     | 756.4 (720)   | 723.6 (720) |
+| Glass min px/m (rule 300)            | 324.2           | 322.6           | 318.0         | 317.4       |
+| Hair min px/m (rule 1,400)           | 1,556           | 1,506           | 1,649         | 1,696       |
+
+Details per band (what survives; the rest is a known item for M1e):
+
+- `lodH`, `lod0`: every detail node.
+- `lod1`: baked into the part mesh: collar, belt, chest panel, cuffs, hems, soles, backpack valves, dome rim, hair
+  cards. Dropped: patches, zip, pockets, hoses, elbow and knee pads, fingers, buckles, treads, lamps, connectors,
+  antenna, straps, flyaways; the face is painted.
+- `lod2`: baked: dome rim, hair cards. Everything else above is dropped. Colour blocks are not mapped onto the
+  lod1/lod2 UVs: that was not attempted in this round (it needs new UV islands, which cost atlas rows; an earlier
+  experiment with extra islands cost 44 rows, 83.4 % fill), so it is left to M1e.
+
+M1e budget note: spare triangles are 3,058 / 106 / 82 / 2 (lodH / lod0 / lod1 / lod2) and will move. A second opaque
+submission on top of the current three would break the hero and lod0 budget; the browser merging into three
+submissions and the 2 (lod1) / 1 (lod2) submission limits still need M1d evidence.
+
+Hair cover gate (`HAIR_COVER`): region is the back hemisphere of the head, i.e. head-skin faces behind the ear plane
+(y > 0.07 m) and above the nape (z ≥ head centre − 0.07 m), seen from the back and ±40°. No skin pixel may show
+there at any band (measured 0 / 0 / 0 / 0; the 1b471ef lod1 and lod2 hair gave 721 and 5,821). Ears, temples and the
+face legitimately show skin and are outside the region. Further Blender-side gates with negative controls:
+`BOOT_GATE` (lod1/lod2 flat sole: footprint at z = 12 mm at least 80 % of the boot length and 95 mm wide),
+`DECAL_GATE` (flag and patch at least 90 % visible from the front at lodH and lod0), `CARD_ROOT` (every strand
+card within 4 mm of the hair shell; measured 0.0 mm, the 1b471ef cards 8.6 and 9.5 mm), and the lod1 hands are in
+`HAND_GATE`.
 
 Blender-side look gates run in every build (each with a negative control): `HAND_GATE` (a 24-azimuth turntable: the
 silhouette width of each hand at the finger mid-point from every 15° must be at least 30 mm with min/max at least
@@ -187,8 +214,9 @@ at M1e.
 - Front view at 8 m: the mitt tapers to a point (`sheets/s9/review_handsfront_after.png`).
 
 Triangles exclude the `hair_03_short_cropped` node (used under helmets). Pack triangles are 36,942 / 11,894 /
-3,918 / 998 (Blender counts before welding: 37,314 / 11,954 / 3,930 / 1,002). Pack: 13 files, 2,440,606 bytes (glTF
-248,936, bin 575,064, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
-Height 1.2000 m bare, 1.2625 m with the dome. Atlas page 2048² painted at 776 px/m, 79.8 % of the page used
+3,918 / 998 (Blender counts before welding: 37,314 / 11,954 / 3,930 / 1,002).
+Pack: 13 files, 2,441,597 bytes (glTF 248,956, bin 575,440, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
+Height 1.2000 m bare, 1.2620 m dome shell apex, 1.2625 m composition. Atlas page 2048² painted at 776 px/m, 79.8 %
+of the page used
 (1,888 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
 or a lower density (2048² at 768 px/m holds about 7.1 m² of surface). Glass 512², 25 % used; hair 512², 1.4 %.

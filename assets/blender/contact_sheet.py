@@ -84,7 +84,11 @@ def main():
     lights['sun'].data.angle = math.radians(args.sun_angle)
     contact.glass_fresnel_edge()
     contact.glass_shadow_passthrough()
-    digest = contact.sha256_of(SOURCES, ' '.join(sys.argv[sys.argv.index('--') + 1:]))
+    sheet_args = sys.argv[sys.argv.index('--') + 1:]
+    if '--out' in sheet_args:
+        at = sheet_args.index('--out')
+        sheet_args = sheet_args[:at] + sheet_args[at + 2:]  # the output folder is not an input
+    digest = contact.sha256_of(SOURCES, ' '.join(sheet_args))
     short = digest[:10]
     nodes = [n for n in cosmonaut.NODES if n != 'hair_03_short_cropped']
 
@@ -102,7 +106,7 @@ def main():
         title = [f'cosmonaut LOD strip {"/".join(bands)} look={args.look}', f'inputs sha256 {short}']
         contact.save_srgb(out / f'sheet_strip_{args.look}.png', contact.make_sheet(title, tiles[:1]))
         contact.write_sidecar(out / f'sheet_strip_{args.look}.json',
-                              {'sha256': digest, 'args': sys.argv[sys.argv.index('--') + 1:]})
+                              {'sha256': digest, 'args': sheet_args})
         return
 
     skin = {}

@@ -43,7 +43,7 @@ const COSMONAUT_PARTS = [
 // The catalog also lists the cropped hair; it is built for the helmet but the preset does not wear it.
 const COSMONAUT_REQUIRED = [...COSMONAUT_PARTS, 'hair_03_short_cropped'];
 const COSMONAUT_BANDS = ['lodH', 'lod0', 'lod1', 'lod2'] as const;
-// Bands that carry named detail nodes; lod1 and lod2 bake them into the part mesh and the maps.
+// Bands that carry named detail nodes; lod1 and lod2 bake only some of them into the part mesh (docs/CHARACTERS.md).
 // The bare body is 1.200 m; with the dome the character is this tall (recorded, plan 5.3).
 const COSMONAUT_TOTAL_HEIGHT = 1.262;
 const COSMONAUT_DETAIL_BANDS = ['lodH', 'lod0'] as const;
@@ -100,7 +100,7 @@ export const TARGETS: Record<string, Target> = {
       },
       composition: COSMONAUT_PARTS,
       bands: COSMONAUT_BANDS,
-      // Measured minimums: atlas 772 lodH, 701 lod0, 760 lod1, 752 lod2; glass 318 to 324; hair 1524 to 1606.
+      // Measured minimums (pack of the fix round): atlas 771.9 lodH, 714.0 lod0, 756.4 lod1, 723.6 lod2; glass 317 to 324; hair 1506 to 1696.
       density: [
         { material: /^cosmo_atlas$/, min: { lodH: 768, lod0: 384, lod1: 720, lod2: 720 } },
         { material: /^cosmo_glass$/, min: { lodH: 300, lod0: 300, lod1: 300, lod2: 300 } },

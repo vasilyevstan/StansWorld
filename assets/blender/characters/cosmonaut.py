@@ -673,6 +673,7 @@ def clamp_to_dome(shape):
     scale = np.where(r > limit, limit / np.maximum(r, 1e-9), 1.0)
     pts[:, 0] *= scale
     pts[:, 1] *= scale
+    pts[:, 2] = np.minimum(pts[:, 2], DOME_C + DOME_RZ - 0.002)  # nothing rises above the dome shell apex (1.262 m)
     shape.set_points(pts)
 
 
@@ -1358,8 +1359,10 @@ def main():
     face_gate_report(assets)
     hair_gate_report()
     bare, total = measure_height(objects['lodH'])
-    print(f'HEIGHT bare={bare:.4f} total={total:.4f}')
-    assert abs(bare - 1.2) <= 0.05 and abs(total - 1.262) <= 0.02, (bare, total)
+    shell = [o for o in objects['lodH'] if 'dome' in o.name]
+    shell_top = max((o.matrix_world @ mathutils.Vector(c)).z for o in shell for c in o.bound_box)
+    print(f'HEIGHT bare={bare:.4f} shell_apex={shell_top:.4f} composition={total:.4f}')
+    assert abs(bare - 1.2) <= 0.05 and abs(total - 1.262) <= 0.003 and total <= shell_top + 0.001, (bare, shell_top, total)
     print(f'BINDPOSE {rigspec.BIND_POSE}')
     export.export_glb(out_dir / 'cosmonaut.glb')
     (out_dir / 'cosmonaut.materials.json').write_text(json.dumps(assets.materials_json, indent=2, sort_keys=True) + '\n')
