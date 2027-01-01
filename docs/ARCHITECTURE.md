@@ -235,12 +235,16 @@ timers: it calls `advance` every tick (10 Hz) and `disconnected()` for a socket 
 
 `apps/server/src/net/` is plain `ws` on the HTTP server `compose` builds (`noServer`, path `/ws`).
 
-- **Upgrade.** Refused before any WebSocket, with no socket created: 503 once `stop()` ran, 404 for
+- **Upgrade.** Refused before any WebSocket, with no socket created: 400 for an unparseable target, 503 once `stop()` ran, 404 for
   another path, 403 for an Origin outside `allowedOrigins` (a missing one too), 401 for a cookie
   that is absent, malformed or unknown (identity.ts; there is no `?player=`). On accept:
   `room.connect(playerId, sink)`. Faults are contained: a throwing player lookup answers 500 (before
   the 101); a throwing `room.connect` after the 101 closes that socket (1011), removes its entry and
-  is logged; neither reaches the process.
+  is logged; neither reaches the process. The listener first attaches its own raw-socket `error`
+  handler (Node drops the http server's on upgrade, `ws` adds its own only after the 101), so a
+  reset on a refused upgrade cannot crash the process. An unparseable target answers 400, and one
+  backstop around the rest of the listener answers 500 before the 101 and destroys the socket after
+  it (never HTTP into an upgraded socket).
 - **Input.** Binary frames go to `session.receive`; a text frame closes the socket (1003), a frame
   over 256 B closes it (1009, also when the server's send side is backed up: the close frame `ws`
   queued is written and a 2 s fallback terminates a client that never reads), a frame the room
@@ -263,7 +267,7 @@ timers: it calls `advance` every tick (10 Hz) and `disconnected()` for a socket 
   `compose().stop()` refuses admissions, runs `room.shutdown()` (BYE(restart), sleepers saved),
   closes every socket (terminating one that does not answer in 2 s), then the HTTP server and the
   store. Stop always finishes its cleanup: sockets, HTTP and store are released even when the save
-  throws, and the original error is then rejected; a second call returns the first call's result.
+  throws, and the first error (not a later one) is then rejected; a second call returns the first call's result.
 - **HTTP wiring.** `onCharacterChanged` calls `room.refreshSleeper(id)` after a successful POST,
   PATCH or DELETE of a character (a failing listener, or a failing logger, is never an error answer).
 
