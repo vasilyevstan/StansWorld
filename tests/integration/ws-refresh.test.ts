@@ -70,7 +70,41 @@ describe('the HTTP API tells the room about every character write', () => {
     expect(relooked.json.revision).toBeGreaterThan(renamed.json.revision);
   });
 
-  it('after a rename and a new look, the viewer asks and gets PROFILE with the new name and look', async () => {
+  it('a rename and a new look are pushed as PROFILE to a viewer that lists the sleeper, without a PROFILE_REQ', async () => {
+    const owner = await fx.player('Sleeper');
+    const c = await viewer();
+    const id = owner.ids[0];
+    expect(listed(c)).toContain(id);
+    expect(all(c, 'PROFILE')).toEqual([]);
+
+    const renamed = await owner.client.send('PATCH', `/api/characters/${id}`, {
+      body: { name: 'Renamed' },
+    });
+    expect(renamed.status).toBe(200);
+    await fx.until(() => all(c, 'PROFILE').length === 1, 'the pushed PROFILE');
+    expect(all(c, 'PROFILE')[0]).toMatchObject({
+      id,
+      name: 'Renamed',
+      revision: renamed.json.revision,
+    });
+
+    fx.clock.advance(10_000); // one rename per 10 s
+    const relooked = await owner.client.send('PATCH', `/api/characters/${id}`, {
+      body: { appearance: lookCode(9) },
+    });
+    expect(relooked.status).toBe(200);
+    await fx.until(() => all(c, 'PROFILE').length === 2, 'the second pushed PROFILE');
+    const second = all(c, 'PROFILE')[1];
+    expect(second).toMatchObject({ id, name: 'Renamed', revision: relooked.json.revision });
+    expect(second.revision).toBeGreaterThan(renamed.json.revision);
+    expect([...second.appearance]).toEqual([...Buffer.from(lookCode(9), 'base64url')]);
+
+    for (let i = 0; i < 3; i++) fx.tick();
+    await fx.wait(() => true);
+    expect(all(c, 'PROFILE')).toHaveLength(2);
+  });
+
+  it('a viewer that asks after the new revision shows in a CELL gets PROFILE with the new name (the request path, not the push)', async () => {
     const owner = await fx.player('Sleeper');
     const c = await viewer();
     const id = owner.ids[0];
