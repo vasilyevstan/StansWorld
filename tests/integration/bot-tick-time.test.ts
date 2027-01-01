@@ -1,3 +1,4 @@
+import { loadavg } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -13,14 +14,16 @@ import {
   TICK_P99_MS,
   WARMUP_TICKS,
 } from '../../tools/bots';
-import { Sim } from './bot-sim';
+import { RemoteSim } from './bot-remote';
 
 // Plan section 6: the server's tick (advance plus flush) costs at most 5 ms at p99 with 100 bots,
 // 600 measured ticks after 100 warm-up ticks of the real tick work. It is a timing test, so it
 // runs only on a quiet machine (one-minute load average below 4) and records the load. One
 // timing-only rerun is allowed when the first run misses; both results are recorded.
 
-let sim: Sim | undefined;
+// The server runs in its own process (bot-remote-child.ts) and times its own tick; the bots run
+// here, so bot CPU and bot garbage are never inside the measured tick.
+let sim: RemoteSim | undefined;
 afterEach(async () => {
   await sim?.stop();
   sim = undefined;
@@ -32,27 +35,25 @@ async function measureSwarm(): Promise<{
   advance: number[];
   gc: number[];
 }> {
-  sim = await Sim.start({ bots: 100, walk: true });
+  sim = await RemoteSim.start(100);
   await sim.connectAll();
   await sim.joinAll();
-  await sim.run(12_000);
-  const s = sim;
-  const room = s.fx.app.room;
-  const real = room.advance.bind(room);
+  for (let i = 0; i < 120; i++) await sim.step();
+  const load = loadavg()[0];
+  const samples: number[] = [];
   const advance: number[] = [];
-  room.advance = (now: number): void => {
-    const start = performance.now();
-    real(now);
-    advance.push(performance.now() - start);
-  };
-  const run = await measureTicks(
-    () => s.pre(),
-    () => s.work(),
-    () => s.post(),
-  );
+  const gc: number[] = [];
+  for (let i = 0; i < WARMUP_TICKS + MEASURED_TICKS; i++) {
+    const timing = await sim.step();
+    if (i >= WARMUP_TICKS) {
+      samples.push(timing.whole);
+      advance.push(timing.advance);
+      gc.push(timing.gc);
+    }
+  }
   await sim.stop();
   sim = undefined;
-  return { ...run, advance: advance.slice(-MEASURED_TICKS) };
+  return { samples, load, advance, gc };
 }
 
 describe('tick time gate', () => {

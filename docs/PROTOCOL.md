@@ -311,6 +311,11 @@ with a 6 ms tick must fail the gate. The log line also splits the tick into `adv
 the first version of the gate read p99 5.7 and 6.5 ms; `Presence.tick` worked out what every mover
 shows once per viewer and subject (99 x 99 times per tick), and now does it once per mover per
 tick. The frames are byte-identical (pinned in `presence.test.ts`); the runner then reads p99 3.6 ms.
+A 20-job CI matrix of the in-process gate still failed both attempts in 5 jobs (whole-tick p99 up
+to 8.4 ms, advance p99 up to 5.8 ms), with no periodic slow tick (the slowest ticks are spread over
+the index modulo 50, so it is not the 5 s checkpoint). The gate therefore measures the server in its
+own process (`tests/integration/bot-remote-child.ts`), driven over IPC by the bots in the test
+process, with the same definition: the server times `advance` plus `flush` of each tick itself.
 
 Negative controls that must fail their gate: bots that send nothing, a server build that ticks at
 20 Hz (the tick stamp advances twice as fast), and a codec that drops a record.
