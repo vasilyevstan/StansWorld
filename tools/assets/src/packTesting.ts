@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   KHR_DF_MODEL_ETC1S,
@@ -13,7 +13,7 @@ import {
   write,
 } from 'ktx-parse';
 import type { PackChecks } from './check';
-import { diskReader } from './files';
+import { diskReader, listFiles } from './files';
 import { checkRuntimePack } from './format';
 import type { RigContract } from './gates/rig';
 import type { GltfJson } from './gltfJson';
@@ -231,4 +231,14 @@ export async function commitPack(
   const { manifest } = mergePack(base, await describePack(pack.root, pack.gltf, checked, record));
   await writeFile(path.join(pack.root, MANIFEST_NAME), serialiseManifest(manifest));
   return manifest;
+}
+
+/** Every file of a tree with its hash, so a test can say exactly what an operation changed. */
+export async function snapshot(tree: string): Promise<Record<string, string>> {
+  const { files } = await listFiles(tree);
+  return Object.fromEntries(
+    await Promise.all(
+      files.map(async (file) => [file, sha256Hex(await readFile(path.join(tree, file)))]),
+    ),
+  );
 }

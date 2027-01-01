@@ -3,10 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkRuntimeAssets } from './check';
-import { diskReader, listFiles } from './files';
+import { diskReader } from './files';
 import { type Manifest, emptyManifest, parseManifest } from './manifest';
-import { sha256Hex } from './maps';
-import { commitPack, makeCheckablePack, testRecord, tinyChecks } from './packTesting';
+import { commitPack, makeCheckablePack, snapshot, testRecord, tinyChecks } from './packTesting';
 import { type Mutation, MUTATIONS, compareBuilds, undetectedMutations } from './verify';
 
 const hash = (char: string) => char.repeat(64);
@@ -89,16 +88,6 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
   await rm(work, { recursive: true, force: true });
 });
-
-/** Every file of a tree with its hash, so a test can say exactly what a mutation changed. */
-async function snapshot(tree: string): Promise<Record<string, string>> {
-  const { files } = await listFiles(tree);
-  return Object.fromEntries(
-    await Promise.all(
-      files.map(async (file) => [file, sha256Hex(await readFile(path.join(tree, file)))]),
-    ),
-  );
-}
 
 const changed = (before: Record<string, string>, after: Record<string, string>) =>
   [...new Set([...Object.keys(before), ...Object.keys(after)])]
