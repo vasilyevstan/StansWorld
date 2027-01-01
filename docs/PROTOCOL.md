@@ -155,8 +155,19 @@ limits, the session rules or whether a name or look is acceptable; the server do
 - **APPEARANCE / RENAME.** Refusals are REJECT(name 0 | catalog 1 | rate 2) and save nothing. A
   value equal to the current one is accepted without a token or a revision bump. An accepted change
   bumps `revision` in the same write and is echoed as PROFILE. A refused write spends no token.
-- **PROFILE_REQ.** 4/s (extra ones dropped); answers only the requester's own, non-expired
-  characters, once each.
+- **PROFILE_REQ.** 4/s (extra ones dropped); answers, once each and in request order, the
+  requester's own non-expired characters and any non-expired character this client was told about
+  (ENTER, or a CELL listing it); unknown, unseen, deleted and expired ids get no reply. A row the
+  wire cannot carry (an id or revision above 268,435,455) is skipped, logged once, never thrown.
+- **PROFILE push.** An accepted edit that changes the revision sends PROFILE to the editor (first)
+  and to every client that currently sees the character (ENTER, in viewer id order); a listed
+  sleeper whose revision changes is pushed once to each client that lists it. Nothing is sent for a
+  creation, a deletion, an unchanged value or an unencodable row (the edit is still saved).
+- **Size gates.** Join with 300 sleepers in range, 31 players and 71 profiles: 9,592 B calculated,
+  at most 10 KB; with 48 sleepers in each of the 25 cells: 21,292 B, at most 22 KB; 20 alternating
+  crossings: 3,175 B (the 5 new CELLs once). Each is measured with the real codec, worst-case id
+  widths and WebSocket framing, and is two-sided (within 15 % of the calculated figure and at or
+  below the budget).
 - **Checkpoint.** Every 5 s, one transaction for awake characters whose position, heading or
   `last_active_at` changed.
 

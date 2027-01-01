@@ -81,9 +81,12 @@ describe('PROFILE_REQ for what the session knows', () => {
   it('serves a listed sleeper until its last_active_at + TTL, and not from that instant', () => {
     const me = fx.character(1, 'Ann', 150, 300);
     const bob = fx.character(2, 'Bob', 160, 300);
+    sql(
+      `UPDATE characters SET last_active_at = ${fx.clock.now() - INACTIVE_TTL_MS + 1000} WHERE id = ${bob.id}`,
+    );
     fx.room.refreshSleeper(bob.id);
     const { session, sink } = fx.join(1, me.id);
-    fx.clock.advance(INACTIVE_TTL_MS - 1);
+    fx.clock.advance(999);
     sink.clear();
     session.receive(req(bob.id));
     expect(profiles(sink)).toHaveLength(1);
