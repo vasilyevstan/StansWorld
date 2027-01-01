@@ -43,6 +43,8 @@ export interface ApiDeps {
   limiters: Limiters;
   spawn: SpawnFor;
   log: (message: string) => void;
+  // Called after a character was created, edited or deleted, so the room can tell viewers.
+  onCharacterChanged?: (id: number) => void;
 }
 
 // Deterministic ring of 2-4 m around the landing capsule, derived from the character id.
@@ -155,19 +157,36 @@ function me(req: IncomingMessage, res: ServerResponse, deps: ApiDeps): void {
   );
 }
 
+// A failing listener must never turn a saved write into an error answer.
+function changed(deps: ApiDeps, id: number): void {
+  try {
+    deps.onCharacterChanged?.(id);
+  } catch (error) {
+    try {
+      deps.log(`api: onCharacterChanged(${id}) failed: ${String(error)}`);
+    } catch {
+      // the diagnostic is best effort: the write is already committed
+    }
+  }
+}
+
 async function createCharacter(req: IncomingMessage, res: ServerResponse, deps: ApiDeps) {
   const player = requireWriter(req, deps);
   const body = await readJsonObject(req, ['name', 'appearance']);
   const name = parseName(body.name, deps);
   const appearance = parseAppearance(body.appearance, deps);
-  const bucket = deps.limiters.create.bucket(playerKey(player.id));
-  if (!bucket.tryTake()) throw fail(429, 'rate_limited', { retryAfterMs: bucket.retryAfterMs() });
+  const wall = deps.clock.now();
+  const bucket = deps.limiters.create.bucket(playerKey(player.id), wall);
+  if (!bucket.tryTake(1, wall)) {
+    throw fail(429, 'rate_limited', { retryAfterMs: bucket.retryAfterMs(1, wall) });
+  }
   const row = deps.store.createCharacter({
     playerId: player.id,
     name,
     appearance,
     spawn: deps.spawn,
   });
+  changed(deps, row.id);
   sendJson(res, 201, characterJson(row, deps.catalog, deps.ttlMs));
 }
 
@@ -192,21 +211,23 @@ async function editCharacter(req: IncomingMessage, res: ServerResponse, id: numb
 
   // Check both buckets before spending either, so a refusal consumes nothing.
   const key = playerKey(player.id);
-  const appearanceBucket = deps.limiters.appearance.bucket(key);
-  const renameBucket = deps.limiters.rename.bucket(key);
+  const mono = deps.clock.monotonic();
+  const appearanceBucket = deps.limiters.appearance.bucket(key, mono);
+  const renameBucket = deps.limiters.rename.bucket(key, mono);
   const blocked = [
-    relooks && !appearanceBucket.canTake() ? appearanceBucket.retryAfterMs() : 0,
-    renames && !renameBucket.canTake() ? renameBucket.retryAfterMs() : 0,
+    relooks && !appearanceBucket.canTake(1, mono) ? appearanceBucket.retryAfterMs(1, mono) : 0,
+    renames && !renameBucket.canTake(1, mono) ? renameBucket.retryAfterMs(1, mono) : 0,
   ];
   if (blocked.some((ms) => ms > 0)) {
     throw fail(429, 'rate_limited', { retryAfterMs: Math.max(...blocked) });
   }
-  if (relooks) appearanceBucket.tryTake();
-  if (renames) renameBucket.tryTake();
+  if (relooks) appearanceBucket.tryTake(1, mono);
+  if (renames) renameBucket.tryTake(1, mono);
 
   // Editing an asleep character in the roster never touches last_active_at.
   const row = deps.store.updateCharacter(id, { name, appearance });
   if (!row) throw fail(404, 'not_found');
+  changed(deps, id);
   sendJson(res, 200, characterJson(row, deps.catalog, deps.ttlMs));
 }
 
@@ -216,6 +237,7 @@ function deleteCharacter(req: IncomingMessage, res: ServerResponse, id: number, 
   const result = deps.store.deleteAsleepCharacter(player.id, id);
   if (result === 'not_found') throw fail(404, 'not_found');
   if (result === 'awake') throw fail(409, 'not_asleep');
+  changed(deps, id);
   res.writeHead(204, { 'cache-control': 'no-store' });
   res.end();
 }
@@ -285,9 +307,13 @@ export async function handleApi(
     if (error instanceof HttpError) {
       sendJson(res, error.status, { error: error.code, ...error.extra }, error.headers);
     } else {
-      deps.log(
-        `api error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
-      );
+      try {
+        deps.log(
+          `api error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+        );
+      } catch {
+        // a throwing logger must not change the answer
+      }
       sendJson(res, 500, { error: 'internal' });
     }
     return true;

@@ -1,32 +1,21 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadCatalog } from '@stansworld/characters';
-import { createApp } from './app';
 import { systemClock } from './clock';
+import { compose } from './compose';
 import { readConfig } from './config';
-import { startPurgeJob } from './expiry';
-import { openStore } from './store';
 
 const config = readConfig();
 const { host, port } = config;
 
-const dataDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../data');
+const dataDir = process.env.DATA_DIR?.trim()
+  ? resolve(process.env.DATA_DIR)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../../data');
 mkdirSync(dataDir, { recursive: true });
-const store = openStore(resolve(dataDir, 'stansworld.sqlite'), {
+const { server, stop } = compose({
+  config,
   clock: systemClock,
-  ttlMs: config.inactiveTtlMs,
-});
-const purge = startPurgeJob({ target: store, clock: systemClock, ttlMs: config.inactiveTtlMs });
-
-const server = createApp({
-  store,
-  clock: systemClock,
-  catalog: loadCatalog(),
-  // The world pack (and so its hash) arrives with the room work; 0 means "none yet".
-  worldInfo: () => ({ seed: store.worldSeed, worldHash: 0 }),
-  allowedOrigins: config.allowedOrigins,
-  ttlMs: config.inactiveTtlMs,
+  dbPath: resolve(dataDir, 'stansworld.sqlite'),
 });
 
 server.listen(port, host, () => {
@@ -35,12 +24,7 @@ server.listen(port, host, () => {
 
 function shutdown(signal: string): void {
   console.log(`${signal}: shutting down`);
-  purge.stop();
-  server.close(() => {
-    store.close();
-    process.exit(0);
-  });
-  server.closeAllConnections();
+  void stop().then(() => process.exit(0));
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));

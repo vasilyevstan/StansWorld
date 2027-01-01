@@ -26,7 +26,8 @@ Open http://127.0.0.1:5400. For now the page shows the server status, which prov
 server reaches the game server through its `/api` proxy.
 
 Settings live in `.env` (copy `.env.example`): `HOST`, `PORT` and `WEB_PORT`. Everything listens on
-loopback only. Setting `HOST=0.0.0.0` opts in to LAN play.
+loopback only. Setting `HOST=0.0.0.0` opts in to LAN play. `DATA_DIR` moves the database
+directory (default `data/`).
 
 Planned controls: WASD to walk, Shift to run, Space to jump, C for the wardrobe, Esc for the menu.
 
