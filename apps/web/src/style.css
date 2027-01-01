@@ -1,0 +1,28 @@
+:root {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at 50% 35%, #1d3b4f, #0b1620 70%);
+  color: #e8f1f5;
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  text-align: center;
+}
+
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: clamp(2rem, 6vw, 3.5rem);
+  letter-spacing: 0.02em;
+}
+
+#status {
+  margin: 0;
+  color: #9fb8c6;
+}

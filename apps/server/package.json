@@ -1,0 +1,14 @@
+{
+  "name": "@stansworld/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts"
+  },
+  "dependencies": {
+    "@stansworld/protocol": "*"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.18"
+  }
+}

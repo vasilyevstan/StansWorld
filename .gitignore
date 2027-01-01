@@ -1,0 +1,17 @@
+node_modules/
+.npm-cache/
+dist/
+.env
+.env.*
+!.env.example
+data/
+*.sqlite*
+*.log
+.DS_Store
+coverage/
+playwright-report/
+test-results/
+*.blend[0-9]*
+/assets/blender/out/
+.impeccable/config.local.json
+**/.impeccable/review/
