@@ -85,7 +85,7 @@ function deadlineAfter(now: number, span: number): number {
 // outermost call drains it. Each operation first finishes every state change (database, maps,
 // slots, sessions marked terminal), then the sinks are called, in connect order. A sink that calls
 // back into the room only appends to the queue, so transitions never nest and run in call order.
-export class Room implements RoomCore, SessionHost {
+export class Room implements SessionHost {
   readonly store: Store;
   readonly clock: Clock;
   readonly config: RoomConfig;
@@ -106,6 +106,9 @@ export class Room implements RoomCore, SessionHost {
   // Handles this room made: anything else passed to handleFrame or handleDisconnected is ignored
   // without a clock sample.
   private readonly issued = new WeakSet<Session>();
+  // What the message handlers may use: a frozen object of closures, so the helpers behind it are
+  // not members of the exported class (a foreign handle cannot reach them).
+  private readonly core: RoomCore;
   private highMono = 0;
   private cur: Sample;
   private lastGood: Sample;
@@ -143,6 +146,26 @@ export class Room implements RoomCore, SessionHost {
     if (!Number.isInteger(worldEpochMs) || worldEpochMs < 0 || worldEpochMs > U48_MAX) {
       throw new RoomError('bad_config', `world epoch ${describeError(worldEpochMs)} is not a u48`);
     }
+    this.core = Object.freeze<RoomCore>({
+      store: this.store,
+      clock: this.clock,
+      config: this.config,
+      roomWorld: this.roomWorld,
+      catalog: this.catalog,
+      nameFilter: this.nameFilter,
+      limiters: this.limiters,
+      listener: this.listener,
+      log: this.log,
+      awakeById: this.byId,
+      awakeByPlayer: this.byPlayer,
+      mono: () => this.cur.mono,
+      wall: () => this.cur.wall,
+      bye: (session, reason) => this.end(session, reason),
+      addAwake: (character) => this.addAwake(character),
+      sleep: (character, farewell, persist) => this.sleep(character, farewell, persist),
+      markActive: (character, mono) => this.markActive(character, mono),
+      sleepIfDue: (character) => this.sleepIfDue(character),
+    });
   }
 
   // Observers (listener hooks) can never interrupt a transition or a flush: an error in one is
@@ -173,6 +196,11 @@ export class Room implements RoomCore, SessionHost {
 
   get awakeByPlayer(): ReadonlyMap<string, AwakeCharacter> {
     return this.byPlayer;
+  }
+
+  // Operations waiting in the queue; zero whenever the room is quiet.
+  get pendingOperations(): number {
+    return this.queue.length;
   }
 
   get awakeCount(): number {
@@ -228,15 +256,6 @@ export class Room implements RoomCore, SessionHost {
     }
   }
 
-  // The current operation's sample (RoomCore).
-  mono(): number {
-    return this.cur.mono;
-  }
-
-  wall(): number {
-    return this.cur.wall;
-  }
-
   // ----- running operations -----
 
   // Appends a call to the queue; the outermost call drains it. An executed operation is always
@@ -283,16 +302,19 @@ export class Room implements RoomCore, SessionHost {
     }
     // The logger must not run while `draining` is set with no loop to drain: the message waits
     // until the room is quiet, so a call the logger makes is an ordinary new operation.
-    let late: string | undefined;
+    // The thrown value is kept raw: printing it runs its toString, which is user code.
+    let late: { error: unknown } | undefined;
     try {
       if (this.queue.length > 0) this.disposeQueue();
     } catch (error) {
-      if (fault) late = `room: a second fault while disposing the queue: ${describeError(error)}`;
+      if (fault) late = { error };
       else fault = { error };
     } finally {
       this.draining = false;
     }
-    if (late) this.log(late);
+    if (late) {
+      this.log(`room: a second fault while disposing the queue: ${describeError(late.error)}`);
+    }
     // An encoder fault wins over the operation's own error and over the cap.
     if (fault) throw fault.error;
     if (own) throw own.error;
@@ -454,8 +476,8 @@ export class Room implements RoomCore, SessionHost {
 
   private dispatch(session: Session, message: ClientMessage): void {
     if (session.state === 'awaiting') {
-      if (message.type === 'HELLO') join(this, session, message, 'hello');
-      else if (message.type === 'RESUME') join(this, session, message, 'resume');
+      if (message.type === 'HELLO') join(this.core, session, message, 'hello');
+      else if (message.type === 'RESUME') join(this.core, session, message, 'resume');
       else this.end(session, undefined);
       return;
     }
@@ -471,7 +493,7 @@ export class Room implements RoomCore, SessionHost {
         this.end(session, undefined);
         break;
       case 'MOVE':
-        move(this, session, character, message);
+        move(this.core, session, character, message);
         break;
       case 'HEARTBEAT':
         break;
@@ -482,16 +504,16 @@ export class Room implements RoomCore, SessionHost {
         this.sleep(character, ByeReason.asleep);
         break;
       case 'APPEARANCE':
-        appearance(this, session, character, message);
+        appearance(this.core, session, character, message);
         break;
       case 'RENAME':
-        rename(this, session, character, message);
+        rename(this.core, session, character, message);
         break;
       case 'PROFILE_REQ':
-        profileRequest(this, session, message);
+        profileRequest(this.core, session, message);
         break;
       case 'PING':
-        ping(this, session, message.t);
+        ping(this.core, session, message.t);
         break;
     }
   }
@@ -562,13 +584,9 @@ export class Room implements RoomCore, SessionHost {
     });
   }
 
-  // ----- RoomCore -----
+  // ----- what the core object offers the handlers -----
 
-  bye(session: Session, reason: number): void {
-    this.end(session, reason);
-  }
-
-  addAwake(character: Omit<AwakeCharacter, 'slot'>): AwakeCharacter {
+  private addAwake(character: Omit<AwakeCharacter, 'slot'>): AwakeCharacter {
     const slot = this.slots.indexOf(undefined);
     if (slot < 0) throw new RoomError('bad_argument', 'no free slot');
     const record: AwakeCharacter = { ...character, slot };
@@ -582,7 +600,7 @@ export class Room implements RoomCore, SessionHost {
   // session terminal with its farewell, and only then free the slot. No sink is called here; the
   // delivery follows once the whole operation is done. `persist: false` is for a caller that
   // already saved the row in its own transaction (the wake that retires a grace character).
-  sleep(character: AwakeCharacter, farewell: number | undefined, persist = true): void {
+  private sleep(character: AwakeCharacter, farewell: number | undefined, persist = true): void {
     if (this.byId.get(character.id) !== character) return;
     if (persist) {
       const lastActiveAt = Math.max(character.lastActiveAt, this.cur.wall);
@@ -611,14 +629,14 @@ export class Room implements RoomCore, SessionHost {
     this.byPlayer.delete(character.playerKey);
   }
 
-  markActive(character: AwakeCharacter, mono: number): void {
+  private markActive(character: AwakeCharacter, mono: number): void {
     character.lastActivityMono = mono;
     character.lastActiveAt = Math.max(character.lastActiveAt, this.cur.wall);
     character.dirty = true;
   }
 
   // Puts a character to sleep when its one applicable deadline has passed at the current sample.
-  sleepIfDue(character: AwakeCharacter): void {
+  private sleepIfDue(character: AwakeCharacter): void {
     if (this.byId.get(character.id) !== character) return;
     const due = this.dueKind(character);
     if (due === 'grace') this.sleep(character, undefined);

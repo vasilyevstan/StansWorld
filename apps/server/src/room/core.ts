@@ -7,8 +7,9 @@ import type { RoomConfig } from './config';
 import type { Session } from './session';
 import type { RoomWorld } from './world';
 
-// What the message handlers may use of the room; the Room class implements it. Handlers are plain
-// functions in their own files so each rule sits in one small place.
+// What the message handlers may use of the room. The Room builds a private, frozen object of this
+// shape from closures; the class itself does not implement it, so none of these helpers is a public
+// member. Handlers are plain functions in their own files so each rule sits in one small place.
 export interface RoomCore {
   readonly store: Store;
   readonly clock: Clock;
