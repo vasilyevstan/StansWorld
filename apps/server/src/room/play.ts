@@ -25,7 +25,8 @@ export function move(
   );
   switch (decision.kind) {
     case 'accept': {
-      // Activity is a MOVE that changes position, heading or state; a repeat of the last one is not.
+      // Presence follows every accepted MOVE (a repeat postpones idle and restores the motion); the
+      // public hook and the 120 s activity clock follow only one that changes something.
       const changed =
         message.x !== before.x ||
         message.z !== before.z ||
@@ -34,8 +35,9 @@ export function move(
       if (changed) {
         character.motion = message.state;
         core.markActive(character, mono);
-        core.listener.onMove?.(character);
       }
+      core.moveAccepted(character);
+      if (changed) core.listener.onMove?.(character);
       break;
     }
     case 'correct':

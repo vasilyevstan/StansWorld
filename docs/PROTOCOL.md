@@ -232,7 +232,10 @@ limits, the session rules or whether a name or look is acceptable; the server do
   when one is beyond 3 cells (never for a disconnect: the player stays during the grace period,
   then SLEEP is sent and only after it is queued is the slot reused). UPDATE: one frame per viewer
   per server tick, only changed movers, ascending slot, `tick` = server tick mod 256; a mover with
-  no MOVE for 500 ms is shown with state 0 once. A takeover resends ENTER to the new socket only.
+  no accepted MOVE (a repeat counts) for 500 ms is shown with state 0 once, and the next accepted
+  MOVE restores its motion. WELCOME starts a session: the client discards every cell and player it
+  knew and rebuilds from the resend. A takeover or RESUME starts a fresh AOI (ENTER only within 2
+  cells), so a peer the old socket kept by hysteresis appears when it comes within 2 cells.
 
 ## Targets for M2
 

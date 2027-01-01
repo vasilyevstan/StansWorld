@@ -184,6 +184,13 @@ export class Room implements SessionHost {
       addAwake: (character) => this.addAwake(character),
       sleep: (character, farewell, persist) => this.sleep(character, farewell, persist),
       markActive: (character, mono) => this.markActive(character, mono),
+      moveAccepted: (character) => {
+        try {
+          this.presence.moved(character);
+        } catch (error) {
+          this.log(`room: presence moved failed: ${describeError(error)}`);
+        }
+      },
       sleepIfDue: (character) => this.sleepIfDue(character),
     });
   }
@@ -199,7 +206,6 @@ export class Room implements SessionHost {
     });
     const presence = this.guarded({
       onAttach: (character, session, kind) => this.presence.attach(character, session, kind),
-      onMove: (character) => this.presence.moved(character),
       onSleep: (character) => this.presence.slept(character),
       onProfile: (character, revision) => this.presence.profile(character, revision),
     });
@@ -212,7 +218,6 @@ export class Room implements SessionHost {
       },
       onMove: (character) => {
         own.onMove?.(character);
-        presence.onMove?.(character);
         theirs.onMove?.(character);
       },
       onSleep: (character) => {
