@@ -184,6 +184,7 @@ at M1e.
   it reads as curly hair. Jitter and a whorl were tried (`sheets/s8/review_backhead_after.png`,
   `review_lod0_backhead_after.png`). The locks-plus-alpha-strand-cards approach is re-judged in M1c-3 (hair
   catalogue).
+- Front view at 8 m: the mitt tapers to a point (`sheets/s9/review_handsfront_after.png`).
 
 Triangles exclude the `hair_03_short_cropped` node (used under helmets). Blender counts before welding are
 36,306 / 10,938 / 3,718 / 992. Pack: 13 files, 2,494,964 bytes (glTF 249 KB, bin 551 KB, 11 KTX2 textures).

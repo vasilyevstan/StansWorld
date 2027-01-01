@@ -63,3 +63,18 @@ def visible_body_pixels(body_tris, other_tris, azimuth_deg, neck_z=NECK_Z, pixel
 
 def worst_body_pixels(body_tris, other_tris, view):
     return max(visible_body_pixels(body_tris, other_tris, az) for az in VIEWS[view])
+
+
+def _quad(x0, x1, z0, z1, y):
+    a, b, c, d = (x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)
+    return np.array([(a, b, c), (a, c, d)], float)
+
+
+def negative_controls():
+    """Synthetic scenes: a 3/4-only leak, and a 6 mm slit, must be seen; a fully covered body must not."""
+    body = _quad(-0.05, 0.05, 0.2, 0.4, 0.0)
+    cover = _quad(-0.05, 0.05, 0.15, 0.45, -0.1)
+    assert worst_body_pixels(body, cover, 'front') == 0, 'a fully covered body is reported visible'
+    assert worst_body_pixels(body, cover, 'threeq') > 0, 'a leak seen only in the 3/4 view is missed'
+    slit = np.vstack([_quad(-0.06, -0.003, 0.15, 0.45, -0.1), _quad(0.003, 0.06, 0.15, 0.45, -0.1)])
+    assert worst_body_pixels(body, slit, 'front') > 0, 'a 6 mm slit in front of the body is missed'

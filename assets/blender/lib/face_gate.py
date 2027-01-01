@@ -130,3 +130,31 @@ def summary(band, m):
     b = [f'{x["length"] * 1000:.0f}mm/{x["aspect"]:.1f}:1' if x else 'none' for x in m['brows']]
     return (f'{band} brows {b[0]} {b[1]} mouth_parts={m["mouth_parts"]} mouth_width={m["mouth_width"] * 1000:.0f}mm '
             f'nose={m["nose_dist"]:.0f}')
+
+
+def negative_controls():
+    """A good face passes; each single defect must be flagged by its own check."""
+    good = {'brows': [{'length': 0.0784, 'aspect': 4.0}] * 2, 'mouth_parts': 1, 'mouth_width': 0.08, 'nose_dist': 40.0}
+    assert not check('lod1', good, True), 'the good synthetic face fails the face gate'
+    cases = {
+        'aspect': dict(good, brows=[{'length': 0.0784, 'aspect': 1.4}] * 2),
+        'brow length short': dict(good, brows=[{'length': 0.05, 'aspect': 4.0}] * 2),
+        'brow length long': dict(good, brows=[{'length': 0.10, 'aspect': 4.0}] * 2),
+        'brow missing': dict(good, brows=[None, good['brows'][0]]),
+        'parts': dict(good, mouth_parts=3),
+        'mouth width narrow': dict(good, mouth_width=0.05),
+        'mouth width wide': dict(good, mouth_width=0.11),
+        'nose': dict(good, nose_dist=5.0),
+    }
+    for name, m in cases.items():
+        assert check('lod1', m, True), f'face defect "{name}" not flagged'
+
+    hair, lip, skin = (60, 40, 30), (200, 40, 60), (240, 200, 180)
+    img = np.full((int(round((Z1 - Z0) / STEP)), int(round((X1 - X0) / STEP)), 3), skin, np.float32)
+
+    def box(x0, x1, z0, z1, colour):
+        img[int((Z1 - z1) / STEP):int((Z1 - z0) / STEP), int((x0 - X0) / STEP):int((x1 - X0) / STEP)] = colour
+
+    box(-0.06, -0.02, 1.030, 1.036, hair)  # only the -x brow is painted; the measurement must not mirror it
+    m = measure(img, hair, lip, skin)
+    assert m['brows'][0] is None and m['brows'][1] is not None, 'the brow measurement does not tell the two sides apart'

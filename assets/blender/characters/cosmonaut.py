@@ -198,6 +198,7 @@ def arm_dir(s):
 HAND_ROLL = 35.0  # degrees about the forearm axis, modelled in the mesh (the rig and the A30 pose are unchanged)
 
 
+LEGACY_WRIST = False  # True leaves the lod2 sleeve open at the wrist (round 3): the body gate's small-gap control
 LEGACY_HAND = False  # True rebuilds the round-4 hand (flat palm rolled 35 deg): the turntable gate's negative control
 
 
@@ -364,7 +365,7 @@ def build_suit_top(b):
                         P[f'j{n + 3:02d}_hand_{side}'][0])
         d = arm_dir(s)
         capsule(sh, sh_p, el, 0.067, 0.061, S(24), R(6), 'suit_main', 'arms')
-        capsule(sh, el, wr - d * 0.008, 0.061, 0.054, S(24), R(4), 'suit_main', 'arms', cap0=False, cap1=(b.level == 0))
+        capsule(sh, el, wr - d * 0.008, 0.061, 0.054, S(24), R(4), 'suit_main', 'arms', cap0=False, cap1=(b.level == 0 and not LEGACY_WRIST))
         capsule(cuffs, wr - d * 0.032, wr + d * 0.010, 0.0615, 0.0615, S(24), R(2), 'suit_trim', 'arms',
                 cap0=False, cap1=False, mid=1)
         # elbow pad on the back of the elbow: rounded pad, raised rim, centre seam
@@ -1024,24 +1025,33 @@ def hand_metrics(top, side):
     return hg.hand_metrics(np.vstack(pts), tris, wrist, arm_dir(side))
 
 
-def body_visibility_report(bands=('lod1', 'lod2')):
-    """No body pixel below the collar at lod2 front and 3/4 (lod1 is reported); the control strips the hands' mitts."""
+def body_scene(band):
+    """Triangles of the body, of every other opaque mesh, and of those without sleeves and mitts."""
     from lib import body_gate as bg
+    parts = build_parts(band, [n for n in NODES if n not in ('hair_03_short_cropped', 'headwear_01_cosmonaut_dome')])
+    body = parts['body']
+    body_tris = bg.fan(body.main.points(), body.main.faces)
+    other, no_hands = [], []
+    for node, out in parts.items():
+        if node == 'body':
+            continue
+        for shape in [out.main, *out.det.values()]:
+            pts = shape.points()
+            other.append(bg.fan(pts, shape.faces))
+            keep = [f for f, t in zip(shape.faces, shape.tags) if t not in ('hands', 'arms')]
+            if keep:
+                no_hands.append(bg.fan(pts, keep))
+    return body_tris, np.vstack(other), np.vstack(no_hands)
+
+
+def body_visibility_report(bands=('lod1', 'lod2')):
+    """No body pixel below the collar at lod2 front and 3/4 (lod1 is reported). Controls: without sleeves and mitts
+    the body must show, and the round-3 lod2 (sleeve open at the wrist, a small gap) must show body in both views."""
+    from lib import body_gate as bg
+    global LEGACY_WRIST
+    bg.negative_controls()
     for band in bands:
-        parts = build_parts(band, [n for n in NODES if n not in ('hair_03_short_cropped', 'headwear_01_cosmonaut_dome')])
-        body = parts['body']
-        body_tris = bg.fan(body.main.points(), body.main.faces)
-        other, no_hands = [], []
-        for node, out in parts.items():
-            if node == 'body':
-                continue
-            for shape in [out.main, *out.det.values()]:
-                pts = shape.points()
-                other.append(bg.fan(pts, shape.faces))
-                keep = [f for f, t in zip(shape.faces, shape.tags) if t not in ('hands', 'arms')]
-                if keep:
-                    no_hands.append(bg.fan(pts, keep))
-        other, no_hands = np.vstack(other), np.vstack(no_hands)
+        body_tris, other, no_hands = body_scene(band)
         row = []
         for view in ('front', 'threeq'):
             n = bg.worst_body_pixels(body_tris, other, view)
@@ -1050,11 +1060,21 @@ def body_visibility_report(bands=('lod1', 'lod2')):
             assert ctl > 0, f'body gate control found no body without sleeves or mitts at {band} {view}'
             assert band != 'lod2' or n == 0, f'{n} body pixels visible below the collar at lod2 {view}'
         print('BODY_GATE', band, ' '.join(row))
+    if 'lod2' in bands:
+        LEGACY_WRIST = True
+        try:
+            body_tris, other, _ = body_scene('lod2')
+        finally:
+            LEGACY_WRIST = False
+        old = {view: bg.worst_body_pixels(body_tris, other, view) for view in ('front', 'threeq')}
+        print('BODY_GATE_CONTROL open_wrist lod2', ' '.join(f'{k}={v}' for k, v in old.items()), 'FAILS' if min(old.values()) > 0 else 'PASSES')
+        assert min(old.values()) > 0, f'the open-wrist lod2 passes the body gate: {old}'
 
 
 def hair_gate_report(bands=('lodH', 'lod0')):
     """Lock spread (coefficient of variation of width and length) per band; uniform round-3 locks must fail."""
     from lib import hair_gate as hg
+    hg.negative_controls()
     for band in bands:
         build_parts(band, ['hair_03_short'])
         cw, cl, fails = hg.check(LOCK_SIZES)
@@ -1067,6 +1087,7 @@ def hair_gate_report(bands=('lodH', 'lod0')):
 def face_gate_report(assets, bands=ALL_BANDS):
     """Face gate on the painted atlas through each band's own head UVs; the round-3 painting must fail it."""
     from lib import face_gate as fg
+    fg.negative_controls()
     layout, size = assets.layout, atlas.PAGES['atlas']
     legacy = assets.faces['pre'].copy()
     face_features(legacy, layout, build_parts('lodH', ['body']), legacy=True)

@@ -72,10 +72,24 @@ def summary(band, side, m):
             f'length={m["length"] * 1000:.1f}mm')
 
 
+def _synthetic(lo=0.045, hi=0.063, tip=0.02, length=0.132):
+    mid = np.array([lo if i % 2 else hi for i in range(24)])
+    return {'mid': mid, 'tip': np.full(24, tip), 'length': length}
+
+
 def negative_controls():
-    """Synthetic blades (a flat plate, a thin stick) must fail the gate."""
-    plate = {'mid': np.array([0.06 if i % 12 == 0 else 0.012 for i in range(24)]), 'tip': np.full(24, 0.02), 'length': 0.132}
-    stick = {'mid': np.full(24, 0.014), 'tip': np.full(24, 0.006), 'length': 0.132}
+    """A good hand passes; each single defect (and plain blades) must be flagged by its own check."""
+    steps = np.diff(AZIMUTHS + [AZIMUTHS[0] + 360.0])
+    assert len(AZIMUTHS) == 24 and np.allclose(steps, 15.0), 'the turntable is not 24 azimuths every 15 degrees'
+    assert not check_hand('lodH', _synthetic()), 'the good synthetic hand fails the hand gate'
+    cases = {'min width': _synthetic(lo=0.025, hi=0.04), 'min/max': _synthetic(lo=0.035, hi=0.075),
+             'fingertip': _synthetic(tip=0.006), 'long': _synthetic(length=0.15), 'short': _synthetic(length=0.11)}
     for band in GATED:
+        for name, m in cases.items():
+            bad = check_hand(band, m)
+            keyword = 'length' if name in ('long', 'short') else name
+            assert any(keyword in b for b in bad), f'defect "{name}" not flagged at {band}: {bad}'
+        plate = {'mid': np.array([0.06 if i % 12 == 0 else 0.012 for i in range(24)]), 'tip': np.full(24, 0.02), 'length': 0.132}
+        stick = {'mid': np.full(24, 0.014), 'tip': np.full(24, 0.006), 'length': 0.132}
         for name, m in (('plate', plate), ('stick', stick)):
             assert check_hand(band, m), f'a {name} passes the hand gate at {band}'
