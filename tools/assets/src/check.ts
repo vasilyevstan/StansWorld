@@ -195,7 +195,8 @@ async function checkRuntimeContents(
  * Everything `npm run assets:check` verifies on the committed runtime assets, and what an unfinished
  * promotion left around them. A generation left next to the runtime folder, staged or parked, is
  * only called deletable when the folder passes every check and lists at least one pack; a link or a
- * file in the folder's place is reported alone, without reading through it.
+ * file in the folder's place is reported without reading through it, and what was left next to it
+ * is still listed.
  */
 export async function checkRuntimeAssets(
   root: string,

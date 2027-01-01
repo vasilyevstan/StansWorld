@@ -57,8 +57,10 @@ const reason = (error: unknown) => (error instanceof Error ? error.message : Str
  * G11 on the data of a UASTC file: every level holds the 16-byte blocks its mip needs, stored as
  * they are or in Zstandard data whose first frame decompresses to exactly the length the header
  * declares. Node's decoder looks at what follows that frame only when the level inflates to an
- * exact multiple of its 16,384-byte output chunk (see the limits in docs/ART.md), so bytes after
- * the first frame are not part of the verdict.
+ * exact multiple of its 16,384-byte output chunk, and even there not when the tail is a second
+ * frame cut off inside its first 9 bytes (see the limits in docs/ART.md), so whether bytes after the
+ * first frame fail a level depends on its size and on the bytes: they are not a dependable part of
+ * the verdict.
  * An empty level is reported where levels are counted, and the payload of a BasisLZ (ETC1S) file
  * is left to the transcoder (M1c).
  */

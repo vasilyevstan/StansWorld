@@ -1,6 +1,7 @@
 import {
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rename,
@@ -16,10 +17,15 @@ import { MaterialsError } from './materials';
 import { makePipe, runWatched } from './pipeTesting';
 
 // The order in which a disk reports a folder is the disk's business, so a test can reverse it;
-// a test can also watch or fail a rename.
+// a test can also watch or fail a rename, or count the files that are closed.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readdir: vi.fn(actual.readdir), rename: vi.fn(actual.rename) };
+  return {
+    ...actual,
+    open: vi.fn(actual.open),
+    readdir: vi.fn(actual.readdir),
+    rename: vi.fn(actual.rename),
+  };
 });
 
 let root = '';
@@ -44,6 +50,7 @@ afterAll(async () => {
 });
 
 afterEach(() => {
+  vi.mocked(open).mockReset();
   vi.mocked(readdir).mockReset();
   vi.mocked(rename).mockReset();
 });
@@ -99,6 +106,30 @@ describe('diskReader and a named pipe', () => {
     const read = diskReader(place);
     expect(new TextDecoder().decode((await read('plain.bin'))!)).toBe('plain');
     expect(await read('missing.bin')).toBeNull();
+  });
+
+  it('closes every file it opened, whether it read it, refused it or failed on it', async () => {
+    await mkdir(path.join(place, 'folder'));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const opened: string[] = [];
+    const closed: string[] = [];
+    vi.mocked(open).mockImplementation((async (target: string, ...rest: [number]) => {
+      const handle = await actual.open(target, ...rest);
+      const close = handle.close;
+      opened.push(path.basename(target));
+      handle.close = () => {
+        closed.push(path.basename(target));
+        return close();
+      };
+      return handle;
+    }) as never);
+
+    const read = diskReader(place);
+    await read('plain.bin');
+    await read('pipe').catch(() => undefined);
+    await read('folder').catch(() => undefined);
+    expect(opened).toEqual(['plain.bin', 'pipe', 'folder']);
+    expect(closed).toEqual(opened);
   });
 });
 

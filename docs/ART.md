@@ -49,8 +49,9 @@ environment or starts anything.
   and passes every check: next to a folder that is a link or a file, is empty, lists no pack, has
   a broken or unreadable manifest or fails a check, it says "keep it until it does, it may be the
   only good copy". The neighbours of a folder are listed even when a link or a file stands in its
-  place. An entry of the runtime folder that cannot be read (a folder or a link to itself where a
-  file should be, a folder that cannot be listed) is a finding that names it, not an exception.
+  place. An entry of the runtime folder that cannot be read (a folder, a link to itself or a named
+  pipe where a file should be, a folder that cannot be listed) is a finding that names it, not an
+  exception; a named pipe is refused by name, without waiting for a writer.
 - `npm run assets:verify [-- <target>]` (Blender, `ktx`, scratch folder) is G7: it builds twice and
   compares every hash, then damages copies of the result four ways (a flipped byte in a buffer, a
   missing texture, a stray file, a stray link to a buffer) and requires the checker to reject each.
@@ -195,9 +196,9 @@ Each gate has a negative control in its tests: a deliberately bad input must fai
   Then the data itself is read: the meshopt decoder runs over every compressed view of a stored
   buffer and a view that does not decode is a finding; every mip level of a UASTC texture, plain or
   Zstandard-compressed, must hold the blocks its size needs, and a Zstandard level must inflate to
-  exactly the bytes it declares (inflation is capped at that length). Node's decoder does not
-  reliably judge what follows the first frame, so trailing data is not part of the verdict (see the
-  limits).
+  exactly the bytes it declares (inflation is capped at that length). Node's decoder judges what
+  follows the first frame only for some level sizes and some tails, so trailing data is not a
+  dependable part of the verdict (see the limits).
   A pack the checker cannot evaluate is itself a finding that names the pack and the error, and
   the other packs are still judged. Basis LZ (ETC1S) payloads are not decoded yet (see the limits).
   Last, a pack with no other finding must load. It is read by the gltf-transform reader the build
@@ -211,7 +212,7 @@ Each gate has a negative control in its tests: a deliberately bad input must fai
   stops seeing what the reader sees.
 - **Manifest** (build, check): a hash, size or file list disagrees with the folder, a file is
   missing, stray or used by no pack, a pack uses a file its entry does not list, or the folder holds
-  an entry that is not a regular file (a link).
+  an entry that is not a regular file (a link, a named pipe).
 
 Not in place yet, as planned: G4 (garment fit, M1c), G6 ("SLEEPING" legibility, M1c), G10
 (coverage and variation, M4) and the network half of G1 (one request for a shared atlas and the
@@ -295,18 +296,22 @@ Measured on the development machine with Blender 5.2.3 and KTX-Software 4.4.2:
   same bytes first cannot be told apart from the original. Nothing is lost by it: what is in place
   is exactly what the build read.
 - **Zstandard data after the first frame is not reliably judged.** G11 decodes a Zstandard level
-  with Node's `zstdDecompressSync`, and Node looks at what follows the first frame only when the
+  with Node's `zstdDecompressSync`, and whether a tail after the first frame fails the level depends
+  on the level's size and on the tail. Node looks at what follows the first frame only when the
   level inflates to an exact multiple of its 16,384-byte output chunk. Probed on Node 24.13.1, with
   the output limit set to the declared size: at 16,384, 32,768, 49,152, 65,536 and 131,072 bytes a
-  second frame and eight stray bytes were refused (at 16,384 and 65,536 bytes so were one zero byte
-  and a second frame cut off at 10 bytes or more, but one cut off inside its first 9 bytes was
-  accepted); at 64, 100, 1,000, 16,383, 16,385, 16,400, 32,767, 32,784, 49,153, 65,537 and 100,000
-  bytes a second frame and eight stray bytes were both accepted. The real encoder writes one frame
+  second frame and eight stray bytes were refused (at 16,384, 32,768 and 65,536 bytes so were one
+  zero byte and a second frame cut off at 10 bytes or more, but a second frame cut off inside its
+  first 9 bytes, down to its first byte alone, was accepted); at 64, 100, 1,000, 16,383, 16,385,
+  16,400, 32,767, 32,784, 49,153, 65,537 and 100,000 bytes a second frame and eight stray bytes
+  were both accepted. The real encoder writes one frame
   per level, so what the pipeline produces is not affected; a reader that treats trailing data as
   an error is judged when the Basis transcoder comes in with M1c. Giving the decoder a `chunkSize`
-  equal to the level size made it refuse every tested level of 64 bytes or more, but Node rejects a
-  chunk under 64 bytes and a 64-byte chunk is never filled by the 16 to 48-byte levels at the end
-  of every mip chain, so that would only shrink the limit and it is not done.
+  equal to the level size made it refuse a second frame, eight stray bytes, one zero byte and a
+  second frame cut off at 10 bytes or more at every tested level of 64 bytes or more, but the first
+  1 to 9 bytes of a second frame were still accepted at every size. Node also rejects a chunk under
+  64 bytes, and a 64-byte chunk is never filled by the 16 to 48-byte levels at the end of every mip
+  chain, so that would only shrink the limit and it is not done.
 - **The loader that judges a pack is gltf-transform's, not the browser's.** The last gate reads a
   pack with the reader the build uses. Three.js `GLTFLoader` is another implementation, and a pack
   that one reads and the other refuses is judged in the client (M1d).

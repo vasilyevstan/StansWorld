@@ -1,14 +1,43 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { type Stats, constants } from 'node:fs';
+import { lstat, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ReadFile } from './format';
 import { MaterialsError, resolveInside } from './materials';
+
+/** What a file is that is neither a regular file nor a folder, in words. */
+function oddKind(stat: Stats): string {
+  if (stat.isFIFO()) return 'a named pipe';
+  if (stat.isSocket()) return 'a socket';
+  if (stat.isCharacterDevice()) return 'a character device';
+  if (stat.isBlockDevice()) return 'a block device';
+  return 'an unusual kind of file';
+}
+
+/**
+ * The bytes of a file that is meant to be a regular file. Opening a named pipe to read it waits for
+ * a writer, for ever if none comes, and a checker that waits reports nothing; so the file is opened
+ * without waiting and looked at before anything is read. What is neither a regular file nor a folder
+ * is refused by name; a folder fails when it is read (EISDIR), as it always did.
+ */
+async function readRegular(file: string): Promise<Uint8Array> {
+  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() && !stat.isDirectory()) {
+      throw new Error(`it is ${oddKind(stat)}, not a regular file`);
+    }
+    return new Uint8Array(await handle.readFile());
+  } finally {
+    await handle.close();
+  }
+}
 
 /** A reader for files below `root`; null for a file that does not exist. */
 export function diskReader(root: string): ReadFile {
   return async (relative) => {
     try {
-      return new Uint8Array(await readFile(path.join(root, relative)));
+      return await readRegular(path.join(root, relative));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
