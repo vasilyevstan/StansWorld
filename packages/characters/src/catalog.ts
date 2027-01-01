@@ -1,5 +1,5 @@
 import catalogJson from '../catalog.json';
-import { presetAppearance, validateAppearanceFields } from './appearance';
+import { COSMONAUT_ARCHETYPE_ID, presetAppearance, validateAppearanceFields } from './appearance';
 import {
   HAIR_MODES,
   SLOT_NAMES,
@@ -31,6 +31,7 @@ export class CatalogError extends Error {
 type Obj = Record<string, unknown>;
 
 const RGB = /^#[0-9a-fA-F]{6}$/;
+const OPTIONAL_SLOTS: readonly SlotName[] = ['outerwear', 'headwear', 'back', 'accessory'];
 const pad = (id: number) => String(id).padStart(2, '0');
 
 function obj(value: unknown, path: string): Obj {
@@ -122,6 +123,12 @@ export function parseCatalog(input: unknown): Catalog {
     }
     if (typeof o.optional !== 'boolean')
       throw new CatalogError(`${at}.optional`, 'must be a boolean');
+    if (o.optional !== OPTIONAL_SLOTS.includes(SLOT_NAMES[i])) {
+      throw new CatalogError(
+        `${at}.optional`,
+        `must be ${!o.optional} in v1 (top, bottom and shoes are required; the rest optional)`,
+      );
+    }
     return { name: SLOT_NAMES[i], optional: o.optional };
   });
 
@@ -196,6 +203,9 @@ export function parseCatalog(input: unknown): Catalog {
         throw new CatalogError(`${at}.hairMode`, 'is only valid on headwear');
       }
       if (o.unsupportedHaircuts !== undefined) {
+        if (slot !== 'headwear') {
+          throw new CatalogError(`${at}.unsupportedHaircuts`, 'is only valid on headwear');
+        }
         item.unsupportedHaircuts = arr(o.unsupportedHaircuts, `${at}.unsupportedHaircuts`).map(
           (h, i) => {
             if (typeof h !== 'number' || !haircutIds.has(h)) {
@@ -262,6 +272,13 @@ export function parseCatalog(input: unknown): Catalog {
       preset: preset as ArchetypePreset,
     };
   });
+
+  if (!archetypes.some((a) => a.id === COSMONAUT_ARCHETYPE_ID)) {
+    throw new CatalogError(
+      'catalog.archetypes',
+      `must include archetype ${COSMONAUT_ARCHETYPE_ID}, the Small Cosmonaut fallback`,
+    );
+  }
 
   const catalog: Catalog = {
     version,

@@ -42,7 +42,7 @@ describe('appearance code', () => {
   it('round-trips through decode and validate', () => {
     for (const body of ['male', 'female'] as const) {
       const preset = archetypePreset(catalog, COSMONAUT_ARCHETYPE_ID, body);
-      const decoded = decodeAppearance(encodeAppearance(preset));
+      const decoded = decodeAppearance(catalog, encodeAppearance(preset));
       expect(decoded).toEqual({ ok: true, appearance: preset });
       expect(validateAppearance(catalog, encodeAppearance(preset))).toEqual({
         ok: true,
@@ -54,11 +54,32 @@ describe('appearance code', () => {
   it('keeps the version in bits 1 to 7 and the body in bit 0', () => {
     const a: Appearance = { ...archetypePreset(catalog, 1, 'female'), version: 127 };
     expect(encodeAppearance(a)[0]).toBe(0xff);
-    expect(decodeAppearance(encodeAppearance(a))).toMatchObject({
+    expect(decodeAppearance(catalog, encodeAppearance(a))).toMatchObject({
+      ok: false,
+      reason: 'version',
+    });
+    const female = archetypePreset(catalog, 1, 'female');
+    expect(encodeAppearance(female)[0]).toBe(0x03);
+    expect(decodeAppearance(catalog, encodeAppearance(female))).toMatchObject({
       ok: true,
-      appearance: { version: 127, body: 'female' },
+      appearance: { version: 1, body: 'female' },
     });
     expect(() => encodeAppearance({ ...a, version: 128 })).toThrow(RangeError);
+  });
+
+  it('refuses an unknown version or id instead of reporting ok', () => {
+    const code = encodeAppearance(archetypePreset(catalog, 1, 'male'));
+    expect(decodeAppearance(catalog, code)).toMatchObject({ ok: true });
+    const badVersion = code.slice();
+    badVersion[0] = 0x04;
+    expect(decodeAppearance(catalog, badVersion)).toMatchObject({ ok: false, reason: 'version' });
+    const badHaircut = code.slice();
+    badHaircut[3] = 0xff;
+    expect(decodeAppearance(catalog, badHaircut)).toMatchObject({ ok: false, reason: 'haircut' });
+    const both = code.slice();
+    both[0] = 0x04;
+    both[3] = 0xff;
+    expect(decodeAppearance(catalog, both).ok).toBe(false);
   });
 
   it('accepts what the catalog allows and gives a stable reason for everything else', () => {
@@ -119,7 +140,7 @@ describe('appearance code', () => {
     expect(reason(with_({ ...helmet, [AT.haircut]: afro }))).toBe('hair_mode');
     expect(reason(with_({ ...helmet, [AT.haircut]: ponytail }))).toBe('ok');
     expect(reason(with_({ ...helmet, [AT.haircut]: 3 }))).toBe('ok');
-    expect(reason(with_({ ...helmet, [AT.haircut]: 1 }))).toBe('hair_mode');
+    expect(reason(with_({ ...helmet, [AT.haircut]: 1 }))).toBe('ok'); // bald has a cropped variant
     expect(
       reason(with_({ [SLOT_AT.headwear]: 0, [SLOT_AT.headwear + 7]: 0, [AT.haircut]: afro })),
     ).toBe('ok');

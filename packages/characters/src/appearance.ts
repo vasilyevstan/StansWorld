@@ -68,8 +68,9 @@ export function encodeAppearance(a: Appearance): Uint8Array {
   return out;
 }
 
-// Structural decode only: exact length and zero reserved bytes. Use validateAppearance for the catalog.
-export function decodeAppearance(code: Uint8Array): AppearanceResult {
+// Structural unpack only: exact length and zero reserved bytes. Private; the public decoder is
+// decodeAppearance, which also validates against the catalogue.
+function unpackAppearance(code: Uint8Array): AppearanceResult {
   if (code.length !== APPEARANCE_CODE_BYTES) {
     return fail('length', `${code.length} bytes, not ${APPEARANCE_CODE_BYTES}`);
   }
@@ -139,10 +140,13 @@ export function validateAppearanceFields(catalog: Catalog, a: Appearance): Appea
   return { ok: true, appearance: a };
 }
 
-export function validateAppearance(catalog: Catalog, code: Uint8Array): AppearanceResult {
-  const decoded = decodeAppearance(code);
-  return decoded.ok ? validateAppearanceFields(catalog, decoded.appearance) : decoded;
+// Decodes the 24 bytes and validates every rule, so ok means the appearance is renderable.
+export function decodeAppearance(catalog: Catalog, code: Uint8Array): AppearanceResult {
+  const unpacked = unpackAppearance(code);
+  return unpacked.ok ? validateAppearanceFields(catalog, unpacked.appearance) : unpacked;
 }
+
+export const validateAppearance = decodeAppearance;
 
 export function presetAppearance(archetype: Archetype, body: Body): Appearance {
   const { preset } = archetype;

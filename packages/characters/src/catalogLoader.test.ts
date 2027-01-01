@@ -50,6 +50,15 @@ describe('loadCatalog', () => {
       /^catalog\.items\.headwear\[0\]\.hairMode:/,
     );
     expect(message((c) => (c.items.top[0].hairMode = 'full'))).toMatch(/only valid on headwear/);
+    expect(message((c) => (c.slots[0].optional = true))).toMatch(/^catalog\.slots\[0\]\.optional:/);
+    expect(message((c) => (c.slots[1].optional = true))).toMatch(/^catalog\.slots\[1\]\.optional:/);
+    expect(message((c) => (c.slots[4].optional = false))).toMatch(
+      /^catalog\.slots\[4\]\.optional:/,
+    );
+    expect(message((c) => (c.archetypes[0].id = 2))).toMatch(/must include archetype 1/);
+    expect(message((c) => (c.items.shoes[0].unsupportedHaircuts = [12]))).toMatch(
+      /^catalog\.items\.shoes\[0\]\.unsupportedHaircuts: is only valid on headwear/,
+    );
     expect(message((c) => (c.items.headwear[0].unsupportedHaircuts = [2]))).toMatch(
       /unsupportedHaircuts\[0\]/,
     );

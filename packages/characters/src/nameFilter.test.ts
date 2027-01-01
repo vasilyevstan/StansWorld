@@ -54,6 +54,22 @@ describe('createNameFilter', () => {
     }
   });
 
+  it('keeps non-Latin letters in the fold and maps Latin-extended lookalikes', () => {
+    expect(foldName('\u05e9\u05dc\u05d5\u05dd')).toBe('\u05e9\u05dc\u05d5\u05dd');
+    expect(foldName('adm\u0131n')).toBe('admin');
+    expect(foldName('\u00f8\u0111\u0142\u00df')).toBe('odls');
+    expect(problem('adm\u0131n')).toBe('blocked');
+    expect(problem('\u0391dm\u03b9n')).toBe('blocked');
+  });
+
+  it('blocks Hebrew and Cyrillic entries, including their own lookalikes', () => {
+    const custom = createNameFilter(['\u05e9\u05dc\u05d5\u05dd', '\u0430\u0434\u043c\u0438\u043d']);
+    expect(custom.isBlocked('x\u05e9\u05dc\u05d5\u05dd')).toBe(true);
+    expect(custom.isBlocked('\u0410\u0414\u041c\u0418\u041d')).toBe(true);
+    expect(custom.isBlocked('\u05e9\u05dc')).toBe(false);
+    expect(custom.isBlocked('admin')).toBe(false);
+  });
+
   it('applies the syntax rules first, so their problems win', () => {
     expect(problem('a')).toBe('length');
     expect(problem('adm_in')).toBe('characters');

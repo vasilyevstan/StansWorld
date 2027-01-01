@@ -16,6 +16,14 @@ const CONFUSABLES: Record<string, string> = {
   '!': 'i',
   '|': 'i',
   '\u00df': 'ss',
+  '\u0131': 'i',
+  '\u00f8': 'o',
+  '\u0111': 'd',
+  '\u0142': 'l',
+  '\u00e6': 'ae',
+  '\u0153': 'oe',
+  '\u0127': 'h',
+  '\u0167': 't',
   // Cyrillic
   '\u0430': 'a',
   '\u0432': 'b',
@@ -33,10 +41,12 @@ const CONFUSABLES: Record<string, string> = {
   '\u0445': 'x',
   '\u0455': 's',
   '\u0501': 'd',
+  '\u04cf': 'l',
   // Greek
   '\u03b1': 'a',
   '\u03b2': 'b',
   '\u03b5': 'e',
+  '\u03b7': 'n',
   '\u03b9': 'i',
   '\u03ba': 'k',
   '\u03bd': 'v',
@@ -47,12 +57,13 @@ const CONFUSABLES: Record<string, string> = {
   '\u03c7': 'x',
 };
 
-// The comparison form: separators and punctuation vanish, repeated letters collapse.
+// The comparison form keeps every Unicode letter and digit (so non-Latin blocklist entries work),
+// maps lookalikes onto a Latin skeleton, drops separators and punctuation, collapses repeats.
 export function foldName(raw: string): string {
   const mapped = [...raw.normalize('NFKC').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')]
     .map((ch) => CONFUSABLES[ch] ?? ch)
     .join('');
-  return mapped.replace(/[^a-z0-9]/g, '').replace(/(.)\1+/g, '$1');
+  return mapped.replace(/[^\p{L}\p{N}]/gu, '').replace(/(.)\1+/gu, '$1');
 }
 
 export type NameFilterProblem = NameProblem | 'blocked';
