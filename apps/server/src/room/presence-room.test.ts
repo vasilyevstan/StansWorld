@@ -194,4 +194,47 @@ describe('observers cannot change what is sent', () => {
     expect(plain.flat().some((m) => m.includes('"type":"UPDATE"'))).toBe(true);
     expect(plain.flat().some((m) => m.includes('"type":"SLEEP"'))).toBe(true);
   });
+
+  it('presence has already queued its messages when the user listener runs (room, presence, user)', () => {
+    const seen: boolean[] = [];
+    let viewer: { pending: boolean } | undefined;
+    const f = makeFixture({
+      room: {
+        listener: {
+          onAttach: (_c, _s, kind) => {
+            if (kind === 'wake' && viewer) seen.push(viewer.pending);
+          },
+          onSleep: () => {
+            if (viewer) seen.push(viewer.pending);
+          },
+        },
+      },
+    });
+    try {
+      const a = f.character(1, 'Ann', 150, 300);
+      const b = f.character(2, 'Bob', 153, 300);
+      const first = f.join(1, a.id);
+      first.session.deliver();
+      viewer = first.session;
+      const second = f.join(2, b.id);
+      expect(seen).toEqual([true]);
+      first.session.deliver();
+      second.session.receive(frame({ type: 'SLEEP' }));
+      expect(seen).toEqual([true, true]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('a rename that raises the revision reaches the ENTER of a later viewer', () => {
+    const a = fx.character(1, 'Ann', 150, 300);
+    const b = fx.character(2, 'Bob', 153, 300);
+    const c = fx.character(3, 'Cy', 156, 300);
+    fx.join(1, a.id);
+    const renamer = fx.join(2, b.id);
+    renamer.session.receive(frame({ type: 'RENAME', name: 'Robert' }));
+    const late = fx.join(3, c.id);
+    const enters = late.sink.all.filter((m) => m.type === 'ENTER');
+    expect(enters.map((m) => (m as { revision: number }).revision)).toEqual([1, 2]);
+  });
 });

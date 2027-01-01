@@ -117,10 +117,10 @@ describe('ENTER', () => {
   });
 
   it('lists the others in ascending slot order and never the player itself', () => {
-    const ps = [3, 1, 2].map((n) => player(n, centre(8, 8).x + n, centre(8, 8).z));
+    const ps = [3, 2, 1].map((n) => player(n, centre(8, 8).x + n, centre(8, 8).z));
     for (const p of ps) join(p);
-    const last = ps[0];
-    expect(last.take().map((m) => (m as { slot?: number }).slot)).toEqual([0, 1]);
+    const last = ps[2];
+    expect(last.take().map((m) => (m as { slot?: number }).slot)).toEqual([1, 2]);
   });
 
   it('carries the revision of the character and a later revision for a later viewer', () => {
@@ -209,6 +209,20 @@ describe('LEAVE(0) and the hysteresis', () => {
 });
 
 describe('UPDATE', () => {
+  it('orders movers by slot even when the viewer learned of them in another order', () => {
+    const a = player(1, centre(8, 8).x, centre(8, 8).z);
+    const c = player(3, centre(8, 8).x + 100, centre(8, 8).z);
+    const b = player(2, centre(8, 8).x + 400, centre(8, 8).z);
+    for (const p of [a, c, b]) join(p);
+    b.moveTo(centre(8, 8).x + 150, centre(8, 8).z);
+    a.take();
+    c.moveTo(centre(8, 8).x + 101, centre(8, 8).z);
+    b.moveTo(centre(8, 8).x + 151, centre(8, 8).z);
+    presence.tick();
+    const [update] = a.take();
+    expect((update as { movers: { slot: number }[] }).movers.map((m) => m.slot)).toEqual([1, 2]);
+  });
+
   it('sends nothing when nothing changed, and nothing right after ENTER', () => {
     const a = player(1, centre(8, 8).x, centre(8, 8).z);
     join(a);
