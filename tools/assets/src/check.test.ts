@@ -564,4 +564,69 @@ describe('assets:check around the runtime folder', () => {
       ],
     });
   });
+
+  describe('a parked generation is asked to be deleted only once the runtime folder beside it passes', () => {
+    const keep = (entry: string) =>
+      `${entry} is left over from a promotion that did not finish, and assets does not pass the checks: ` +
+      'keep it until it does, it may be the only good copy';
+
+    it('lists what a promotion left next to a link in the place of the runtime folder', async () => {
+      await mkdir(sibling('real'));
+      await symlink(sibling('real'), folder());
+      await mkdir(sibling('assets.next-0a1b2c3d'));
+      await mkdir(sibling('assets.previous-aabbccdd'));
+      expect(await check()).toEqual({
+        findings: [
+          'assets is a link; the runtime folder must be a real folder',
+          'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
+          keep('assets.previous-aabbccdd'),
+        ],
+      });
+    });
+
+    it('does the same next to a file in the place of the runtime folder', async () => {
+      await writeFile(folder(), 'not a folder');
+      await mkdir(sibling('assets.previous-aabbccdd'));
+      expect(await check()).toEqual({
+        findings: [
+          'assets is not a folder; the runtime folder must be a real folder',
+          keep('assets.previous-aabbccdd'),
+        ],
+      });
+    });
+
+    it('keeps every parked generation next to an empty runtime folder: no live pack makes them leftovers', async () => {
+      await mkdir(folder());
+      await mkdir(sibling('assets.previous-aabbccdd'));
+      await mkdir(sibling('assets.previous-11223344'));
+      expect(await check()).toEqual({
+        findings: [keep('assets.previous-11223344'), keep('assets.previous-aabbccdd')],
+      });
+    });
+
+    it('keeps one next to a runtime folder whose manifest is broken', async () => {
+      await mkdir(folder());
+      await writeFile(path.join(folder(), MANIFEST_NAME), '{"version": 1,');
+      await mkdir(sibling('assets.previous-aabbccdd'));
+      expect(await check()).toEqual({
+        findings: [keep('assets.previous-aabbccdd'), 'manifest.json is not valid JSON'],
+      });
+    });
+
+    it('says "delete it" while the runtime folder passes, and keeps it the moment the folder does not', async () => {
+      const pack = await makeCheckablePack(folder());
+      await commitPack(pack, testRecord(pack));
+      await mkdir(sibling('assets.previous-aabbccdd'));
+      expect(await check()).toEqual({
+        findings: [
+          'assets.previous-aabbccdd is left over from a promotion that did not finish: delete it',
+        ],
+      });
+
+      await rm(path.join(folder(), pack.textures.normal));
+      const { findings } = await check();
+      expect(findings[0]).toBe(keep('assets.previous-aabbccdd'));
+      expect(findings.length).toBeGreaterThan(1);
+    });
+  });
 });

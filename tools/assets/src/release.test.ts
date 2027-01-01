@@ -325,6 +325,55 @@ describe('checkRuntimeFolder', () => {
   );
 });
 
+describe('a root with ".." in it', () => {
+  // The file system reads `hop/..` as the parent of the folder `hop` links to; read as text it is the parent of `hop` itself.
+  const spelled = () => `${at('hop')}/../local`;
+
+  beforeEach(async () => {
+    await mkdir(at('outer', 'nested'), { recursive: true });
+    await symlink(at('outer', 'nested'), at('hop'));
+  });
+
+  const assembled = async () => assemble(await build(at('out')), at('out'), at('tree'), null);
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['findLeftovers', () => findLeftovers(spelled())],
+    ['checkRuntimeFolder', () => checkRuntimeFolder(spelled())],
+    ['readManifest', () => readManifest(spelled())],
+    [
+      'assembleTree, for the tree',
+      async () => assemble(await build(at('out')), at('out'), spelled(), null),
+    ],
+    [
+      'assembleTree, for the base',
+      async () => assemble(await build(at('out')), at('out'), at('tree'), spelled()),
+    ],
+    [
+      'promoteTree, for the tree',
+      async () => promoteTree(spelled(), at('runtime'), await assembled()),
+    ],
+    [
+      'promoteTree, for the runtime folder',
+      async () => promoteTree(at('tree'), spelled(), await assembled()),
+    ],
+  ])(
+    'is refused by %s, and nothing is written where either reading would put it',
+    async (_name, call) => {
+      const refusal = call();
+      await expect(refusal).rejects.toBeInstanceOf(ReleaseError);
+      await expect(refusal).rejects.toThrow(`${spelled()} has a ".." in it`);
+
+      expect(await exists(at('local'))).toBe(false);
+      expect(await exists(at('outer', 'local'))).toBe(false);
+    },
+  );
+
+  it('is not needed: the same folder spelled without it is judged as it always was (control)', async () => {
+    expect(await findLeftovers(at('local'))).toEqual([]);
+    expect(await checkRuntimeFolder(at('local'))).toEqual({ findings: [], usable: true });
+  });
+});
+
 describe('assembleTree', () => {
   it('lays out a new pack and nothing else, byte for byte, leaving the build folder alone', async () => {
     const built = await build(at('out'));

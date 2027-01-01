@@ -676,6 +676,8 @@ describe('G11 glTF shape', () => {
         'scene 0: node 2 does not exist',
       ],
       ['a joint that does not exist', ['skins.0.joints', [0, 5]], 'skin 0: joint 5 does not exist'],
+      ['a skin without joints', ['skins.0.joints', undefined], 'skin 0: joints is missing'],
+      ['joints that are not a list', ['skins.0.joints', 0], 'skin 0: joints must be a list'],
       [
         'an inverse bind accessor that does not exist',
         ['skins.0.inverseBindMatrices', 8],
@@ -807,6 +809,22 @@ describe('G11 glTF shape', () => {
         'a sampler that is text',
         ['animations.0.samplers.0', 'x'],
         'animation 0 sampler 0 must be an object',
+      ],
+      [
+        'a second sampler that is null',
+        ['animations.0.samplers', [{ input: 2, output: 0 }, null]],
+        'animation 0 sampler 1 must be an object',
+      ],
+      [
+        'a second sampler whose output does not exist',
+        [
+          'animations.0.samplers',
+          [
+            { input: 2, output: 0 },
+            { input: 2, output: 9 },
+          ],
+        ],
+        'animation 0 sampler 1: output accessor 9 does not exist',
       ],
       [
         'a channel that is null',

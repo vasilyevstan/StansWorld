@@ -659,6 +659,57 @@ describe('G11 runtime packs', () => {
     });
   });
 
+  describe('a file that its loader cannot read', () => {
+    it("is reported with the loader's reason, and nothing else is judged of it", async () => {
+      const pack = await makePack(root);
+      Object.assign(pack.json, { cameras: [{}] });
+      await savePack(pack);
+      const result = await check(pack);
+      expect(result.findings).toHaveLength(1);
+      expect(result.findings[0]).toMatch(
+        /^characters\/test\.gltf: the glTF loader cannot read this pack \(.+\)$/,
+      );
+      expect(result.json).toBeNull();
+    });
+
+    it('is not asked about a pack that already has findings: they are reported alone', async () => {
+      const pack = await makePack(root);
+      Object.assign(pack.json, { cameras: [{}] });
+      await savePack(pack);
+      await rm(path.join(root, pack.textures.normal));
+      expect((await check(pack)).findings).toEqual([
+        `characters/test.gltf: texture file ${pack.textures.normal} is missing`,
+      ]);
+    });
+
+    it('reads a pack with cameras and a declared material extension (false-positive control)', async () => {
+      const pack = await makePack(root);
+      Object.assign(pack.json, {
+        cameras: [{ type: 'perspective', perspective: { yfov: 0.8, znear: 0.1 } }],
+        extensionsUsed: [...pack.json.extensionsUsed!, 'KHR_materials_clearcoat'],
+      });
+      Object.assign(pack.json.materials![0].extensions!, {
+        KHR_materials_clearcoat: { clearcoatFactor: 0.5, clearcoatTexture: { index: 0 } },
+      });
+      await savePack(pack);
+      expect((await check(pack)).findings).toEqual([]);
+    });
+
+    it('is given the files under the names the glTF gives them, not under their paths', async () => {
+      const pack = await makePack(root);
+      pack.json.buffers![0].uri = './test.bin';
+      await savePack(pack);
+      expect((await check(pack)).findings).toEqual([]);
+    });
+
+    it('is given a copy: the JSON that later gates read is the file as it was written', async () => {
+      const pack = await makePack(root);
+      const result = await check(pack);
+      expect(result.findings).toEqual([]);
+      expect(result.json).toEqual(JSON.parse(await readFile(path.join(root, pack.gltf), 'utf8')));
+    });
+  });
+
   describe('a buffer file against the length its glTF declares', () => {
     it.each([
       [1, 'has 1 bytes'],

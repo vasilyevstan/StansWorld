@@ -81,6 +81,19 @@ beforeAll(async () => {
     ],
   });
   for (const texture of pack.json.textures ?? []) Object.assign(texture, { sampler: 0 });
+  // What a pack may carry without the pipeline writing it: cameras, a node that looks through one,
+  // and a material extension with a texture reference. Nested values only get tried where they exist.
+  Object.assign(pack.json, {
+    cameras: [
+      { type: 'perspective', perspective: { yfov: 0.8, znear: 0.1, zfar: 100, aspectRatio: 1.5 } },
+      { type: 'orthographic', orthographic: { xmag: 2, ymag: 2, znear: 0.1, zfar: 50 } },
+    ],
+    extensionsUsed: [...(pack.json.extensionsUsed ?? []), 'KHR_materials_clearcoat'],
+  });
+  Object.assign(pack.json.nodes![1], { camera: 0 });
+  Object.assign(pack.json.materials![0].extensions!, {
+    KHR_materials_clearcoat: { clearcoatFactor: 0.5, clearcoatTexture: { index: 0 } },
+  });
   await savePack(pack);
   await commitPack(pack, testRecord(pack));
   manifestText = await readFile(path.join(root, MANIFEST_NAME), 'utf8');
@@ -278,6 +291,20 @@ const PROPERTIES: [pattern: string, names: string[]][] = [
   ['buffers.*.extensions.EXT_meshopt_compression', ['fallback']],
   ['textures.*.extensions.KHR_texture_basisu', ['source']],
   ['materials.*.extensions.STANSWORLD_tint_mask', ['tintMaskTexture']],
+  ['cameras.*', ['type', 'perspective', 'orthographic', 'name', ...EXTENSIONS_AND_EXTRAS]],
+  ['cameras.*.perspective', ['aspectRatio', 'yfov', 'zfar', 'znear', ...EXTENSIONS_AND_EXTRAS]],
+  ['cameras.*.orthographic', ['xmag', 'ymag', 'zfar', 'znear', ...EXTENSIONS_AND_EXTRAS]],
+  [
+    'materials.*.extensions.KHR_materials_clearcoat',
+    [
+      'clearcoatFactor',
+      'clearcoatTexture',
+      'clearcoatRoughnessFactor',
+      'clearcoatRoughnessTexture',
+      'clearcoatNormalTexture',
+    ],
+  ],
+  ['materials.*.extensions.KHR_materials_clearcoat.clearcoatTexture', TEXTURE_INFO],
 ];
 
 /** Every property from `PROPERTIES` that the pack lacks, added with each wrong value. */
@@ -337,6 +364,79 @@ describe('G11 glTF shape: wrong types against the loader', () => {
     ['a list of samplers that is not a list', ['samplers'], {}],
   ])('the oracle sees what the loader cannot read: %s', async (_name, at, value) => {
     expect(await loaderError(patched(pack.json, at, value))).not.toBeNull();
+  });
+
+  it('records a hole when a gate lets through a pack that the loader cannot read (the oracle is live)', async () => {
+    const broken = patched(pack.json, ['cameras'], [{}]);
+    expect(await sweep(async () => [], [{ id: 'cameras <- [{}]', json: broken }])).toEqual({
+      tried: 1,
+      letThrough: 1,
+      holes: ['cameras <- [{}]'],
+    });
+    expect(await sweep(wholeChain, [{ id: 'cameras <- [{}]', json: broken }])).toEqual({
+      tried: 1,
+      letThrough: 0,
+      holes: [],
+    });
+  });
+
+  describe('packs that the loader cannot read, each of which an earlier version of the chain let through', () => {
+    const camera = { type: 'perspective', perspective: { yfov: 0.8, znear: 0.1 } };
+    const withExtension = (name: string, payload: unknown) =>
+      patched(
+        patched(pack.json, ['extensionsUsed'], [...(pack.json.extensionsUsed ?? []), name]),
+        ['extensions'],
+        { [name]: payload },
+      );
+    // Built when the test runs: the pack they start from exists only after `beforeAll`.
+    const cases: [string, () => unknown][] = [
+      ['a camera that has no type and no projection', () => patched(pack.json, ['cameras'], [{}])],
+      [
+        'a perspective camera without its projection, after four valid ones',
+        () =>
+          patched(
+            pack.json,
+            ['cameras'],
+            [camera, camera, camera, camera, { type: 'perspective', perspective: null }],
+          ),
+      ],
+      [
+        'a skin with no joints, appended',
+        () => patched(pack.json, ['skins'], [...pack.json.skins!, {}]),
+      ],
+      [
+        'an extension that the file requires and the loader does not know',
+        () =>
+          patched(
+            pack.json,
+            ['extensionsRequired'],
+            [...(pack.json.extensionsRequired ?? []), 'VENDOR_unknown'],
+          ),
+      ],
+      [
+        'a texture reference of 9e100 in a declared material extension',
+        () =>
+          patched(
+            pack.json,
+            ['materials', 0, 'extensions', 'KHR_materials_clearcoat', 'clearcoatTexture', 'index'],
+            9e100,
+          ),
+      ],
+      [
+        'a declared light extension with a null light',
+        () => withExtension('KHR_lights_punctual', { lights: [null] }),
+      ],
+      [
+        'a declared variants extension with a null variant',
+        () => withExtension('KHR_materials_variants', { variants: [null] }),
+      ],
+    ];
+
+    it.each(cases)('%s', async (_name, build) => {
+      const json = build();
+      expect(await loaderError(json), 'the loader cannot read it').not.toBeNull();
+      expect(await wholeChain(json), 'the chain refuses it').not.toEqual([]);
+    });
   });
 
   it('lets nothing through: no wrong value the loader cannot read passes the whole chain', async () => {
