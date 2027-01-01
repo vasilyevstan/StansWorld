@@ -165,6 +165,31 @@ describe('HELLO: limits and the one-awake rule', () => {
     expect(fx.room.awakeCount).toBe(1);
   });
 
+  it('a second sleep write for the retired character is never attempted: the wake commits once', () => {
+    const first = fx.character(1, 'Ann', 150, 300);
+    const second = fx.character(1, 'Ann2', 160, 310);
+    const a = fx.join(1, first.id);
+    a.session.disconnected();
+    fx.clock.advance(3000);
+    const attempts: number[] = [];
+    const real = fx.store.sleepCharacter;
+    fx.store.sleepCharacter = (id) => {
+      attempts.push(id);
+      throw new Error('a second sleep write was attempted');
+    };
+    try {
+      const b = fx.join(1, second.id);
+      expect(b.sink.types()).toEqual(['WELCOME']);
+      expect(attempts).toEqual([]);
+      expect(fx.room.awakeById.has(first.id)).toBe(false);
+      expect(fx.room.awakeById.has(second.id)).toBe(true);
+      expect(fx.store.getCharacter(first.id)!.state).toBe(CharacterState.asleep);
+      expect(fx.store.getCharacter(second.id)!.state).toBe(CharacterState.awake);
+    } finally {
+      fx.store.sleepCharacter = real;
+    }
+  });
+
   it('counts the freed grace slot when the world is otherwise full', () => {
     fx.close();
     fx = makeFixture({ room: { config: { maxAwake: 1 } } });

@@ -143,6 +143,19 @@ describe('R8-1 a thrown value is printed only when the room is quiet', () => {
     expect(fx.room.pendingOperations).toBe(0);
     expect(forgotten).toEqual([]);
   });
+  it.each([undefined, null, 0, ''])(
+    'a falsy late fault (%j) is still logged once, and the room stays usable',
+    (value) => {
+      const { move, state } = setup(() => value);
+      expect((move() as Error).message).toBe(errorOf(poisonA));
+      expect(fx.logs.filter((l) => l.includes('second fault while disposing'))).toEqual([
+        `room: a second fault while disposing the queue: ${String(value)}`,
+      ]);
+      expect(fx.room.pendingOperations).toBe(0);
+      const logger = fx.join(9, state.loggerId!);
+      expect(logger.sink.types()).toEqual(['WELCOME']);
+    },
+  );
 });
 
 describe('R8-2 the room hands handlers a private core; its helpers are not public', () => {
@@ -188,5 +201,23 @@ describe('R8-3 the oracle for stale work has its own control', () => {
     expect(seen).toEqual([1]);
     expect((quiet as Error).message).toMatch(/1 operations are still queued/);
     expect(() => expectQuiet(fx.room)).not.toThrow();
+  });
+
+  it('counts every queued job: 0, 1, 2, 3 behind a running one, then 0', () => {
+    build();
+    const trigger = fx.join(1, fx.character(1, 'Ann').id);
+    const seen: number[] = [fx.room.pendingOperations];
+    let once = false;
+    trigger.sink.onSend = (messages) => {
+      if (!messages.some((m) => m.type === 'PONG') || once) return;
+      once = true;
+      for (let i = 0; i < 3; i++) {
+        fx.room.forget([PROBE + i]);
+        seen.push(fx.room.pendingOperations);
+      }
+    };
+    trigger.session.receive(ping(1));
+    seen.push(fx.room.pendingOperations);
+    expect(seen).toEqual([0, 1, 2, 3, 0]);
   });
 });
