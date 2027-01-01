@@ -5,6 +5,7 @@ import {
   checkMaterialSlots,
   parseMaterials,
   resolveInside,
+  specOf,
 } from './materials';
 
 const valid = {
@@ -37,6 +38,36 @@ describe('parseMaterials', () => {
     expect(parsed.materials.mat_body).not.toBe(valid.materials.mat_body);
   });
 
+  it('keeps a material named __proto__ as an entry of its own, not as the table’s prototype', () => {
+    const parsed = parseMaterials(
+      JSON.parse('{"version":1,"materials":{"__proto__":{"baseColor":"maps/a.png"}}}'),
+    );
+    expect(Object.keys(parsed.materials)).toEqual(['__proto__']);
+    expect(Object.getPrototypeOf(parsed.materials)).toBe(Object.prototype);
+    expect(Object.hasOwn(parsed.materials, 'baseColor')).toBe(false);
+    expect(checkMaterialSlots(parsed)).toEqual([
+      'material "__proto__" declares no normal map',
+      'material "__proto__" declares no orm map',
+    ]);
+  });
+});
+
+describe('specOf', () => {
+  const file = parseMaterials(valid);
+
+  it('finds a material by its own name', () => {
+    expect(specOf(file, 'mat_glass')).toEqual(valid.materials.mat_glass);
+  });
+
+  it.each(['constructor', 'toString', 'hasOwnProperty', '__proto__', 'mat_missing'])(
+    'finds nothing for %s, which is not a material of the file',
+    (name) => {
+      expect(specOf(file, name)).toBeUndefined();
+    },
+  );
+});
+
+describe('parseMaterials refusals', () => {
   it.each([
     ['not an object', 'text'],
     ['an array', []],

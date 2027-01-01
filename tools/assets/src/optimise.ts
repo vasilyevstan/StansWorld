@@ -30,6 +30,7 @@ import {
   checkMaterialSlots,
   parseMaterials,
   resolveInside,
+  specOf,
 } from './materials';
 import { remapSkins } from './skins';
 import { StansworldTintMask } from './tintMask';
@@ -143,7 +144,7 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
   const modelMaterials = doc.getRoot().listMaterials();
   const modelNames = new Set(modelMaterials.map((material) => material.getName()));
   for (const name of modelNames) {
-    if (!materials.materials[name])
+    if (!specOf(materials, name))
       findings.push(`material "${name}" has no entry in ${stem}.materials.json`);
   }
   for (const name of Object.keys(materials.materials)) {
@@ -209,7 +210,10 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
     };
   }
   for (const material of modelMaterials) {
-    const spec = materials.materials[material.getName()];
+    const spec = specOf(materials, material.getName());
+    // Unreachable: a model material without an entry is a finding, and findings return above.
+    if (!spec)
+      throw new Error(`material "${material.getName()}" has no entry in ${stem}.materials.json`);
     const texture = (slot: MapSlot) => textures.get(`${slot}:${spec[slot]}`) ?? null;
     material
       .setBaseColorFactor([1, 1, 1, 1])

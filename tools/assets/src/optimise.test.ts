@@ -669,6 +669,23 @@ describe('optimise: what it refuses', () => {
     expect(calls).toHaveLength(4);
   });
 
+  it('a model material named like an inherited property is reported as not listed', async () => {
+    await refused({ doc: rigDocument({ material: 'toString' }) }, [
+      'material "toString" has no entry in fixture.materials.json',
+      'fixture.materials.json lists "mat_body", which the model does not have',
+    ]);
+  });
+
+  it('a material named __proto__ is checked like any other', async () => {
+    await refused(
+      {
+        doc: rigDocument({ material: '__proto__' }),
+        materials: `{"version":1,"materials":{"__proto__":{"baseColor":"maps/body_basecolor.png"}}}`,
+      },
+      ['material "__proto__" declares no normal map', 'material "__proto__" declares no orm map'],
+    );
+  });
+
   it('a materials file that is not one', async () => {
     await stage(at('stage'), { materials: '{"version": 2}' });
     await expect(run(at('stage'), at('out'))).rejects.toThrow(MaterialsError);

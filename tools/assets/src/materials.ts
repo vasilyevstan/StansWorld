@@ -34,7 +34,7 @@ export function parseMaterials(value: unknown): MaterialsFile {
     throw new MaterialsError('a materials file must be {"version": 1, "materials": {...}}');
   }
   const known = new Set<string>([...MAP_SLOTS, 'tinted']);
-  const materials: Record<string, MaterialSpec> = {};
+  const entries: [string, MaterialSpec][] = [];
   for (const [name, raw] of Object.entries(value.materials)) {
     if (!isRecord(raw)) throw new MaterialsError(`material "${name}" must be an object`);
     for (const key of Object.keys(raw)) {
@@ -56,9 +56,15 @@ export function parseMaterials(value: unknown): MaterialsFile {
       }
       spec.tinted = raw.tinted;
     }
-    materials[name] = spec;
+    entries.push([name, spec]);
   }
-  return { version: 1, materials };
+  // `fromEntries` creates own properties, so a material named `__proto__` is an entry, not the table's prototype.
+  return { version: 1, materials: Object.fromEntries(entries) };
+}
+
+/** A material of the file by its own name; inherited names such as `constructor` are not materials. */
+export function specOf(file: MaterialsFile, name: string): MaterialSpec | undefined {
+  return Object.hasOwn(file.materials, name) ? file.materials[name] : undefined;
 }
 
 /** Resolve a path from a materials file; anything that leaves the stage folder is refused. */
