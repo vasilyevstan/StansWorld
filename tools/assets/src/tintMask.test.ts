@@ -5,6 +5,7 @@ import { syntheticKtx2 } from './packTesting';
 import { png } from './stageTesting';
 import { STANSWORLD_TINT_MASK, StansworldTintMask, type TintMask } from './tintMask';
 
+const BASE_PNG = png(() => [10, 20, 30]);
 const MASK_PNG = png(() => [255, 0, 0]);
 
 function maskOf(doc: Document, material: number): TintMask | null {
@@ -16,17 +17,22 @@ describe('STANSWORLD_tint_mask', () => {
     const io = await createIO();
     const doc = new Document();
     const extension = doc.createExtension(StansworldTintMask);
+    // The mask is the second texture, so a reader that took the first one would be caught.
+    const base = doc.createTexture('base').setImage(BASE_PNG).setMimeType('image/png');
     const texture = doc.createTexture('mask').setImage(MASK_PNG).setMimeType('image/png');
     const tint = extension.createTintMask().setTintMaskTexture(texture);
     tint.setExtras({ regions: ['main', 'trim', 'accent'] });
-    doc.createMaterial('mat_body').setExtension(STANSWORLD_TINT_MASK, tint);
+    doc
+      .createMaterial('mat_body')
+      .setBaseColorTexture(base)
+      .setExtension(STANSWORLD_TINT_MASK, tint);
     doc.createMaterial('mat_plain');
 
     const json = await io.writeJSON(doc);
 
     expect(json.json.extensionsUsed).toContain(STANSWORLD_TINT_MASK);
     expect(json.json.materials?.[0].extensions?.[STANSWORLD_TINT_MASK]).toEqual({
-      tintMaskTexture: { index: 0 },
+      tintMaskTexture: { index: 1 },
       extras: { regions: ['main', 'trim', 'accent'] },
     });
     expect(json.json.materials?.[1].extensions).toBeUndefined();
@@ -34,6 +40,7 @@ describe('STANSWORLD_tint_mask', () => {
     const back = await io.readJSON(json);
     const mask = maskOf(back, 0);
     expect(mask?.getTintMaskTexture()?.getImage()).toEqual(MASK_PNG);
+    expect(back.getRoot().listMaterials()[0].getBaseColorTexture()?.getImage()).toEqual(BASE_PNG);
     expect(mask?.getTintMaskTextureInfo()).not.toBeNull();
     expect(mask?.getExtras()).toEqual({ regions: ['main', 'trim', 'accent'] });
     expect(maskOf(back, 1)).toBeNull();
