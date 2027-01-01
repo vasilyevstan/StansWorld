@@ -311,7 +311,7 @@ describe('first frame', () => {
     fx.room.advance(fx.clock.monotonic() + 5000);
     expect(a.session.state).toBe('closed');
     expect(a.sink.closed).toBe(1);
-    expect(a.sink.messages).toEqual([]);
+    expect(a.sink.all).toEqual([]);
   });
 
   it('closes a session whose first message is not HELLO or RESUME', () => {
@@ -324,7 +324,7 @@ describe('first frame', () => {
       a.session.receive(first);
       expect(a.session.state).toBe('closed');
       expect(a.sink.closed).toBe(1);
-      expect(a.sink.messages).toEqual([]);
+      expect(a.sink.all).toEqual([]);
     }
   });
 
@@ -334,7 +334,7 @@ describe('first frame', () => {
     a.sink.clear();
     a.session.receive(hello(c.id));
     expect(a.session.state).toBe('closed');
-    expect(a.sink.messages).toEqual([]);
+    expect(a.sink.all).toEqual([]);
     expect(fx.room.awakeById.get(c.id)?.session).toBeUndefined();
   });
 });
@@ -361,7 +361,7 @@ describe('malformed frames close the session with no reply', () => {
       a.session.receive(bad as Uint8Array);
       expect(a.session.state).toBe('closed');
       expect(a.sink.closed).toBe(1);
-      expect(a.sink.messages).toEqual([]);
+      expect(a.sink.all).toEqual([]);
     });
   }
 
@@ -373,7 +373,7 @@ describe('malformed frames close the session with no reply', () => {
     bad[bad.length - 1] = 0b1000_0001;
     a.session.receive(bad);
     expect(a.session.state).toBe('closed');
-    expect(a.sink.messages).toEqual([]);
+    expect(a.sink.all).toEqual([]);
     expect(fx.room.awakeById.get(c.id)!.session).toBeUndefined();
     expect(fx.store.getCharacter(c.id)!.state).toBe(CharacterState.awake);
   });

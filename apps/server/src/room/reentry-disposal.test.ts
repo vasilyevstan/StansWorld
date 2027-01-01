@@ -58,7 +58,7 @@ const assertDisposed = (handles: Handle[], characterId: number): void => {
     expect(sink.closed).toBeLessThanOrEqual(1);
     if (sink.closed === 0) expect(fx.room.registeredSessions.has(session)).toBe(true);
     session.receive(hello(characterId));
-    expect(sink.messages).toEqual([]);
+    expect(sink.all).toEqual([]);
   }
   expect(fx.room.awakeCount).toBe(before);
   expect(fx.store.getCharacter(characterId)!.state).toBe(CharacterState.asleep);
@@ -190,7 +190,7 @@ describe('F23 a connect made while the queue is disposed is a dead handle', () =
     const error = thrown(() => trigger.session.receive(ping(1000))) as RoomError;
     expect(error.code).toBe('reentry_limit');
     expect(order).toEqual(['a', 'b', 'child']);
-    expect(made.every((h) => h.sink.closed === 1 && h.sink.messages.length === 0)).toBe(true);
+    expect(made.every((h) => h.sink.closed === 1 && h.sink.all.length === 0)).toBe(true);
   });
 
   it('a dropped handle closes quietly in a room that is already stopped', () => {
@@ -204,7 +204,7 @@ describe('F23 a connect made while the queue is disposed is a dead handle', () =
     });
     expect(thrown(() => trigger.session.receive(ping(1000)))).toBeInstanceOf(RoomError);
     expect(dropped!.sink.closed).toBe(1);
-    expect(dropped!.sink.messages).toEqual([]);
+    expect(dropped!.sink.all).toEqual([]);
     expect(dropped!.session.state).toBe('closed');
   });
 
@@ -251,7 +251,7 @@ describe('F23 a connect made while the queue is disposed is a dead handle', () =
       late.sink.onClose = () => late!.session.receive(hello(ann.id));
     });
     thrown(() => trigger.session.receive(ping(1000)));
-    expect(late!.sink.messages).toEqual([]);
+    expect(late!.sink.all).toEqual([]);
     expect(fx.room.awakeCount).toBe(1);
   });
 });

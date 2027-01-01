@@ -103,10 +103,10 @@ describe('R8-1 a thrown value is printed only when the room is quiet', () => {
     expect(fx.store.getCharacter(state.loggerId!)!.state).toBe(CharacterState.awake);
     expect(forgotten).toEqual([[77]]);
     expect(fx.room.pendingOperations).toBe(0);
-    const messages = state.logger!.sink.messages.length;
+    const messages = state.logger!.sink.all.length;
     handles[2].session.receive(ping(4));
     fx.room.advance(fx.clock.monotonic());
-    expect(state.logger!.sink.messages).toHaveLength(messages);
+    expect(state.logger!.sink.all).toHaveLength(messages);
     expect(forgotten).toEqual([[77]]);
   });
 

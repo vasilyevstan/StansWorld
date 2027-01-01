@@ -161,7 +161,7 @@ describe('other ways to sleep', () => {
     expect(fx.store.getCharacter(c.id)!.state).toBe(CharacterState.awake);
     tick(1);
     expect(fx.room.awakeCount).toBe(0);
-    expect(sink.messages).toEqual([]);
+    expect(sink.all).toEqual([]);
     expect(fx.store.getCharacter(c.id)).toMatchObject({
       state: 0,
       x: 150.25,
@@ -187,7 +187,7 @@ describe('other ways to sleep', () => {
     a.session.disconnected();
     expect(a.session.state).toBe('closed');
     tick(10_000);
-    expect(a.sink.messages).toEqual([]);
+    expect(a.sink.all).toEqual([]);
   });
 
   it('a sink that throws on send is treated as a disconnect', () => {

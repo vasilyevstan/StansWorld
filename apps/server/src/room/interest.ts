@@ -93,6 +93,7 @@ function entryOf(row: CharacterRow): SleeperEntry {
 export class Interest {
   private readonly index = new SleeperIndex();
   private readonly subs = new Map<number, Subscription>();
+  private readonly reported = new Set<number>();
 
   constructor(private readonly options: InterestOptions) {
     const wall = options.wall();
@@ -174,7 +175,8 @@ export class Interest {
       for (const cell of [...sub.cells.keys()].sort((a, b) => a - b)) {
         const state = sub.cells.get(cell)!;
         if (!state.dirty) continue;
-        const built = this.build(sub.playerKey, cell);
+        const known = new Set(state.known.sleepers.map((s) => s.id));
+        const built = this.build(sub.playerKey, cell, known);
         if (sameListing(built, state.known)) {
           state.dirty = false;
         } else if (mono - state.sentAt >= CELL_RESEND_MS) {
@@ -189,13 +191,28 @@ export class Interest {
     return cellOf(x, z);
   }
 
-  private build(owner: string, cell: number): CellListing {
+  private build(owner: string, cell: number, known: ReadonlySet<number> = NOTHING_KNOWN): CellListing {
     const wall = this.options.wall();
     return this.index.list(
       cell,
       owner,
-      (entry) => !isExpired(wall, entry.lastActiveAt, this.options.ttlMs),
+      (entry) =>
+        this.encodable(entry) &&
+        (known.has(entry.id) || !isExpired(wall, entry.lastActiveAt, this.options.ttlMs)),
     );
+  }
+
+  // A row whose id or revision the wire cannot carry is left out (it is not overflow) and logged
+  // once; building a CELL must never throw, or one bad row would break every neighbour's join.
+  private encodable(entry: IndexedSleeper): boolean {
+    if (isVarint(entry.id) && isVarint(entry.revision)) return true;
+    if (!this.reported.has(entry.id)) {
+      this.reported.add(entry.id);
+      this.options.log?.(
+        `interest: character ${entry.id} (revision ${entry.revision}) cannot be encoded and is left out of every CELL`,
+      );
+    }
+    return false;
   }
 
   private subscribe(sub: Subscription, cell: number): void {
