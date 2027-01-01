@@ -5,6 +5,7 @@ import { createApp } from './app';
 import type { Clock } from './clock';
 import type { ServerConfig } from './config';
 import { startPurgeJob, type Scheduler } from './expiry';
+import { attachNet, type Net } from './net';
 import { createLimiters, type Limiters } from './rateLimit';
 import { Room } from './room';
 import { openStore, type Store } from './store';
@@ -18,6 +19,8 @@ export interface ComposeOptions {
   // spawning characters around its landing capsule.
   world?: WorldFiles & { capsule: Point };
   purgeScheduler?: Scheduler;
+  // Drives the 10 Hz tick and the silence rule; tests pass a manual one.
+  netScheduler?: Scheduler;
   log?: (message: string) => void;
 }
 
@@ -25,6 +28,7 @@ export interface Composed {
   server: Server;
   store: Store;
   room: Room;
+  net: Net;
   limiters: Limiters;
   // Stops the purge, saves and puts every awake character to sleep (BYE(restart)), closes the store
   // once the HTTP server has closed.
@@ -68,10 +72,20 @@ export function compose(options: ComposeOptions): Composed {
     ttlMs: config.inactiveTtlMs,
     limiters,
   });
+  const net = attachNet({
+    server,
+    room,
+    store,
+    clock,
+    allowedOrigins: config.allowedOrigins,
+    scheduler: options.netScheduler,
+    log,
+  });
   return {
     server,
     store,
     room,
+    net,
     limiters,
     stop: async () => {
       purge.stop();
