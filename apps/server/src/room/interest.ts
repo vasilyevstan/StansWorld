@@ -1,0 +1,247 @@
+import { ForgetReason, quantise, type ServerMessage } from '@stansworld/protocol';
+import { isExpired } from '../expiry';
+import { playerKey } from '../identity';
+import type { CharacterRow, Store } from '../store';
+import { CharacterState } from '../store';
+import {
+  CELL_RESEND_MS,
+  DROP_RADIUS,
+  SUBSCRIBE_RADIUS,
+  cellDistance,
+  cellOf,
+  cellsAround,
+} from './aoi';
+import type { Session } from './session';
+import { SleeperIndex, type CellListing, type SleeperEntry } from './sleepers';
+
+// What interest management reads of an awake character (an AwakeCharacter satisfies it).
+export interface Viewer {
+  readonly id: number;
+  readonly playerKey: string;
+  readonly session: Session | undefined;
+  readonly validator: { readonly authority: { readonly x: number; readonly z: number } };
+}
+
+export interface InterestOptions {
+  store: Store;
+  ttlMs: number;
+  // The current operation's one clock sample; interest never reads a clock itself.
+  mono(): number;
+  wall(): number;
+  log?: (message: string) => void;
+}
+
+// What one client has been told about one cell.
+interface CellState {
+  known: CellListing;
+  sentAt: number;
+  // Something changed since the last CELL; the next tick compares and resends if it is due.
+  dirty: boolean;
+}
+
+interface Subscription {
+  readonly playerKey: string;
+  readonly session: Session;
+  center: number;
+  readonly cells: Map<number, CellState>;
+}
+
+function sameListing(a: CellListing, b: CellListing): boolean {
+  return (
+    a.overflow === b.overflow &&
+    a.sleepers.length === b.sleepers.length &&
+    a.sleepers.every((s, i) => {
+      const t = b.sleepers[i];
+      return (
+        s.id === t.id &&
+        s.x === t.x &&
+        s.z === t.z &&
+        s.heading === t.heading &&
+        s.revision === t.revision
+      );
+    })
+  );
+}
+
+const sameEntry = (a: SleeperEntry, b: SleeperEntry): boolean =>
+  a.id === b.id &&
+  a.playerKey === b.playerKey &&
+  a.x === b.x &&
+  a.z === b.z &&
+  a.heading === b.heading &&
+  a.revision === b.revision &&
+  a.lastActiveAt === b.lastActiveAt;
+
+function entryOf(row: CharacterRow): SleeperEntry {
+  return {
+    id: row.id,
+    playerKey: playerKey(row.playerId),
+    x: quantise(row.x),
+    z: quantise(row.z),
+    heading: row.heading,
+    revision: row.revision,
+    lastActiveAt: row.lastActiveAt,
+  };
+}
+
+// Plan section 6, the sleeper half of interest management: which sleepers each awake client is
+// told about, in 64 m cells. The index of sleepers is built from the store once and kept current
+// by the room's hooks; a client follows a 5 x 5 block of cells around it and lets go of a cell only
+// beyond 7 x 7. Every change to a cell is resent as a whole CELL, at most once per 10 s per cell per
+// client, and only when what the client knows would actually differ; FORGET goes out at once. It
+// owns no socket, no timer and no clock: messages are queued on sessions, and the room flushes them.
+export class Interest {
+  private readonly index = new SleeperIndex();
+  private readonly subs = new Map<number, Subscription>();
+
+  constructor(private readonly options: InterestOptions) {
+    const wall = options.wall();
+    for (const row of options.store.listAsleep()) {
+      if (!isExpired(wall, row.lastActiveAt, options.ttlMs)) this.index.add(entryOf(row));
+    }
+  }
+
+  get sleeperCount(): number {
+    return this.index.size;
+  }
+
+  // The cells a character's client currently follows, ascending (empty when it has none).
+  subscribed(characterId: number): number[] {
+    const sub = this.subs.get(characterId);
+    return sub ? [...sub.cells.keys()].sort((a, b) => a - b) : [];
+  }
+
+  // A session now controls the character. A woken character stops being a sleeper first (viewers
+  // are told), then the client gets its whole AOI.
+  attach(viewer: Viewer, session: Session, kind: 'wake' | 'takeover'): void {
+    const center = this.centerOf(viewer);
+    if (kind === 'wake') this.remove(viewer.id, ForgetReason.woke);
+    const sub: Subscription = { playerKey: viewer.playerKey, session, center, cells: new Map() };
+    this.subs.set(viewer.id, sub);
+    for (const cell of cellsAround(center, SUBSCRIBE_RADIUS)) this.subscribe(sub, cell);
+  }
+
+  // An accepted MOVE: follow the player across a cell border.
+  moved(viewer: Viewer): void {
+    const sub = this.subs.get(viewer.id);
+    if (!sub) return;
+    const center = this.centerOf(viewer);
+    if (center === sub.center) return;
+    sub.center = center;
+    for (const cell of cellsAround(center, SUBSCRIBE_RADIUS)) {
+      if (!sub.cells.has(cell)) this.subscribe(sub, cell);
+    }
+    for (const cell of [...sub.cells.keys()].sort((a, b) => a - b)) {
+      if (cellDistance(cell, center) > DROP_RADIUS) {
+        sub.cells.delete(cell);
+        sub.session.queue({ type: 'CELL_DROP', cell });
+      }
+    }
+  }
+
+  // The character fell asleep: its client follows nothing more and the character is a sleeper.
+  slept(viewer: Viewer): void {
+    this.subs.delete(viewer.id);
+    this.changed(viewer.id);
+  }
+
+  // Characters left the database (the purge): FORGET to whoever lists them.
+  forgotten(ids: readonly number[], reason: number): void {
+    for (const id of ids) this.remove(id, reason);
+  }
+
+  // Re-reads one character from the store and brings the index in line with it: a new or edited
+  // sleeper is listed (after the next tick), one that is gone, awake or expired is forgotten.
+  changed(id: number): void {
+    const row = this.options.store.getCharacter(id);
+    if (!row) return this.remove(id, ForgetReason.deleted);
+    if (row.state === CharacterState.awake) return this.remove(id, ForgetReason.woke);
+    if (isExpired(this.options.wall(), row.lastActiveAt, this.options.ttlMs)) {
+      return this.remove(id, ForgetReason.expired);
+    }
+    const entry = entryOf(row);
+    const before = this.index.get(id);
+    if (before && sameEntry(before, entry)) return;
+    this.index.add(entry);
+    if (before) this.markDirty(before.cell);
+    this.markDirty(this.index.get(id)!.cell);
+  }
+
+  // Resends the cells whose content changed and whose 10 s have passed.
+  tick(): void {
+    const mono = this.options.mono();
+    for (const sub of this.subs.values()) {
+      for (const cell of [...sub.cells.keys()].sort((a, b) => a - b)) {
+        const state = sub.cells.get(cell)!;
+        if (!state.dirty) continue;
+        const built = this.build(sub.playerKey, cell);
+        if (sameListing(built, state.known)) {
+          state.dirty = false;
+        } else if (mono - state.sentAt >= CELL_RESEND_MS) {
+          this.send(sub, cell, state, built);
+        }
+      }
+    }
+  }
+
+  private centerOf(viewer: Viewer): number {
+    const { x, z } = viewer.validator.authority;
+    return cellOf(x, z);
+  }
+
+  private build(owner: string, cell: number): CellListing {
+    const wall = this.options.wall();
+    return this.index.list(
+      cell,
+      owner,
+      (entry) => !isExpired(wall, entry.lastActiveAt, this.options.ttlMs),
+    );
+  }
+
+  private subscribe(sub: Subscription, cell: number): void {
+    const state: CellState = {
+      known: { sleepers: [], overflow: 0 },
+      sentAt: this.options.mono(),
+      dirty: false,
+    };
+    sub.cells.set(cell, state);
+    this.send(sub, cell, state, this.build(sub.playerKey, cell));
+  }
+
+  private send(sub: Subscription, cell: number, state: CellState, listing: CellListing): void {
+    const message: ServerMessage = {
+      type: 'CELL',
+      cell,
+      overflow: listing.overflow,
+      sleepers: listing.sleepers,
+    };
+    sub.session.queue(message);
+    state.known = listing;
+    state.sentAt = this.options.mono();
+    state.dirty = false;
+  }
+
+  private markDirty(cell: number): void {
+    for (const sub of this.subs.values()) {
+      const state = sub.cells.get(cell);
+      if (state) state.dirty = true;
+    }
+  }
+
+  // Takes a sleeper out of the index and tells every client that was listing it.
+  private remove(id: number, reason: number): void {
+    const removed = this.index.remove(id);
+    for (const sub of this.subs.values()) {
+      for (const state of sub.cells.values()) {
+        if (!state.known.sleepers.some((s) => s.id === id)) continue;
+        sub.session.queue({ type: 'FORGET', id, reason });
+        state.known = {
+          overflow: state.known.overflow,
+          sleepers: state.known.sleepers.filter((s) => s.id !== id),
+        };
+        state.dirty = true;
+      }
+    }
+    if (removed) this.markDirty(removed.cell);
+  }
+}

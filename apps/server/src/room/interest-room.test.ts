@@ -25,21 +25,21 @@ describe('interest on join', () => {
   it('answers HELLO with WELCOME and then the 25 CELLs in the same frame', () => {
     const c = fx.character(1, 'Ann', 150, 300);
     const { sink } = fx.join(1, c.id);
-    expect(sink.types()[0]).toBe('WELCOME');
-    expect(sink.types().slice(1)).toEqual(Array(25).fill('CELL'));
+    expect(sink.allTypes()[0]).toBe('WELCOME');
+    expect(sink.allTypes().slice(1)).toEqual(Array(25).fill('CELL'));
     expect(sink.frames).toHaveLength(1);
-    expect(cellsIn(sink.messages).map((m) => m.cell)).toEqual(
-      [...cellsIn(sink.messages).map((m) => m.cell)].sort((a, b) => a - b),
-    );
+    const cells = cellsIn(sink.all).map((m) => m.cell);
+    expect(cells).toEqual([...cells].sort((a, b) => a - b));
   });
 
   it('lists sleepers of other players, never the joining character or an awake one', () => {
     const me = fx.character(1, 'Ann', 150, 300);
     const bob = fx.character(2, 'Bob', 160, 300, 9);
+    fx.room.refreshSleeper(bob.id);
     const cy = fx.character(3, 'Cy', 170, 300);
     fx.join(3, cy.id);
     const { sink } = fx.join(1, me.id);
-    const listed = sleepersIn(sink.messages);
+    const listed = sleepersIn(sink.all);
     expect(listed.map((s) => s.id)).toEqual([bob.id]);
     expect(listed[0]).toMatchObject({ x: 160 * 64, z: 300 * 64, heading: 9, revision: 1 });
   });
@@ -49,7 +49,7 @@ describe('interest on join', () => {
     const bob = fx.character(2, 'Bob', 160, 300);
     fx.reopen();
     const { sink } = fx.join(1, me.id);
-    expect(sleepersIn(sink.messages).map((s) => s.id)).toEqual([bob.id]);
+    expect(sleepersIn(sink.all).map((s) => s.id)).toEqual([bob.id]);
   });
 
   it('lists a character left awake by a crash as a sleeper after recovery', () => {
@@ -59,7 +59,7 @@ describe('interest on join', () => {
     fx.reopen();
     expect(fx.store.getCharacter(bob.id)!.state).toBe(CharacterState.asleep);
     const { sink } = fx.join(1, me.id);
-    expect(sleepersIn(sink.messages).map((s) => s.id)).toEqual([bob.id]);
+    expect(sleepersIn(sink.all).map((s) => s.id)).toEqual([bob.id]);
   });
 
   it('sends a new socket the full AOI again when it takes over a character in its grace period', () => {
@@ -68,8 +68,8 @@ describe('interest on join', () => {
     first.session.disconnected();
     const second = fx.connect(1);
     second.session.receive(frame({ type: 'HELLO', version: 1, characterId: me.id }));
-    expect(second.sink.types()).toEqual(['WELCOME', ...Array(25).fill('CELL')]);
-    expect(first.sink.types().filter((t) => t === 'CELL')).toHaveLength(25);
+    expect(second.sink.allTypes()).toEqual(['WELCOME', ...Array(25).fill('CELL')]);
+    expect(first.sink.cells).toHaveLength(25);
   });
 
   it('a throwing user listener cannot stop the CELLs (observers cannot affect the room)', () => {
@@ -82,7 +82,7 @@ describe('interest on join', () => {
     fx = makeFixture({ room: { listener: bad } });
     const c = fx.character(1, 'Ann', 150, 300);
     const { sink } = fx.join(1, c.id);
-    expect(sink.types()).toEqual(['WELCOME', ...Array(25).fill('CELL')]);
+    expect(sink.allTypes()).toEqual(['WELCOME', ...Array(25).fill('CELL')]);
     expect(fx.logs.some((l) => l.includes('listener onAttach failed'))).toBe(true);
     expectQuiet(fx.room);
   });
@@ -92,12 +92,11 @@ describe('interest while others come and go', () => {
   it('FORGET(woke) reaches a viewer in the operation that woke the sleeper', () => {
     const a = fx.character(1, 'Ann', 150, 300);
     const b = fx.character(2, 'Bob', 160, 300);
+    fx.room.refreshSleeper(b.id);
     const watching = fx.join(1, a.id);
     watching.sink.clear();
     fx.join(2, b.id);
-    expect(watching.sink.messages).toEqual([
-      { type: 'FORGET', id: b.id, reason: ForgetReason.woke },
-    ]);
+    expect(watching.sink.all).toEqual([{ type: 'FORGET', id: b.id, reason: ForgetReason.woke }]);
   });
 
   it('shows a character that falls asleep in a CELL after the next tick past 10 s', () => {
@@ -107,11 +106,11 @@ describe('interest while others come and go', () => {
     const other = fx.join(2, b.id);
     watching.sink.clear();
     other.session.receive(frame({ type: 'SLEEP' }));
-    expect(watching.sink.messages).toEqual([]);
+    expect(watching.sink.all).toEqual([]);
     tick(9_999);
-    expect(watching.sink.messages).toEqual([]);
+    expect(watching.sink.all).toEqual([]);
     tick(1);
-    const cells = cellsIn(watching.sink.messages);
+    const cells = cellsIn(watching.sink.all);
     expect(cells).toHaveLength(1);
     expect(cells[0].sleepers.map((s) => s.id)).toEqual([b.id]);
     expectQuiet(fx.room);
@@ -128,18 +127,17 @@ describe('interest while others come and go', () => {
       tick(10_000);
       watching.session.receive(frame({ type: 'ACTIVE' }));
     }
-    expect(sleepersIn(watching.sink.messages).map((s) => s.id)).toEqual([b.id]);
+    expect(sleepersIn(watching.sink.all).map((s) => s.id)).toEqual([b.id]);
   });
 
   it('FORGET(expired) from a purge notification reaches a viewer that lists the sleeper', () => {
     const a = fx.character(1, 'Ann', 150, 300);
     const b = fx.character(2, 'Bob', 160, 300);
+    fx.room.refreshSleeper(b.id);
     const watching = fx.join(1, a.id);
     watching.sink.clear();
     fx.room.forget([b.id]);
-    expect(watching.sink.messages).toEqual([
-      { type: 'FORGET', id: b.id, reason: ForgetReason.expired },
-    ]);
+    expect(watching.sink.all).toEqual([{ type: 'FORGET', id: b.id, reason: ForgetReason.expired }]);
     expectQuiet(fx.room);
   });
 
@@ -149,22 +147,20 @@ describe('interest while others come and go', () => {
     watching.sink.clear();
     const b = fx.character(2, 'Bob', 160, 300);
     fx.room.refreshSleeper(b.id);
-    expect(watching.sink.messages).toEqual([]);
+    expect(watching.sink.all).toEqual([]);
     tick(10_000);
-    expect(sleepersIn(watching.sink.messages).map((s) => s.id)).toEqual([b.id]);
+    expect(sleepersIn(watching.sink.all).map((s) => s.id)).toEqual([b.id]);
     watching.sink.clear();
 
     fx.store.updateCharacter(b.id, { name: 'Bobby' });
     fx.room.refreshSleeper(b.id);
     tick(10_000);
-    expect(sleepersIn(watching.sink.messages)[0].revision).toBe(2);
+    expect(sleepersIn(watching.sink.all)[0].revision).toBe(2);
     watching.sink.clear();
 
     fx.store.deleteAsleepCharacter(playerBytes(2), b.id);
     fx.room.refreshSleeper(b.id);
-    expect(watching.sink.messages).toEqual([
-      { type: 'FORGET', id: b.id, reason: ForgetReason.deleted },
-    ]);
+    expect(watching.sink.all).toEqual([{ type: 'FORGET', id: b.id, reason: ForgetReason.deleted }]);
     expectQuiet(fx.room);
   });
 
@@ -186,11 +182,11 @@ describe('interest while others come and go', () => {
     for (let i = 0; i < 20; i++) {
       fx.clock.advance(1000);
       session.receive(moveTo(i % 2 === 0 ? 192.5 : 191.5, 300, 0, 1));
-      crossings.push(cellsIn(sink.messages).length);
+      crossings.push(cellsIn(sink.all).length);
       fx.room.advance(fx.clock.monotonic());
     }
     expect(session.state).toBe('active');
-    expect(cellsIn(sink.messages)).toHaveLength(5);
+    expect(cellsIn(sink.all)).toHaveLength(5);
     expect(crossings.slice(1).every((n) => n === 5)).toBe(true);
   });
 
@@ -202,6 +198,6 @@ describe('interest while others come and go', () => {
     const b = fx.character(2, 'Bob', 160, 300);
     fx.room.refreshSleeper(b.id);
     tick(20_000);
-    expect(watching.sink.messages).toEqual([]);
+    expect(watching.sink.all).toEqual([]);
   });
 });

@@ -31,7 +31,8 @@ describe('HELLO: wake', () => {
         tickRate: 10,
       },
     ]);
-    expect(sink.frames).toEqual([29]);
+    // 29 B WELCOME + 25 empty CELLs of 4 B each, in one frame.
+    expect(sink.frames).toEqual([129]);
     expect(fx.room.worldHash).toBe(1959417345);
     expect(session.state).toBe('active');
     const row = fx.store.getCharacter(c.id)!;

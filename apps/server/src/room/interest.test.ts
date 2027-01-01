@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CELL_SLEEPER_CAP, ForgetReason, quantise, type ServerMessage } from '@stansworld/protocol';
+import { playerKey } from '../identity';
 import { CharacterState } from '../store';
 import { cellOf, cellsAround } from './aoi';
 import { Interest, type Viewer } from './interest';
@@ -38,12 +39,12 @@ interface Watcher {
 
 function watcher(player: number, id: number, x: number, z: number): Watcher {
   const sink = new RecordingSink();
-  const session = new Session(host, sink, playerBytes(player), `p${player}`);
+  const session = new Session(host, sink, playerBytes(player), playerKey(playerBytes(player)));
   session.state = 'active';
   const position = { x: quantise(x), z: quantise(z) };
   const viewer: Viewer = {
     id,
-    playerKey: `p${player}`,
+    playerKey: playerKey(playerBytes(player)),
     session,
     validator: { authority: position },
   };
@@ -54,7 +55,7 @@ function watcher(player: number, id: number, x: number, z: number): Watcher {
     position,
     take() {
       session.deliver();
-      const out = [...sink.messages];
+      const out = [...sink.all];
       sink.clear();
       return out;
     },

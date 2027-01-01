@@ -399,11 +399,12 @@ describe('listener seams', () => {
     const again = fx.connect(1);
     again.session.receive(resume(c.id));
     again.session.receive(frame({ type: 'SLEEP' }));
+    const cells = Array(25).fill('CELL').join(',');
     expect(log).toEqual([
-      'attach wake WELCOME',
+      `attach wake WELCOME,${cells}`,
       'move',
       'profile 2',
-      'attach takeover WELCOME',
+      `attach takeover WELCOME,${cells}`,
       'sleep held=true',
     ]);
     expect(fx.room.awakeById.has(c.id)).toBe(false);

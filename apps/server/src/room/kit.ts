@@ -26,8 +26,12 @@ import type { Session, Sink } from './session';
 export const catalog = loadCatalog();
 
 export class RecordingSink implements Sink {
-  // Every decoded message, in order, and every frame's size.
+  // Every decoded message except CELL, in order, and every frame's size. The interest messages
+  // (CELL) arrive after every WELCOME and would bury what the older tests look at; they are kept
+  // in `cells`, and `all` holds everything in order.
   readonly messages: ServerMessage[] = [];
+  readonly cells: ServerMessage[] = [];
+  readonly all: ServerMessage[] = [];
   readonly frames: number[] = [];
   // 'send' and 'close' in the order they happened.
   readonly events: string[] = [];
@@ -46,7 +50,10 @@ export class RecordingSink implements Sink {
     const decoded = decodeServerFrame(frame);
     this.onSend?.(decoded);
     this.frames.push(frame.length);
-    this.messages.push(...decoded);
+    for (const m of decoded) {
+      this.all.push(m);
+      (m.type === 'CELL' ? this.cells : this.messages).push(m);
+    }
     this.events.push('send');
   }
 
@@ -62,9 +69,15 @@ export class RecordingSink implements Sink {
     return this.messages.map((m) => m.type);
   }
 
+  allTypes(): string[] {
+    return this.all.map((m) => m.type);
+  }
+
   // Forgets what was recorded so far.
   clear(): void {
     this.messages.length = 0;
+    this.cells.length = 0;
+    this.all.length = 0;
     this.frames.length = 0;
     this.events.length = 0;
   }

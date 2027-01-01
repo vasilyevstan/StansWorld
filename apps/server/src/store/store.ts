@@ -100,6 +100,8 @@ export interface Store {
   createCharacter(input: NewCharacter): CharacterRow;
   getCharacter(id: number): CharacterRow | undefined;
   listCharacters(playerId: Uint8Array): CharacterRow[];
+  // Every sleeping character, by id (the room's sleeper index is built from it at boot).
+  listAsleep(): CharacterRow[];
   // Edits a name and/or look. The revision grows in the same transaction, only when something
   // actually changes; last_active_at is left alone unless `activeAt` is given (an awake edit).
   updateCharacter(id: number, edit: CharacterEdit, activeAt?: number): CharacterRow | undefined;
@@ -275,6 +277,10 @@ export function openStore(path: string, options: OpenStoreOptions): Store {
         return all('SELECT * FROM characters WHERE player_id = ? ORDER BY id', playerId).map(
           toCharacter,
         );
+      },
+
+      listAsleep() {
+        return all('SELECT * FROM characters WHERE state = 0 ORDER BY id').map(toCharacter);
       },
 
       updateCharacter(id, edit, activeAt) {
