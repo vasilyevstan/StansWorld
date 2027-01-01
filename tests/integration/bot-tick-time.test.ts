@@ -1,0 +1,88 @@
+import { performance } from 'node:perf_hooks';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  MEASURED_TICKS,
+  measureTicks,
+  p99,
+  quietMachine,
+  tickTimeFailures,
+  TICK_P99_MS,
+  WARMUP_TICKS,
+} from '../../tools/bots';
+import { Sim } from './bot-sim';
+
+// Plan section 6: the server's tick (advance plus flush) costs at most 5 ms at p99 with 100 bots,
+// 600 measured ticks after 100 warm-up ticks of the real tick work. It is a timing test, so it
+// runs only on a quiet machine (one-minute load average below 4) and records the load. One
+// timing-only rerun is allowed when the first run misses; both results are recorded.
+
+let sim: Sim | undefined;
+afterEach(async () => {
+  await sim?.stop();
+  sim = undefined;
+});
+
+async function measureSwarm(): Promise<{ samples: number[]; load: number }> {
+  sim = await Sim.start({ bots: 100, walk: true });
+  await sim.connectAll();
+  await sim.joinAll();
+  await sim.run(12_000);
+  const s = sim;
+  const run = await measureTicks(
+    () => s.pre(),
+    () => s.work(),
+    () => s.post(),
+  );
+  await sim.stop();
+  sim = undefined;
+  return run;
+}
+
+describe('tick time gate', () => {
+  it('p99 of 600 ticks with 100 bots is at most 5 ms', async () => {
+    const load = await quietMachine(4, 240_000);
+    if (load >= 4) {
+      throw new Error(`the machine is busy (load ${load}); rerun the tick gate when it is quiet`);
+    }
+    const results: string[] = [];
+    let failures: string[] = [];
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const { samples, load: at } = await measureSwarm();
+      failures = tickTimeFailures(samples, MEASURED_TICKS);
+      results.push(`run ${attempt}: p99 ${p99(samples).toFixed(3)} ms, load ${at.toFixed(2)}`);
+      if (failures.length === 0) break;
+    }
+    console.log(
+      `tick p99 (${WARMUP_TICKS} warm-up, ${MEASURED_TICKS} measured): ${results.join(' | ')}`,
+    );
+    expect(failures).toEqual([]);
+  }, 600_000);
+
+  it('NEGATIVE: a 6 ms tick fails the gate', async () => {
+    const spin = (ms: number): void => {
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        /* busy */
+      }
+    };
+    const { samples } = await measureTicks(
+      async () => undefined,
+      () => spin(6),
+      async () => undefined,
+      2,
+      50,
+    );
+    expect(samples).toHaveLength(50);
+    expect(p99(samples)).toBeGreaterThan(TICK_P99_MS);
+    expect(tickTimeFailures(samples, 50)).toEqual([expect.stringContaining('over 5 ms')]);
+  });
+
+  it('counts exactly 600 ticks and takes the value at rank ceil(0.99 n)', () => {
+    expect(tickTimeFailures(Array(599).fill(1))).toEqual(['599 ticks measured, not 600']);
+    const seven = [...Array(593).fill(1), ...Array(7).fill(9)];
+    expect(p99(seven)).toBe(9);
+    expect(tickTimeFailures(seven)).toEqual([expect.stringContaining('over 5 ms')]);
+    expect(tickTimeFailures([...Array(594).fill(1), ...Array(6).fill(9)])).toEqual([]);
+    expect(p99([1, 2, 3])).toBe(3);
+  });
+});

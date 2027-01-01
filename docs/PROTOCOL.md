@@ -260,8 +260,8 @@ limits, the session rules or whether a name or look is acceptable; the server do
 
 ## Targets for M2
 
-These are budgets to be measured in M2a-3b to 3d. None is measured by the room PR (3a). The net
-layer (3c) adds the transport rules above; its bandwidth and tick-time gates are 3d.
+These are the budgets of M2. The room measured the join and crossings (3a/3b); the bot harness
+(3d) measures all of them over real sockets, see "Measured vs calculated" below.
 
 | Case                            | Budget     |
 | ------------------------------- | ---------- |
@@ -272,3 +272,41 @@ layer (3c) adds the transport rules above; its bandwidth and tick-time gates are
 | 20 visible movers, downstream   | ≤ 2.0 KB/s |
 | Join with 300 sleepers in range | ≤ 10 KB    |
 | Server tick, 100 bots           | p99 ≤ 5 ms |
+
+## Measured vs calculated (M2a-3d)
+
+The bot harness (`tools/bots`, driven by `tests/integration/bot-sim.ts`) measures these over real
+`ws` sockets on the injected clock. Every byte is counted at the client with the WebSocket framing
+(client frames 6 B, 8 from 126 B; server frames 2 B, 4 from 126 B) and every record is counted
+too. A rate gate is two-sided: within 15 % of "Calculated" and at or below "Budget". Counts are
+exact; the window is stated.
+
+| Case                                            | Calculated       | Budget     | Measured (window)                       |
+| ----------------------------------------------- | ---------------- | ---------- | --------------------------------------- |
+| Idle up: 5 HEARTBEAT (20..100 s), 1 PING (60 s) | 0.53 B/s         | ≤ 1 B/s    | 0.533 B/s (20 s to 80 s); 46 B in 110 s |
+| Idle down: 1 PONG                               | 0.22 B/s         | ≤ 0.5 B/s  | 0.217 B/s; 13 B in 110 s                |
+| Moving up: 100 MOVE per 10 s                    | 130 B/s          | ≤ 200 B/s  | 130 B/s (+ 0.7 B/s of ACTIVE)           |
+| 20 visible movers                               | 1.47 KB/s        | ≤ 2.0 KB   | 1,470 B/s (147 B per tick)              |
+| 31 visible movers                               | 2.24 KB/s        | ≤ 3.0 KB   | 2,240 B/s (224 B per tick)              |
+| 100 bots, each seeing 99 movers                 | 7.00 KB/s        | ≤ 9 KB     | 7,000 B/s (700 B per tick)              |
+| Sleepers in view                                | 0 B/s            | 0 B/s      | 0 B beyond the keep-alive answer        |
+| Records per mover per 10 s; tick stamp per 10 s | 100 ± 5; 100 ± 2 | same       | 100; 100                                |
+| Join: 300 sleepers, 31 players, 71 profiles     | 9,592 B          | ≤ 10 KB    | 9,223 B                                 |
+| Join: 48 sleepers in each of the 25 cells       | 21,292 B         | ≤ 22 KB    | 20,923 B                                |
+| 20 alternating crossings                        | 3,175 B          | ≤ 3,175 B  | 3,144 B                                 |
+| Server tick, 100 bots                           | —                | p99 ≤ 5 ms | recorded by the test (see below)        |
+
+The join and crossing figures are the same over the WebSocket as at room level
+(`apps/server/src/room/size-gates.test.ts`): the room already batches one frame per flush and the
+net layer sends each as one WebSocket frame, so nothing is added or saved. Both tests pin the same
+bytes. The steady-state downstream figures are measured after the join, once every profile is held
+and the 10 s cell refresh has passed; a window that contains a CELL or PROFILE is not the steady
+state and is not what the gate measures.
+
+The tick gate times only the real tick work (`advance` and `flush`) for 600 ticks after 100 warm-up
+ticks with 100 bots, on a machine whose one-minute load average is below 4 (the test waits for it
+and records the load); one timing-only rerun is allowed and both results are printed. A fixture
+with a 6 ms tick must fail the gate.
+
+Negative controls that must fail their gate: bots that send nothing, a server build that ticks at
+20 Hz (the tick stamp advances twice as fast), and a codec that drops a record.

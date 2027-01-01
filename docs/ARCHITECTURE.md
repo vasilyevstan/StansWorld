@@ -276,6 +276,28 @@ timers: it calls `advance` every tick (10 Hz) and `disconnected()` for a socket 
   response is destroyed. `onCharacterChanged` calls `room.refreshSleeper(id)` after a successful POST,
   PATCH or DELETE of a character (a failing listener, or a failing logger, is never an error answer).
 
+## The bot harness (`tools/bots`, M2a-3d)
+
+A bot is a real `ws` client that speaks `packages/protocol`: HELLO, MOVE at 10 Hz while walking
+(2.5 m/s, inside one AOI cell, never corrected), ACTIVE or HEARTBEAT every 20 s, PING every 60 s,
+PROFILE_REQ for what it draws, SLEEP when its tab is hidden and HELLO or RESUME to come back. Its
+cadence is literal (100 ms, 20 s, 60 s): a server that ticks faster cannot change what a client
+does. `BotWorld` applies the rule "a WELCOME starts a session: clear every cell, player and
+profile known and rebuild from the resend" (the M2b client reuses it). `Meter` stamps every frame
+with the injected clock and counts bytes (WebSocket framing included) and records per type, per
+mover and the UPDATE tick stamp. Faults are set on the bot: delay, hold and burst, silent loss,
+reader stall, tab visibility, drop.
+
+`tests/integration/bot-sim.ts` drives bots against the composed server on an ephemeral port and a
+temporary SQLite file. One `step()` is one server tick and is fenced both ways, so a run does not
+depend on machine speed: the clock advances and the bots send; the step waits until the server has
+read every frame they wrote; the server ticks; it then waits until every (unstalled) bot has read
+every byte the server wrote to its socket. `tools/bots/gates.ts` holds the gates of plan section 6
+as pure functions returning their violations: the figures are literals copied from the plan, a
+rate is two-sided (within 15 % and at or below the budget) and records are counted, not only bytes.
+Every gate has a negative control that must fail it (`bot-gates-unit`, `bot-gates`, `bot-tick20`,
+`bot-tick-time`). The measured figures are in `docs/PROTOCOL.md`.
+
 ## Toolchain
 
 TypeScript is pinned to 6.0.3 because typescript-eslint 8.79 refuses TypeScript 7. Vite 8, Vitest
