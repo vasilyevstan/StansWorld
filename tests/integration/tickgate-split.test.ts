@@ -10,10 +10,14 @@ const EXACT = `test:integration is not exactly \`vitest run tests/integration --
 
 export function splitProblems(scripts: Record<string, string>): string[] {
   const problems: string[] = [];
+  for (const name of ['test', 'test:integration', 'test:tickgate', 'check']) {
+    if ((scripts[name] ?? '').includes('#')) problems.push(`${name} contains a comment`);
+  }
   const rest = scripts['test:integration'] ?? '';
   const alone = scripts['test:tickgate'] ?? '';
-  if (!rest.includes(`--exclude ${GATE}`))
-    problems.push('the tick gate is not excluded from test:integration');
+  if (rest !== `vitest run tests/integration --exclude ${GATE}`) problems.push(EXACT);
+  if ((scripts.test ?? '').includes('tests/integration'))
+    problems.push('the unit step (`test`) names tests/integration');
   if (alone !== `vitest run ${GATE}`)
     problems.push('test:tickgate is not the tick gate file alone');
   const steps = (scripts.check ?? '').split('&&').map((step) => step.trim());
@@ -85,9 +89,9 @@ describe('the tick gate runs alone', () => {
         'test:integration': `vitest run tests/integration --exclude ${GATE} # note`,
       }),
     ).toEqual(['test:integration contains a comment', EXACT]);
-    expect(splitProblems({ ...good, check: `${good.check} # done` })).toEqual([
+    expect(splitProblems({ ...good, check: `${good.check} # done` })).toContain(
       'check contains a comment',
-    ]);
+    );
     expect(splitProblems({ ...good, 'test:tickgate': `${good['test:tickgate']} #` })).toEqual([
       'test:tickgate contains a comment',
       'test:tickgate is not the tick gate file alone',

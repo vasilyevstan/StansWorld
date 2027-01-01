@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { p50, tickTimeFailures } from '../../tools/bots';
-import { RemoteSim } from './bot-remote';
+import { RemoteSim, downstreamShortfalls } from './bot-remote';
 
 // The negative control of the out-of-process tick gate: a slow tick spun inside the timed room tick
 // of the CHILD process must be seen by the samples that come back over IPC, and a normal one not.
@@ -14,11 +14,7 @@ afterEach(async () => {
 const MEASURED = 50;
 
 async function measure(slowTickMs: number): Promise<number[]> {
-  const start = RemoteSim.start as unknown as (
-    count: number,
-    options: { slowTickMs: number },
-  ) => Promise<RemoteSim>;
-  sim = await start(4, { slowTickMs });
+  sim = await RemoteSim.start(4, { slowTickMs });
   await sim.connectAll();
   await sim.joinAll();
   const samples: number[] = [];
@@ -27,6 +23,33 @@ async function measure(slowTickMs: number): Promise<number[]> {
   sim = undefined;
   return samples;
 }
+
+describe('downstreamShortfalls', () => {
+  it('needs 85 % of 700 B per tick from every bot (kills: share or size loosened, a bot skipped)', () => {
+    const need = 0.85 * 700 * 600;
+    expect(downstreamShortfalls([0, 0], [need, need], 600)).toEqual([]);
+    expect(downstreamShortfalls([10, 0], [10 + need, need - 1], 600)).toEqual([
+      `bot 1 read ${need - 1} B in 600 ticks, needs ${need} B`,
+    ]);
+    expect(downstreamShortfalls([0], [0], 600)).toHaveLength(1);
+  });
+});
+
+describe('a walking swarm in the timed process is really served', () => {
+  it('each of 10 bots reads the movers it sees (kills: the server clock not advancing, bots not walking)', async () => {
+    sim = await RemoteSim.start(10);
+    await sim.connectAll();
+    await sim.joinAll();
+    for (let i = 0; i < 20; i++) await sim.step();
+    const before = sim.bots.map((b) => b.connWireDown);
+    for (let i = 0; i < 100; i++) await sim.step();
+    const after = sim.bots.map((b) => b.connWireDown);
+    // 9 movers at about 7 B a tick each, less the 15 % the gate allows.
+    for (let i = 0; i < before.length; i++) {
+      expect(after[i] - before[i]).toBeGreaterThanOrEqual(0.85 * 9 * 7 * 100);
+    }
+  }, 60_000);
+});
 
 describe('every step is exactly one real tick', () => {
   it('each step reports one room tick (kills: the tick count not reported)', async () => {
@@ -38,11 +61,8 @@ describe('every step is exactly one real tick', () => {
   }, 60_000);
 
   it('NEGATIVE: a child that fires no tick makes the step throw (kills: the fences passing with no tick)', async () => {
-    const start = RemoteSim.start as unknown as (
-      count: number,
-      options: { skipTick: boolean },
-    ) => Promise<RemoteSim>;
-    sim = await start(2, { skipTick: true });
+    const options = { skipTick: true } as { slowTickMs?: number };
+    sim = await RemoteSim.start(2, options);
     await sim.connectAll();
     await expect(sim.step()).rejects.toThrow(/tick/);
   }, 60_000);

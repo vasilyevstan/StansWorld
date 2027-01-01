@@ -14,12 +14,14 @@ import {
   TICK_P99_MS,
   WARMUP_TICKS,
 } from '../../tools/bots';
-import { RemoteSim } from './bot-remote';
+import { RemoteSim, downstreamShortfalls } from './bot-remote';
 
 // Plan section 6: the server's tick (advance plus flush) costs at most 5 ms at p99 with 100 bots,
 // 600 measured ticks after 100 warm-up ticks of the real tick work. It is a timing test, so it
 // runs only on a quiet machine (one-minute load average below 4) and records the load. One
-// timing-only rerun is allowed when the first run misses; both results are recorded.
+// timing-only rerun is allowed when the first run misses; both results are recorded. The definition:
+// join, 100 warm-up ticks, 600 measured ticks (no settle steps: the join transient is over within
+// 6 ticks of the WELCOME, measured locally).
 
 // The server runs in its own process (bot-remote-child.ts) and times its own tick; the bots run
 // here, so bot CPU and bot garbage are never inside the measured tick.
@@ -34,16 +36,18 @@ async function measureSwarm(): Promise<{
   load: number;
   advance: number[];
   gc: number[];
+  starved: string[];
 }> {
   sim = await RemoteSim.start(100);
   await sim.connectAll();
   await sim.joinAll();
-  for (let i = 0; i < 120; i++) await sim.step();
   const load = loadavg()[0];
   const samples: number[] = [];
   const advance: number[] = [];
   const gc: number[] = [];
+  let before: number[] = [];
   for (let i = 0; i < WARMUP_TICKS + MEASURED_TICKS; i++) {
+    if (i === WARMUP_TICKS) before = sim.bots.map((b) => b.connWireDown);
     const timing = await sim.step();
     if (i >= WARMUP_TICKS) {
       samples.push(timing.whole);
@@ -51,9 +55,14 @@ async function measureSwarm(): Promise<{
       gc.push(timing.gc);
     }
   }
+  const starved = downstreamShortfalls(
+    before,
+    sim.bots.map((b) => b.connWireDown),
+    MEASURED_TICKS,
+  );
   await sim.stop();
   sim = undefined;
-  return { samples, load, advance, gc };
+  return { samples, load, advance, gc, starved };
 }
 
 describe('tick time gate', () => {
@@ -65,8 +74,8 @@ describe('tick time gate', () => {
     const results: string[] = [];
     let failures: string[] = [];
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const { samples, load: at, advance, gc } = await measureSwarm();
-      failures = tickTimeFailures(samples, MEASURED_TICKS);
+      const { samples, load: at, advance, gc, starved } = await measureSwarm();
+      failures = [...tickTimeFailures(samples, MEASURED_TICKS), ...starved];
       results.push(
         `run ${attempt}: p99 ${p99(samples).toFixed(3)} ms, load ${at.toFixed(2)}, ${describeTicks(samples, advance, gc)}`,
       );

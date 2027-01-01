@@ -13,6 +13,28 @@ export interface TickTiming {
   whole: number;
   advance: number;
   gc: number;
+  // Real room.advance executions of this step: exactly one, or the timing measured nothing.
+  ticks: number;
+}
+
+// Calculated downstream of a bot that sees 99 movers (plan §6): 700 B per tick.
+export const CALCULATED_DOWN_PER_TICK = 700;
+
+// A timed window only counts if the bots really received the load: each bot must have read at least
+// `share` of the calculated downstream, else the gate measured an empty server.
+export function downstreamShortfalls(
+  before: readonly number[],
+  after: readonly number[],
+  ticks: number,
+  share = 0.85,
+): string[] {
+  const need = share * CALCULATED_DOWN_PER_TICK * ticks;
+  const problems: string[] = [];
+  for (let i = 0; i < before.length; i++) {
+    const got = (after[i] ?? 0) - before[i];
+    if (got < need) problems.push(`bot ${i} read ${got} B in ${ticks} ticks, needs ${need} B`);
+  }
+  return problems;
 }
 
 export class RemoteSim {
@@ -26,7 +48,10 @@ export class RemoteSim {
   private seeded!: Seeded;
   private exited = false;
 
-  static async start(count: number): Promise<RemoteSim> {
+  static async start(
+    count: number,
+    options: { slowTickMs?: number; skipTick?: boolean } = {},
+  ): Promise<RemoteSim> {
     const sim = new RemoteSim();
     sim.seeded = seed({ bots: count });
     const entry = resolve(__dirname, 'bot-remote-child.ts');
@@ -49,6 +74,8 @@ export class RemoteSim {
       cmd: 'start',
       dbPath: sim.seeded.dbPath,
       maxAwake: Math.max(32, count),
+      slowTickMs: options.slowTickMs ?? 0,
+      skipTick: options.skipTick ?? false,
     });
     sim.period = started.period as number;
     sim.now = started.now as number;
@@ -107,7 +134,11 @@ export class RemoteSim {
   }
 
   async work(): Promise<TickTiming> {
-    return (await this.call({ cmd: 'work' })) as unknown as TickTiming;
+    const timing = (await this.call({ cmd: 'work' })) as unknown as TickTiming;
+    if (timing.ticks !== 1) {
+      throw new Error(`the server ran ${timing.ticks} ticks in one step, not 1`);
+    }
+    return timing;
   }
 
   async post(): Promise<void> {

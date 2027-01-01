@@ -9,7 +9,14 @@ import { startWs } from './ws-harness';
 // bot garbage and bot CPU are never inside the measured tick.
 
 type Command =
-  | { id: number; cmd: 'start'; dbPath: string; maxAwake: number }
+  | {
+      id: number;
+      cmd: 'start';
+      dbPath: string;
+      maxAwake: number;
+      slowTickMs?: number;
+      skipTick?: boolean;
+    }
   | { id: number; cmd: 'advance'; ms: number }
   | { id: number; cmd: 'work' }
   | { id: number; cmd: 'stats' }
@@ -20,6 +27,8 @@ let fx: Awaited<ReturnType<typeof startWs>> | undefined;
 const observer = new PerformanceObserver(() => undefined);
 observer.observe({ entryTypes: ['gc'] });
 let advanceMs = 0;
+let ticks = 0;
+let skipTick = false;
 
 const reply = (id: number, body: object): void => {
   process.send?.({ id, ...body });
@@ -31,8 +40,14 @@ async function handle(message: Command): Promise<void> {
     fx.app.server.on('upgrade', (_req, socket) => sockets.push(socket as Socket));
     const room = fx.app.room;
     const real = room.advance.bind(room);
+    const slowTickMs = message.slowTickMs ?? 0;
+    skipTick = message.skipTick ?? false;
     room.advance = (now: number): void => {
+      ticks += 1;
       const start = performance.now();
+      while (performance.now() - start < slowTickMs) {
+        /* negative control: a slow tick inside the timed window */
+      }
       real(now);
       advanceMs = performance.now() - start;
     };
@@ -45,12 +60,13 @@ async function handle(message: Command): Promise<void> {
     reply(message.id, { now: fx.clock.now() });
   } else if (message.cmd === 'work') {
     observer.takeRecords();
+    ticks = 0;
     const start = performance.now();
-    fx.sched.fire(fx.sched.periods()[0]);
+    if (!skipTick) fx.sched.fire(fx.sched.periods()[0]);
     const whole = performance.now() - start;
     await new Promise<void>((resolve) => setImmediate(resolve));
     const gc = gcInside(observer.takeRecords(), start, start + whole);
-    reply(message.id, { whole, advance: advanceMs, gc });
+    reply(message.id, { whole, advance: advanceMs, gc, ticks });
   } else if (message.cmd === 'stats') {
     reply(message.id, {
       framesReceived: fx.app.net.inspect().reduce((n, s) => n + s.framesReceived, 0),

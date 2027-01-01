@@ -295,8 +295,11 @@ read every frame they wrote; the server ticks; it then waits until every (unstal
 every byte the server wrote to its socket. `tools/bots/gates.ts` holds the gates of plan section 6
 as pure functions returning their violations: the figures are literals copied from the plan, a
 rate is two-sided (within 15 % and at or below the budget) and records are counted, not only bytes.
-Every gate has a negative control that must fail it (`bot-gates-unit`, `bot-gates`, `bot-tick20`,
-`bot-tick-time`). The tick-time gate alone runs the server in a child process
+Every gate has a negative control that must fail it: bots that send nothing, a 20 Hz build, a codec
+that under-counts, a viewer whose UPDATEs are suppressed, a 6 ms tick in the timed process and a
+child that fires no tick are end to end (`bot-gates`, `bot-tick20`, `bot-remote`); the band and
+percentile boundaries are pure-function controls (`bot-gates-unit`), and `tickgate-split` pins the
+script split and the CI workflow. The tick-time gate alone runs the server in a child process
 (`bot-remote-child.ts`, driven over IPC by `bot-remote.ts` with the same fences) so bot CPU and
 garbage are outside the measured tick, and it runs alone as its own vitest invocation
 (`npm run test:tickgate`, after `test:integration`, which excludes it): the gate measures on an
