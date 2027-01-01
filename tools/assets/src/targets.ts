@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { PackChecks } from './check';
 import type { RigContract } from './gates/rig';
 import { parseRigContract } from './gates/rigContract';
+import humanoidRig from '../../../assets/blender/characters/humanoid_rig.json';
 import { repoRoot } from './paths';
 
 export interface Target {
@@ -25,6 +26,17 @@ export interface Target {
 
 const FIXTURE_PARTS = ['body', 'top_01_fixture_vest', 'headwear_01_fixture_cap'];
 const BANDS = ['lod0', 'lod1', 'lod2'] as const;
+const COSMONAUT_PARTS = [
+  'body',
+  'top_01_cosmonaut_suit',
+  'bottom_01_cosmonaut_suit',
+  'shoes_01_cosmonaut_boots',
+  'headwear_01_cosmonaut_dome',
+  'back_01_cosmonaut_backpack',
+  'hair_03_short',
+];
+// Bands built so far; lod1 and lod2 are added with their builders.
+const COSMONAUT_BANDS = ['lodH', 'lod0'] as const;
 
 export const TARGETS: Record<string, Target> = {
   fixture: {
@@ -47,6 +59,22 @@ export const TARGETS: Record<string, Target> = {
         { material: /^mat_body$/, min: { lod0: 50, lod1: 50, lod2: 50 } },
         { material: /^mat_trim$/, min: { lod0: 100, lod1: 100, lod2: 100 } },
       ],
+    },
+  },
+  cosmonaut: {
+    name: 'cosmonaut',
+    script: 'assets/blender/characters/cosmonaut.py',
+    stem: 'cosmonaut',
+    pack: 'characters/cosmonaut',
+    promote: false,
+    rig: 'assets/blender/characters/cosmonaut.rig.json',
+    rigLods: { lod1: humanoidRig.lods.lod1, lod2: humanoidRig.lods.lod2 },
+    quantiseTexcoord: 14,
+    checks: {
+      parts: { required: COSMONAUT_PARTS, bands: COSMONAUT_BANDS },
+      composition: COSMONAUT_PARTS,
+      bands: COSMONAUT_BANDS,
+      density: [],
     },
   },
 };

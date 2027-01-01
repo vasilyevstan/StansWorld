@@ -21,6 +21,24 @@ describe('the fixture target', () => {
   });
 });
 
+describe('the cosmonaut rig table', () => {
+  it('has 64 joints, LOD sets within the budget and a remap for every dropped joint', async () => {
+    const { default: rig } = await import('../../../assets/blender/characters/humanoid_rig.json');
+    const names = rig.joints.map((joint) => joint.name);
+    expect(names).toHaveLength(64);
+    expect(rig.lods.lod1.length).toBeLessThanOrEqual(40);
+    expect(rig.lods.lod2.length).toBeLessThanOrEqual(25);
+    for (const band of ['lod1', 'lod2'] as const) {
+      const kept = new Set(rig.lods[band]);
+      const remap = rig.remap[band] as Record<string, string>;
+      for (const name of names) {
+        if (!kept.has(name)) expect(kept.has(remap[name])).toBe(true);
+      }
+    }
+    await expect(loadChecks(TARGETS.cosmonaut)).resolves.toBeDefined();
+  });
+});
+
 /** A target whose rig file is `contents` written below the scratch folder (paths are repo-relative). */
 async function targetWithRig(contents: string) {
   const file = path.join(scratch, 'broken.rig.json');
@@ -37,11 +55,11 @@ describe('findTarget', () => {
   });
 
   it.each([undefined, ''])('asks for a target when given %j', (name) => {
-    expect(() => findTarget(name)).toThrow(/^a target is required; targets: fixture$/);
+    expect(() => findTarget(name)).toThrow(/^a target is required; targets: fixture, cosmonaut$/);
   });
 
   it('names the target it does not know and lists the ones it does', () => {
-    expect(() => findTarget('nope')).toThrow('unknown target "nope"; targets: fixture');
+    expect(() => findTarget('nope')).toThrow('unknown target "nope"; targets: fixture, cosmonaut');
   });
 
   it.each(inherited)('does not mistake the inherited name %s for a target', (name) => {

@@ -95,7 +95,7 @@ describe('assets build', () => {
   });
 
   it('asks for a target it knows', async () => {
-    await expect(main(['build'])).rejects.toThrow('a target is required; targets: fixture');
+    await expect(main(['build'])).rejects.toThrow('a target is required; targets: fixture, cosmonaut');
     await expect(main(['build', 'toString'])).rejects.toThrow('unknown target "toString"');
     expect(buildTarget).not.toHaveBeenCalled();
   });
@@ -138,10 +138,12 @@ describe('assets verify', () => {
 
       expect(vi.mocked(verifyTarget).mock.calls.map(([target]) => target.name)).toEqual([
         'fixture',
+        'cosmonaut',
         'second',
       ]);
       expect(errors()).toEqual(['assets:verify fixture failed:\n  - damaged tree accepted']);
       expect(logged()).toEqual([
+        'assets:verify cosmonaut ok: two builds identical, damaged trees rejected',
         'assets:verify second ok: two builds identical, damaged trees rejected',
       ]);
       expect(process.exitCode).toBe(1);

@@ -76,6 +76,29 @@ clothing slots; bytes 12 to 18 are their colourways; bytes 19 to 23 are reserved
   otherwise its archetype's preset in the same body, or the Small Cosmonaut (archetype 1) when the
   archetype is unknown.
 
+## Rig (draft v0, locked at M1c-3)
+
+One 64-joint humanoid rig serves every archetype (`assets/blender/characters/humanoid_rig.json`; positions
+are computed from the bind-pose proportions in `assets/blender/lib/rigspec.py`). Joint ids are stable and
+parents come before children. Bind pose is an A-pose (arms 30° off vertical); Z up, the character faces −Y.
+
+| Joints | What |
+|---|---|
+| j00–j05 | root, pelvis, spine1, spine2, neck, head |
+| j06–j13 | clavicle, upper arm, forearm, hand (left, right) |
+| j14–j21 | thigh, shin, foot, toe (left, right) |
+| j22–j25 | eyelids (upper and lower, each eye) |
+| j26–j29 | ear chains (2 per side) |
+| j30–j33 | tail chain |
+| j34–j36 | hair-tail chain |
+| j37–j40 | coat-skirt cloth joints |
+| j41–j42 | antenna chain |
+| j43 | cape hinge |
+| j44–j63 | fingers: 5 per hand, 2 joints each |
+
+`lodH` and `lod0` use all 64 joints, `lod1` keeps 40, `lod2` keeps 24 (the table's `lods` and `remap`
+give the dropped joints' targets). The frozen per-band sets are in `cosmonaut.rig.json`.
+
 ## Catalogue (`packages/characters/catalog.json`)
 
 The catalogue is the contract between Blender and the game: the Blender export, the asset gates
