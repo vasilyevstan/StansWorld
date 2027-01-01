@@ -147,14 +147,14 @@ def place_rig(cam, lights, look, azimuth_deg, distance, focus):
     aim(lights['rim'], focus)
 
 
-def render_crop(cam, distance, crop_w, crop_h, path, focus_z=FOCUS_Z, backdrop=None):
+def render_crop(cam, distance, crop_w, crop_h, path, focus_z=FOCUS_Z, backdrop=None, with_alpha=False):
     """Render a centred crop. `backdrop` (sRGB grey level) composites the character over a flat colour
     instead of the sky; the sky still lights it."""
     scene = bpy.context.scene
-    scene.render.film_transparent = backdrop is not None
+    scene.render.film_transparent = backdrop is not None or with_alpha
     ground = bpy.data.objects.get('ground')
     if ground:
-        ground.hide_render = backdrop is not None
+        ground.hide_render = backdrop is not None or with_alpha
     scene.render.use_border = True
     scene.render.use_crop_to_border = True
     x0 = (WIDTH - crop_w) // 2
@@ -169,6 +169,8 @@ def render_crop(cam, distance, crop_w, crop_h, path, focus_z=FOCUS_Z, backdrop=N
     img.colorspace_settings.name = 'Non-Color'
     arr = np.array(img.pixels[:], dtype=np.float32).reshape(img.size[1], img.size[0], 4)
     bpy.data.images.remove(img)
+    if with_alpha:  # transparent film, straight RGBA (no backdrop composite)
+        return np.flipud(arr)
     if backdrop is not None:
         a = arr[..., 3:4]
         arr = np.concatenate([arr[..., :3] * a + backdrop * (1 - a), a], axis=-1)
@@ -275,23 +277,67 @@ def glass_shadow_passthrough(name='cosmo_glass'):
     nt.links.new(mix.outputs[0], out.inputs['Surface'])
 
 
-def glass_fresnel_edge(name='cosmo_glass', strength=0.6):
-    """Render-only stand-in for the runtime glass shader: alpha rises toward the silhouette (fresnel)."""
+def _srgb_linear(c):
+    return [((v / 255.0 + 0.055) / 1.055) ** 2.4 if v > 10.3 else v / 255.0 / 12.92 for v in c]
+
+
+def _sock(sockets, identifier):
+    return next(x for x in sockets if x.identifier == identifier)
+
+
+def glass_fresnel_edge(name='cosmo_glass', rim=(150, 200, 240), line=(60, 110, 180)):
+    """Render-only stand-in for the runtime glass shader (the fresnel edge belongs to M1d): by facing angle
+    (|N.I| = sqrt(1 - rho^2) at radius fraction rho) the outer 8 percent of the dome's projected radius is a mid-blue
+    at alpha >= 0.55 and the outermost 2 percent a darker blue line at alpha >= 0.8; the centre keeps the painted alpha."""
     mat = bpy.data.materials.get(name)
     if mat is None:
         return
     nt = mat.node_tree
     bsdf = nt.nodes['Principled BSDF']
-    link = next(l for l in nt.links if l.to_socket == bsdf.inputs['Alpha'])
-    fres = nt.nodes.new('ShaderNodeLayerWeight')
-    fres.inputs['Blend'].default_value = 0.35
-    scale = nt.nodes.new('ShaderNodeMath')
-    scale.operation = 'MULTIPLY'
-    scale.inputs[1].default_value = strength
-    add = nt.nodes.new('ShaderNodeMath')
-    add.operation = 'ADD'
-    add.use_clamp = True
-    nt.links.new(fres.outputs['Fresnel'], scale.inputs[0])
-    nt.links.new(link.from_socket, add.inputs[0])
-    nt.links.new(scale.outputs[0], add.inputs[1])
-    nt.links.new(add.outputs[0], bsdf.inputs['Alpha'])
+    nodes, links = nt.nodes, nt.links
+    bsdf.inputs['Specular IOR Level'].default_value = 0.05  # grazing reflection of the sky would whiten the rim line
+    geo = nodes.new('ShaderNodeNewGeometry')
+    dot = nodes.new('ShaderNodeVectorMath')
+    dot.operation = 'DOT_PRODUCT'
+    links.new(geo.outputs['Normal'], dot.inputs[0])
+    links.new(geo.outputs['Incoming'], dot.inputs[1])
+    ab = nodes.new('ShaderNodeMath')
+    ab.operation = 'ABSOLUTE'
+    links.new(dot.outputs['Value'], ab.inputs[0])
+
+    def ramp(lo_full, hi_zero):
+        m = nodes.new('ShaderNodeMapRange')
+        m.clamp = True
+        m.inputs['From Min'].default_value = hi_zero
+        m.inputs['From Max'].default_value = lo_full
+        links.new(ab.outputs[0], m.inputs['Value'])
+        return m.outputs['Result']
+
+    band, edge = ramp(0.39, 0.45), ramp(0.19, 0.26)
+    alpha_in = next(l for l in links if l.to_socket == bsdf.inputs['Alpha']).from_socket
+    a1 = nodes.new('ShaderNodeMix')
+    a1.data_type = 'FLOAT'
+    links.new(band, _sock(a1.inputs, 'Factor_Float'))
+    links.new(alpha_in, _sock(a1.inputs, 'A_Float'))
+    _sock(a1.inputs, 'B_Float').default_value = 0.6
+    a2 = nodes.new('ShaderNodeMix')
+    a2.data_type = 'FLOAT'
+    links.new(edge, _sock(a2.inputs, 'Factor_Float'))
+    links.new(_sock(a1.outputs, 'Result_Float'), _sock(a2.inputs, 'A_Float'))
+    _sock(a2.inputs, 'B_Float').default_value = 0.85
+    links.new(_sock(a2.outputs, 'Result_Float'), bsdf.inputs['Alpha'])
+    c_in = next((l.from_socket for l in links if l.to_socket == bsdf.inputs['Base Color']), None)
+    c1 = nodes.new('ShaderNodeMix')
+    c1.data_type = 'RGBA'
+    links.new(band, _sock(c1.inputs, 'Factor_Float'))
+    if c_in is not None:
+        links.new(c_in, _sock(c1.inputs, 'A_Color'))
+    _sock(c1.inputs, 'B_Color').default_value = (*_srgb_linear(rim), 1.0)
+    c2 = nodes.new('ShaderNodeMix')
+    c2.data_type = 'RGBA'
+    links.new(edge, _sock(c2.inputs, 'Factor_Float'))
+    links.new(_sock(c1.outputs, 'Result_Color'), _sock(c2.inputs, 'A_Color'))
+    _sock(c2.inputs, 'B_Color').default_value = (*_srgb_linear(line), 1.0)
+    links.new(_sock(c2.outputs, 'Result_Color'), bsdf.inputs['Base Color'])
+
+

@@ -9,6 +9,7 @@ silhouette and colour mass. `--skincheck` renders the body in flat magenta and c
 the neck (the suit zone) in the close views; the count must be 0.
 """
 
+import math
 import sys
 from pathlib import Path
 
@@ -69,6 +70,8 @@ def main():
         p.add_argument('--views', default='front,threeq,back')
         p.add_argument('--strip', action='store_true')
         p.add_argument('--skincheck', action='store_true')
+        p.add_argument('--noshadow', default='eyes,eyelids,brows')  # detail nodes that do not cast in the sheet rig
+        p.add_argument('--sun-angle', type=float, default=4.0)  # degrees; the game has one coarse sun shadow
 
     args = cli.parse_args(configure)
     out = Path(args.out)
@@ -78,6 +81,7 @@ def main():
     assets = cosmonaut.prepare(out / 'maps')
     cosmonaut.make_real_materials(assets)
     cam, lights, look = contact.build_stage(args.look)
+    lights['sun'].data.angle = math.radians(args.sun_angle)
     contact.glass_fresnel_edge()
     contact.glass_shadow_passthrough()
     digest = contact.sha256_of(SOURCES, ' '.join(sys.argv[sys.argv.index('--') + 1:]))
@@ -103,7 +107,11 @@ def main():
 
     skin = {}
     for band in bands:
-        cosmonaut.build_character((band,), assets, suffix=f'_{band}', location=(0, 0, 0), nodes=nodes)
+        _a, built_objs, _s = cosmonaut.build_character((band,), assets, suffix=f'_{band}', location=(0, 0, 0),
+                                                       nodes=nodes)
+        for o in built_objs[band]:
+            if any(f'__{t}_' in o.name for t in args.noshadow.split(',') if t):
+                o.visible_shadow = False
         for o in [o for o in bpy.data.objects if o.type == 'ARMATURE']:
             o.hide_render = True
         for dist_name in args.distances.split(','):

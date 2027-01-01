@@ -163,13 +163,13 @@ from it with one deterministic function.
 
 | Measured (real optimised pack)       | lodH            | lod0            | lod1          | lod2        |
 | ------------------------------------ | --------------- | --------------- | ------------- | ----------- |
-| Triangles (budget)                   | 36,202 (40,000) | 11,814 (12,000) | 3,918 (4,000) | 994 (1,000) |
+| Triangles (budget)                   | 36,942 (40,000) | 11,894 (12,000) | 3,918 (4,000) | 994 (1,000) |
 | Bones                                | 64              | 64              | 40            | 24          |
 | Atlas texel density, min px/m (rule) | 772 (768)       | 701 (384)       | 760 (720)     | 752 (720)   |
 | Glass / hair min px/m                | 324 / 1,524     | 321 / 1,535     | 318 / 1,606   | 319 / 1,531 |
 
 Triangles exclude the `hair_03_short_cropped` node (used under helmets). Blender counts before welding are
 36,306 / 10,938 / 3,718 / 992. Pack: 13 files, 2,494,964 bytes (glTF 249 KB, bin 551 KB, 11 KTX2 textures).
-Height 1.2000 m bare, 1.2625 m with the dome. Atlas page 2048² painted at 776 px/m, 88.6 % of the page used
-(2,040 of 2,048 rows): the opaque atlas is full at this density, so the wardrobe of M3 and M5 needs more pages
+Height 1.2000 m bare, 1.2625 m with the dome. Atlas page 2048² painted at 776 px/m, 79.5 % of the page used
+(1,876 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
 or a lower density (2048² at 768 px/m holds about 7.1 m² of surface). Glass 512², 25 % used; hair 512², 1.4 %.

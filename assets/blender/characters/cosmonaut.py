@@ -60,6 +60,10 @@ DOME_RXY, DOME_RZ = 0.2235, 0.272
 DOME_BASE_Z = 0.83
 RIM_Z0, RIM_Z1, RIM_R = 0.765, 0.830, 0.186
 HAIR_DOME_CLEAR = 0.006
+EYE_X = 0.050
+EYE_RZ = 0.036
+CROTCH_Z = 0.35
+BROW_R = 0.0072
 HAIR_C = HEAD_C + (0, 0.006, 0.012)
 HAIR_R = np.array([0.186, 0.180, 0.204])
 
@@ -102,6 +106,16 @@ def head_deform(pts):
     return out
 
 
+def brow_path(s):
+    """Brow centre line on the head; the -x brow is the exact mirror of the +x brow."""
+    pts = []
+    for i in range(5):
+        px = EYE_X + (i - 2) * 0.016
+        pz = 1.040 + 0.004 * (1 - abs(i - 2) / 2) + 0.0025 * (i - 2)
+        pts.append((s * px, head_surface_y(px, pz) - 0.002, pz))
+    return pts
+
+
 def head_surface_y(x, z):
     """Front (-Y) surface of the deformed head at (x, z)."""
     dz = z - HEAD_C[2]
@@ -112,8 +126,8 @@ def head_surface_y(x, z):
 
 
 TORSO = [  # z, half width, half depth of the bare torso; the top closes into the neck
-    (0.335, 0.0, 0.0), (0.345, 0.075, 0.056), (0.385, 0.130, 0.060), (0.40, 0.138, 0.074), (0.42, 0.145, 0.102),
-    (0.50, 0.135, 0.100), (0.60, 0.145, 0.108), (0.68, 0.152, 0.106), (0.722, 0.125, 0.090),
+    (0.335, 0.0, 0.0), (0.345, 0.075, 0.056), (0.385, 0.130, 0.056), (0.40, 0.138, 0.058), (0.425, 0.145, 0.060),
+    (0.445, 0.142, 0.076), (0.47, 0.138, 0.092), (0.50, 0.135, 0.100), (0.60, 0.145, 0.108), (0.68, 0.152, 0.106), (0.722, 0.125, 0.090),
     (0.738, 0.066, 0.058), (0.745, 0.0, 0.0),
 ]
 
@@ -235,25 +249,22 @@ def build_body(b):
 
     # eyes: sunk into the head so about 37 percent of the eyeball shows
     eyes, lids = out.d('eyes'), out.d('eyelids')
-    rX, rY, rZ = 0.032, 0.024, 0.037
+    rX, rY, rZ = 0.024, 0.024, EYE_RZ
     for s in (1, -1):
-        x, z = 0.069 * s, 0.975
-        cy = head_surface_y(x, z) + 0.26 * rY
+        x, z = EYE_X * s, 0.975
+        cy = head_surface_y(x, z) + 0.30 * rY
         ey = cy - rY
         ellipsoid(eyes, (x, cy, z), (rX, rY, rZ), S(20), R(12), 'eye_white', 'rigid_head')
-        ellipsoid(eyes, (x, ey + 0.002, z), (0.0190, 0.005, 0.0190), S(20), R(10), 'iris', 'rigid_head')
-        ellipsoid(eyes, (x, ey + 0.0012, z), (0.0098, 0.005, 0.0098), S(14), R(8), 'pupil', 'rigid_head')
+        ellipsoid(eyes, (x, ey + 0.002, z), (0.0165, 0.005, 0.0165), S(20), R(10), 'iris', 'rigid_head')
+        ellipsoid(eyes, (x, ey + 0.0012, z), (0.0085, 0.005, 0.0085), S(14), R(8), 'pupil', 'rigid_head')
         ellipsoid(eyes, (x + 0.0062, ey + 0.0005, z + 0.0068), (0.0052, 0.005, 0.0052), S(10), R(6), 'eye_hi',
                   'rigid_head')
         ellipsoid(lids, (x, cy, z), (rX * 1.07, rY * 1.20, rZ * 1.07), S(24), R(8), 'skin', 'rigid_head',
                   phi=(37.0, 90.0))
     brows = out.d('brows')
     for s in (1, -1):
-        x = 0.069 * s
-        brow = [(x + (i - 2) * 0.016 * s, 0, 1.040 + 0.004 * (1 - abs(i - 2) / 2) + 0.005 * (i - 2) * 0.5)
-                for i in range(5)]
-        brow = [(px, head_surface_y(px, pz) - 0.002, pz) for px, _y, pz in brow]
-        path_tube(brows, brow, 0.0065, S(8), 'hair', 'rigid_head')
+        brow = brow_path(s)
+        path_tube(brows, brow, BROW_R, S(8), 'hair', 'rigid_head')
     ellipsoid(out.d('nose'), (0, head_surface_y(0, 0.945) + 0.002, 0.945), (0.016, 0.019, 0.016), S(14), R(8),
               'skin', 'rigid_head')
     smile = []
@@ -285,9 +296,9 @@ def build_suit_top(b):
                   p=2.0, cap_start=False,
                   cap_end=False)
     belt = out.d('belt', 1)
-    stations_loft(belt, [((0, 0, 0.425), 0.128, 0.165), ((0, 0, 0.462), 0.124, 0.160)], S(36), 'suit_trim', 'torso',
+    stations_loft(belt, [((0, 0, 0.425), 0.090, 0.165), ((0, 0, 0.462), 0.120, 0.160)], S(36), 'suit_trim', 'torso',
                   p=2.3)
-    pillbox(belt, (0, -0.127, 0.443), (0.022, 0.026, 0.008), S(16), 'metal', 'torso', axis_dir=(0, -1, 0),
+    pillbox(belt, (0, -0.110, 0.443), (0.022, 0.026, 0.008), S(16), 'metal', 'torso', axis_dir=(0, -1, 0),
             front=(0, 0, 1))
     panel = out.d('chest_panel', 1)
     pillbox(panel, (0, -0.126, 0.602), (0.036, 0.047, 0.010), S(16), 'suit_dark', 'torso', axis_dir=(0, -1, 0),
@@ -343,20 +354,24 @@ def build_suit_top(b):
         path_tube(pads, rim, 0.0032, S(6), 'suit_accent', 'arms', cap=False)
         path_tube(pads, [epos + (-0.026, 0.0095, 0), epos + (0.026, 0.0095, 0)], 0.0022, S(6), 'metal', 'arms')
         # a flat palm that ends at the knuckles; the thumb is short and thick and starts at the palm base
-        ellipsoid(sh, wr + d * 0.020, (0.0135, 0.029, 0.022), S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
+        ellipsoid(sh, wr + d * 0.024, (0.0175, 0.031, 0.027), S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
         base = 44 if side == 'l' else 54
         inward = np.array([-s, 0.0, 0.0])
         t_root = wr + d * 0.006 + np.array([0.0, -0.022, 0.0]) + inward * 0.010
         t_tip = wr + d * 0.034 + np.array([0.0, -0.036, 0.0]) + inward * 0.012
-        capsule(fingers, t_root, t_tip, 0.0105, 0.0085, S(10), R(3), 'suit_main', 'hands', mid=1)
+        capsule(fingers, t_root, t_tip, 0.0130, 0.0105, S(10), R(3), 'suit_main', 'hands', mid=1)
         for i, fname in enumerate(('index', 'middle', 'ring', 'pinky'), start=1):
             a1, a2 = P[f'j{base + 2 * i:02d}_{fname}_1_{side}'], P[f'j{base + 2 * i + 1:02d}_{fname}_2_{side}']
-            r = 0.0078 if fname != 'pinky' else 0.0072
+            r = 0.0098 if fname != 'pinky' else 0.0090
             root = a1[0] - d * 0.014
-            tip = a1[1] if b.level == 3 else a2[1]  # two phalanges per finger at lodH, one tapered capsule at lod0
+
+            def grow(q):
+                return root + (q - root) * 1.2  # fingers 20 percent longer than the rig phalanges
+
+            tip = grow(a1[1]) if b.level == 3 else grow(a2[1])  # two phalanges per finger at lodH, one tapered capsule at lod0
             capsule(fingers, root, tip, r, r * (0.95 if b.level == 3 else 0.80), S(10), R(3), 'suit_main', 'hands', mid=1)
             if b.level == 3:
-                capsule(fingers, a2[0], a2[1], r * 0.95, r * 0.80, S(10), R(3), 'suit_main', 'hands', mid=1)
+                capsule(fingers, grow(a2[0]), grow(a2[1]), r * 0.95, r * 0.80, S(10), R(3), 'suit_main', 'hands', mid=1)
     return out
 
 
@@ -507,8 +522,38 @@ def build_backpack(b):
 # ---- hair -------------------------------------------------------------------------------------
 
 def hair_cut(front):
-    """Lowest kept height (in head radii) for a direction: `front` is +1 at the face, -1 at the nape."""
-    return float(np.interp(front, [-1.0, -0.5, 0.0, 0.6, 1.0], [-0.72, -0.40, -0.10, 0.34, 0.60]))
+    """Lowest kept height (in head radii) for a direction: `front` is +1 at the face, -1 at the nape. The back and
+    sides reach down to the dome rim so no bare skin shows under the hair."""
+    return float(np.interp(front, [-1.0, -0.6, -0.3, -0.1, 0.0, 0.6, 1.0],
+                           [-0.93, -0.90, -0.75, -0.35, -0.10, 0.22, 0.44]))
+
+
+# (elevation in degrees, azimuth from the face in degrees) rows of locks over the back and sides
+LOCK_ROWS = (58.0, 35.0, 12.0, -11.0, -36.0)
+LOCK_SECTOR = (75.0, 285.0)
+
+
+def lock_dir(elev, theta):
+    e, t = math.radians(elev), math.radians(theta)
+    return np.array([math.cos(e) * math.sin(t), -math.cos(e) * math.cos(t), math.sin(e)])
+
+
+def lock_rows(b):
+    """Directions of the back and side locks, row by row (lower rows outermost, like overlapping shingles)."""
+    gap = b.pick(0.050, 0.085, 0.30, 0.0)
+    rows = []
+    if gap == 0.0:
+        return rows
+    for r, elev in enumerate(LOCK_ROWS):
+        if b.level == 1 and r not in (1, 3):
+            continue
+        span = math.radians(LOCK_SECTOR[1] - LOCK_SECTOR[0])
+        n = max(2, round(span * HAIR_R[0] * math.cos(math.radians(elev)) / gap))
+        thetas = [LOCK_SECTOR[0] + (LOCK_SECTOR[1] - LOCK_SECTOR[0]) * (k + 0.5 * (r % 2) + 0.25) / n
+                  + 2.0 * math.sin(12.9898 * k + 78.233 * r) for k in range(n)]
+        rows.append((r, [lock_dir(elev + 2.5 * math.sin(4.1 * k + 9.7 * r), th) for k, th in enumerate(thetas)
+                         if th < LOCK_SECTOR[1] - 1.0]))
+    return rows
 
 
 def hair_point(i):
@@ -539,13 +584,14 @@ def pick_dirs(n, seed, ok):
     return found
 
 
-def lock(shape, b, d, size, mat='hair'):
+def lock(shape, b, d, size, mat='hair', push=0.0):
     """A rounded lock on the hair shell in direction `d`, hanging down."""
     pos = HAIR_C + d * HAIR_R
     normal = shapes.unit(d / HAIR_R)
     down = shapes.unit(np.array([0.0, 0.0, -1.0]) - normal * (-normal[2]))
     side = shapes.unit(np.cross(normal, down))
-    ellipsoid(shape, pos + normal * 0.004, size, b.seg(10), b.rings(5), mat, 'hair', axes=np.array([side, normal, down]))
+    ellipsoid(shape, pos + normal * (0.004 + push), size, b.seg(8), b.rings(4), mat, 'hair', axes=np.array([side, normal, down]),
+              share=('lock', (0.10, 0.14)))  # every lock paints the same small island
 
 
 def clamp_to_dome(shape):
@@ -563,28 +609,36 @@ def build_hair_cap(out, b, cropped):
     S, R = b.seg, b.rings
     t = Shape()
     k = 0.985 if cropped else 1.0
-    ellipsoid(t, HAIR_C, HAIR_R * k, b.pick(40, 28, 10, 12), b.pick(24, 14, 6, 4), 'hair', 'hair')
-    t.set_points(head_deform(t.points()))
-    local = (t.points() - HEAD_C) / HEAD_R
-    keep = []
-    for f in t.faces:
-        c = np.mean([local[i] for i in f], axis=0)
-        front = -c[1] / max(math.hypot(c[0], c[1]), 1e-6)
-        keep.append(c[2] > hair_cut(front))
-    t.keep_faces(keep)
+    lo = -80.0
+    ellipsoid(t, HAIR_C, HAIR_R * k, b.pick(36, 20, 8, 8), b.pick(22, 9, 5, 3), 'hair', 'hair', phi=(lo, 90.0))
+    # the lower boundary is geometry: every ring is remapped so the open edge lands exactly on the hairline
+    u = (t.points() - HAIR_C) / (HAIR_R * k)
+    elev = np.degrees(np.arcsin(np.clip(u[:, 2], -1, 1)))
+    front = -u[:, 1] / np.maximum(np.hypot(u[:, 0], u[:, 1]), 1e-9)
+    cut = (HEAD_C[2] + np.array([hair_cut(f) for f in front]) * HEAD_R[2] - HAIR_C[2]) / (HAIR_R[2] * k)
+    cut_e = np.degrees(np.arcsin(np.clip(cut, -1, 1)))
+    new_e = np.radians(cut_e + (90.0 - cut_e) * (elev - lo) / (90.0 - lo))
+    rxy = np.hypot(u[:, 0], u[:, 1])
+    scale = np.cos(new_e) / np.maximum(np.cos(np.radians(elev)), 1e-9)
+    pts = np.stack([u[:, 0] * scale, u[:, 1] * scale, np.sin(new_e)], axis=1)
+    pts[rxy < 1e-6] = u[rxy < 1e-6]
+    t.set_points(head_deform(HAIR_C + pts * HAIR_R * k))
     sh.merge(t)
-    n_locks = b.pick(10, 6, 3, 0) if cropped else b.pick(26, 12, 5, 0)
-    for d in pick_dirs(n_locks, 0, lambda d: True):
-        lock(sh, b, d, (0.022, 0.0085, 0.034))
-    if not cropped:
-        # the fringe: a scalloped row of rounded locks just above the hairline, like the locks of the crown
-        count = b.pick(11, 7, 4, 0)
-        for i in range(count):
-            theta = math.radians(-72.0 + 144.0 * i / max(count - 1, 1))
-            cut = hair_cut(math.cos(theta)) + 0.12 + (0.025 if i % 2 else 0.0)
-            phi = math.asin(min(cut, 0.97))
-            d = np.array([math.cos(phi) * math.sin(theta), -math.cos(phi) * math.cos(theta), math.sin(phi)])
-            lock(sh, b, d, (0.021, 0.0085, 0.031 - 0.003 * (i % 2)))
+    if cropped:
+        for d in pick_dirs(b.pick(10, 6, 3, 0), 0, lambda d: True):
+            lock(sh, b, d, (0.022, 0.0085, 0.034))
+        return
+    for r, dirs in lock_rows(b):
+        for d in dirs:
+            lock(sh, b, d, (0.024, 0.0085, 0.046), push=0.003 * r)
+    # the fringe: a scalloped row of rounded locks just above the hairline, like the locks of the crown
+    count = b.pick(11, 7, 4, 0)
+    for i in range(count):
+        theta = math.radians(-72.0 + 144.0 * i / max(count - 1, 1))
+        cut = hair_cut(math.cos(theta)) + 0.12 + (0.025 if i % 2 else 0.0)
+        phi = math.asin(min(cut, 0.97))
+        d = np.array([math.cos(phi) * math.sin(theta), -math.cos(phi) * math.cos(theta), math.sin(phi)])
+        lock(sh, b, d, (0.021, 0.0085, 0.031 - 0.003 * (i % 2)))
 
 
 def hair_cards(target, b, dirs, length, width, seed, reach):
@@ -602,8 +656,8 @@ def hair_cards(target, b, dirs, length, width, seed, reach):
 def build_hair(b):
     out = Parts('hair_03_short', b.band)
     build_hair_cap(out, b, cropped=False)
-    hair_cards(out.d('cards', 0), b, pick_dirs(b.pick(44, 20, 6, 2), 1, card_ok), 0.075, 0.040, 1, 0.45)
-    hair_cards(out.d('flyaways'), b, pick_dirs(b.pick(18, 8, 0, 0), 2, flyaway_ok), 0.085, 0.014, 2, 0.95)
+    hair_cards(out.d('cards', 0), b, pick_dirs(b.pick(44, 6, 6, 2), 1, card_ok), 0.075, 0.040, 1, 0.45)
+    hair_cards(out.d('flyaways'), b, pick_dirs(b.pick(18, 4, 0, 0), 2, flyaway_ok), 0.085, 0.014, 2, 0.95)
     for shape in [out.main, *out.det.values()]:
         clamp_to_dome(shape)
     return out
@@ -671,19 +725,20 @@ def face_features(base, layout, parts):
     size = atlas.PAGES['atlas']
     dens = atlas.DENSITY['atlas']
 
-    def dot(x, z, r, colour, alpha=1.0):
+    def dot(x, z, r, colour, alpha=1.0, soft=None):
         target = np.array([x, head_surface_y(x, z), z])
         i = front[np.argmin(np.linalg.norm(pts[front] - target, axis=1))]
         u, v = layout.map_uv(key, vuv[i])
-        atlas.paint_dot(base, u * size, (1.0 - v) * size, r * dens, colour, alpha)
+        atlas.paint_dot(base, u * size, (1.0 - v) * size, r * dens, colour, alpha, soft * dens if soft else None)
 
     for s in (1, -1):
-        x = 0.069 * s
-        dot(x, 0.975, 0.0185, atlas.rgb(atlas.CLASSES['iris'][0]))
+        x = EYE_X * s
+        dot(x, 0.928, 0.026, atlas.rgb('#8a5a48'), 0.30, soft=0.024)  # baked soft AO under the lower lid
+        dot(x, 0.975, 0.0165, atlas.rgb(atlas.CLASSES['iris'][0]))
         dot(x, 0.975, 0.0095, atlas.rgb(atlas.CLASSES['pupil'][0]))
         dot(x + 0.006, 0.982, 0.0045, atlas.rgb('#ffffff'))
         dot(x, 1.046, 0.014, atlas.rgb(atlas.CLASSES['hair'][0]), 0.9)
-        dot(x + 0.026 * s, 0.925, 0.022, atlas.rgb('#e58f7f'), 0.35)
+        dot(x + 0.026 * s, 0.925, 0.024, atlas.rgb('#e58f7f'), 0.35, soft=0.020)
     for i in range(7):
         xm = (i - 3) * 0.0115
         dot(xm, 0.905 + 0.016 * (xm / 0.0345) ** 2, 0.0045, atlas.rgb(atlas.CLASSES['lip'][0]))
@@ -859,6 +914,30 @@ def build_character(bands=('lodH', 'lod0'), assets=None, suffix='', location=(0,
     return arm, objects, stats
 
 
+def shape_gate_report(bands=ALL_BANDS):
+    """Numbers for the shape gates (brow mirror, crotch flatness, hair over the brows); asserts them."""
+    from lib import shape_gates as sg
+    sg.negative_controls()
+    rows = []
+    for band in bands:
+        parts = build_parts(band, ['body', 'top_01_cosmonaut_suit', 'bottom_01_cosmonaut_suit', 'hair_03_short'])
+        suit = [parts[n].main.points() for n in ('top_01_cosmonaut_suit', 'bottom_01_cosmonaut_suit')]
+        for n in ('top_01_cosmonaut_suit', 'bottom_01_cosmonaut_suit'):
+            suit += [sh.points() for sh in parts[n].det.values()]
+        ext = sg.check_crotch(np.vstack(suit), CROTCH_Z)
+        row = f'{band} crotch_extent_mm={ext * 1000:.2f}'
+        if LEVEL[band] >= 2:
+            brows = parts['body'].det['brows'].points()
+            half = len(brows) // 2
+            err = sg.check_mirror(brows[:half], brows[half:])
+            hair = np.vstack([parts['hair_03_short'].main.points()] + [sh.points() for sh in parts['hair_03_short'].det.values()])
+            gap = sg.check_brow_clearance(hair, float(brows[:, 2].max()))
+            row += f' brow_mirror_mm={err * 1000:.4f} hair_over_brow_mm={gap * 1000:.1f}'
+        rows.append(row)
+        print('SHAPE_GATE', row)
+    return rows
+
+
 def measure_height(objects):
     """Bare body height (the body mesh) and the height with every part, in metres, in the bind pose."""
     def top_bottom(objs):
@@ -886,6 +965,7 @@ def main():
     for page, (rows, area) in assets.layout.fill.items():
         size = atlas.PAGES[page]
         print(f'ATLAS {page} {size}px rows_used={rows} fill={area / (size * size):.3f} density={atlas.DENSITY[page]}')
+    shape_gate_report()
     bare, total = measure_height(objects['lodH'])
     print(f'HEIGHT bare={bare:.4f} total={total:.4f}')
     assert abs(bare - 1.2) <= 0.05 and abs(total - 1.262) <= 0.02, (bare, total)

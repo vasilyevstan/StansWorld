@@ -274,8 +274,8 @@ def paint_glass(layout, islands):
         v = 1.0 - rows / max(h - 1, 1)  # 0 at the base of the dome, 1 at the crown
         u = cols / max(w - 1, 1)  # 0.75 is the front (-Y), 0.625 front right of the character, 0.875 front left
         # a see-through centre, an opaque-ish band along the base (the outer 10 percent of the island)
-        base_band = np.clip((0.18 - v) / 0.08, 0.0, 1.0)
-        base_band = np.where(v <= 0.10, 1.0, base_band)
+        base_band = np.clip((0.12 - v) / 0.05, 0.0, 1.0)
+        base_band = np.where(v <= 0.07, 1.0, base_band)
         alpha = GLASS_CENTRE + (GLASS_EDGE - GLASS_CENTRE) * base_band
         # two painted highlight arcs (long one upper left of the face, short one lower right)
         arc1 = np.exp(-((v - (0.66 + 0.9 * (u - 0.64) ** 2 * 2.0)) / 0.018) ** 2) * np.clip((u - 0.56) / 0.04, 0, 1) \
@@ -296,7 +296,7 @@ def paint_glass(layout, islands):
     }
 
 
-def paint_dot(base, cx, cy, radius_px, colour, alpha=1.0):
+def paint_dot(base, cx, cy, radius_px, colour, alpha=1.0, soft_px=None):
     """Paint a soft-edged disc of `colour` into the atlas base colour (used for the face features)."""
     size = base.shape[0]
     r = int(math.ceil(radius_px)) + 2
@@ -304,7 +304,8 @@ def paint_dot(base, cx, cy, radius_px, colour, alpha=1.0):
     y0, y1 = max(0, int(cy) - r), min(size, int(cy) + r + 1)
     yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
     d = np.sqrt((xx - cx) ** 2 + ((yy - cy)) ** 2)
-    a = np.clip((radius_px - d) / 1.5 + 0.5, 0, 1)[..., None] * alpha
+    ramp = np.clip((radius_px - d) / soft_px, 0, 1) if soft_px else np.clip((radius_px - d) / 1.5 + 0.5, 0, 1)
+    a = ramp[..., None] * alpha
     base[y0:y1, x0:x1, :3] = base[y0:y1, x0:x1, :3] * (1 - a) + np.asarray(colour, np.float32) * a
 
 
