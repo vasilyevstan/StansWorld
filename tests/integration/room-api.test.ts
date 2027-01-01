@@ -47,7 +47,7 @@ afterEach(() => h.close());
 function socket(client: Client) {
   const messages: ServerMessage[] = [];
   const session = room.connect(playerIdOf(client), {
-    send: (frame) => messages.push(...decodeServerFrame(frame)),
+    send: (frame) => messages.push(...decodeServerFrame(frame).filter((m) => m.type !== 'CELL')),
     close: () => {},
   });
   const send = (...m: ClientMessage[]) => session.receive(encodeClientFrame(m));
