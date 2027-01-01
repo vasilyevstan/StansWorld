@@ -214,8 +214,11 @@ export function judgeRuntimeFolder(folder: RuntimeFolder, valid: boolean): strin
 /**
  * Copy `file` from `from` into `to`. The file is read as `readRegular` reads it, through the open
  * file and without waiting, so a named pipe that took its place after its folder was listed is
- * refused by name instead of holding the build for ever. A `wx` copy is a new file and writes
- * through nothing that is already there, a link included; `w` replaces what is there.
+ * refused by name instead of holding the build for ever; and it is read without following a link,
+ * so a link that took its place is refused too (ELOOP) and the bytes at the end of it are never
+ * copied. A `wx` copy is a new file and writes through nothing that is already there, a link
+ * included; `w` replaces what is there. The file mode of the source is not carried over: a copy
+ * has the mode of any new file.
  */
 async function copyRegular(
   from: string,
@@ -225,7 +228,7 @@ async function copyRegular(
 ): Promise<void> {
   let bytes: Uint8Array;
   try {
-    bytes = await readRegular(path.join(from, file));
+    bytes = await readRegular(path.join(from, file), { followLinks: false });
   } catch (error) {
     throw new ReleaseError(`${file} cannot be copied (${reason(error)})`, { cause: error });
   }

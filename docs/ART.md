@@ -54,7 +54,9 @@ environment or starts anything.
   it, not an exception; a named pipe or a device is refused by name, without waiting for a writer
   and without reading it as an empty file. The copies a build makes (the files of the runtime
   folder, the new pack, the checked tree) read a file the same way, so one that is replaced by a
-  named pipe after its folder was listed is refused by name too, not waited for.
+  named pipe after its folder was listed is refused by name too, not waited for, and one that is
+  replaced by a link is not followed (it fails with ELOOP), not even when the link leads to the
+  same bytes.
 - `npm run assets:verify [-- <target>]` (Blender, `ktx`, scratch folder) is G7: it builds twice and
   compares every hash, then damages copies of the result four ways (a flipped byte in a buffer, a
   missing texture, a stray file, a stray link to a buffer) and requires the checker to reject each.
@@ -248,8 +250,11 @@ in the M1b pull request: a deliberate change to it must make a test fail.
   assembled tree must be a new, empty folder and the runtime folder a real folder of regular files:
   a link where either should be is refused, so are links inside them, and a promotion copies into
   a fresh folder with exclusive writes, so no existing file, and no link, is ever written through.
-  Every copy reads its source through the open file, without waiting (`readRegular`): a named pipe
-  that takes the place of a listed file is refused by name, not waited for.
+  Every copy reads its source through the open file, without waiting and without following a link
+  at the file itself (`readRegular` with `followLinks: false`): a named pipe or a link that takes
+  the place of a listed file is refused by name, not waited for and not read through. The reader of
+  the runtime folder for checks (`diskReader`) still follows links, and its findings about them are
+  unchanged. Only the last part of a path is looked at (see the limits below).
   The boundary is deliberately narrow: the tools trust the run folder they create and the
   repository's Blender scripts, and the folders above a root may be links. A root is resolved to a
   plain path before it is judged, because the file system follows a link that is spelled with a
@@ -300,6 +305,16 @@ Measured on the development machine with Blender 5.2.3 and KTX-Software 4.4.2:
   what the build read is accepted, whoever put it there, so a second promotion that installed the
   same bytes first cannot be told apart from the original. Nothing is lost by it: what is in place
   is exactly what the build read.
+- **A folder swapped for a link after it was listed is still followed by a copy.** A file of the
+  runtime folder, the new pack or the checked tree that is replaced by a link, or by a named pipe,
+  after its folder was listed is refused, because the copy opens the file itself without waiting and
+  without following a link. That flag covers only the last part of the path, and Node cannot open a
+  file relative to a folder it already holds, so a folder on the way that is swapped for a link in
+  that gap is followed and a file of the same name is read from where the link leads. What was
+  copied is still checked against the manifest hashes (the assembled tree in the build, the staged
+  copy in the promotion), so different bytes are refused; the same bytes are indistinguishable from
+  the original. Like the rest of the trust boundary above, this is a guard against a mistake, not a
+  sandbox against a process that writes into the runtime folder while a build runs.
 - **Zstandard data after the first frame is not reliably judged.** G11 decodes a Zstandard level
   with Node's `zstdDecompressSync`, and whether a tail after the first frame fails the level depends
   on the level's size and on the tail. What follows is all that is known: a probe on Node 24.13.1,

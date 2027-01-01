@@ -16,10 +16,20 @@ function oddKind(stat: Stats): string {
  * The bytes of a file that is meant to be a regular file. Opening a named pipe to read it waits for
  * a writer, for ever if none comes, and a checker that waits reports nothing; so the file is opened
  * without waiting and looked at before anything is read. What is neither a regular file nor a folder
- * is refused by name; a folder fails when it is read (EISDIR), as it always did.
+ * is refused by name; a folder fails when it is read (EISDIR), as it always did. A link is followed,
+ * as it always was, unless `followLinks` is false: then a link as the last part of the path fails
+ * the open (ELOOP), so a file that was listed and was replaced by a link is never read through it.
+ * Only the last part is looked at: a folder on the way that was swapped for a link is still followed.
  */
-export async function readRegular(file: string): Promise<Uint8Array> {
-  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+export async function readRegular(
+  file: string,
+  options: { followLinks?: boolean } = {},
+): Promise<Uint8Array> {
+  const follow = options.followLinks ?? true;
+  const handle = await open(
+    file,
+    constants.O_RDONLY | constants.O_NONBLOCK | (follow ? 0 : constants.O_NOFOLLOW),
+  );
   try {
     const stat = await handle.stat();
     if (!stat.isFile() && !stat.isDirectory()) {
