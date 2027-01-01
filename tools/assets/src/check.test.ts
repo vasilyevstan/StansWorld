@@ -297,6 +297,13 @@ describe('assets:check on a runtime folder', () => {
         [/^characters\/test\.gltf: is not glTF JSON/],
       ],
       [
+        'G8: a material without its occlusion texture in the committed glTF',
+        (pack) => {
+          delete pack.json.materials![0].occlusionTexture;
+        },
+        [/^characters\/test\.gltf: material "mat_body" has no occlusion texture$/],
+      ],
+      [
         'G8: no material on any primitive',
         (pack) => {
           delete pack.json.meshes![0].primitives[0].material;

@@ -911,6 +911,42 @@ describe('promoteTree', () => {
     expect(await entries()).toEqual(['out', 'runtime', 'tree']);
   });
 
+  it.each(['ENOTEMPTY', 'EEXIST'])(
+    'reads %s from the last rename of a first promotion as another promotion having installed the folder',
+    async (code) => {
+      const built = await build(at('out'));
+      const assembly = await assemble(built, at('out'), at('tree'), null);
+      await scriptRenames(Object.assign(new Error(`${code}: the folder is there`), { code }));
+
+      const refused = promoteTree(at('tree'), at('runtime'), assembly);
+      await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+      await expect(refused).rejects.toThrow(changedWhile('another promotion installed one first'));
+
+      expect(await entries()).toEqual(['out', 'tree']);
+    },
+  );
+
+  it('puts the generation back when it cannot be read once it was taken', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const before = await snapshot(at('runtime'));
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(readdir).mockImplementation(((target: unknown, options: unknown) =>
+      String(target).includes('.previous-')
+        ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
+        : actual.readdir(target as string, options as never)) as never);
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(
+      changedWhile('it could not be read (EACCES: permission denied)'),
+    );
+
+    expect(await snapshot(at('runtime'))).toEqual(before);
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+  });
+
   it('never follows a manifest that was replaced by a link after the build read the folder', async () => {
     await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
     const built = await build(at('out'));

@@ -8,7 +8,8 @@ import {
   KHR_SUPERCOMPRESSION_ZSTD,
   VK_FORMAT_R8G8B8A8_SRGB,
 } from 'ktx-parse';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MeshoptDecoder } from 'meshoptimizer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diskReader } from './files';
 import { checkRuntimePack, inspectKtx2, resolveUri } from './format';
 import {
@@ -168,10 +169,23 @@ describe('G11 KTX2 files', () => {
       ]);
     });
 
+    it('fails a plain level that stores more than its mip needs', () => {
+      expect(inspectKtx2(syntheticKtx2({ model: 'uastc', sizes: { 1: 96 } })).findings).toEqual([
+        'has 96 bytes in mip level 1, but its 8x8 texels need 64 bytes of UASTC blocks',
+      ]);
+    });
+
     it('fails a plain level whose header declares another uncompressed length than it stores', () => {
       const file = syntheticKtx2({ model: 'uastc', declared: { 2: 999 } });
       expect(inspectKtx2(file).findings).toEqual([
         'declares 999 uncompressed bytes for mip level 2 but stores 16',
+      ]);
+    });
+
+    it('fails a plain level whose header declares fewer uncompressed bytes than it stores', () => {
+      const file = syntheticKtx2({ model: 'uastc', declared: { 2: 8 } });
+      expect(inspectKtx2(file).findings).toEqual([
+        'declares 8 uncompressed bytes for mip level 2 but stores 16',
       ]);
     });
 
@@ -192,6 +206,23 @@ describe('G11 KTX2 files', () => {
       const file = syntheticKtx2({ ...zstd, sizes: { 1: 50_000_000 }, declared: { 1: 64 } });
       expect(inspectKtx2(file).findings).toEqual([
         'mip level 1 decompresses to more than the 64 bytes it declares',
+      ]);
+    });
+
+    it('fails a frame that holds a byte when the header declares none (the limit handed to the decompressor is never zero)', () => {
+      const file = syntheticKtx2({ ...zstd, sizes: { 1: 1 }, declared: { 1: 0 } });
+      expect(inspectKtx2(file).findings).toEqual([
+        'declares 0 bytes for mip level 1, but its 8x8 texels need 64 bytes of UASTC blocks',
+        'mip level 1 decompresses to 1 bytes, not the 0 it declares',
+      ]);
+    });
+
+    it('judges a header that declares more bytes than a buffer can hold, and reports the frame, not the limit', () => {
+      const declared = 2 ** 53;
+      const file = syntheticKtx2({ ...zstd, declared: { 1: declared } });
+      expect(inspectKtx2(file).findings).toEqual([
+        `declares ${declared} bytes for mip level 1, but its 8x8 texels need 64 bytes of UASTC blocks`,
+        `mip level 1 decompresses to 64 bytes, not the ${declared} it declares`,
       ]);
     });
 
@@ -693,6 +724,35 @@ describe('G11 runtime packs', () => {
       await addCompressedView(pack, { mode: 'INDICES', count: 5, stride: 4 });
       await savePack(pack);
       expect((await check(pack)).findings).toEqual([]);
+    });
+
+    it('waits for the decoder to be ready before it decodes anything', async () => {
+      const pack = await makePack(root);
+      const ready = MeshoptDecoder.ready;
+      const decodeGltfBuffer = MeshoptDecoder.decodeGltfBuffer;
+      let released = false;
+      const readyLater = ready.then(
+        () =>
+          new Promise<void>((resolve) =>
+            setTimeout(() => {
+              released = true;
+              resolve();
+            }, 20),
+          ),
+      );
+      const readyWhenDecoding: boolean[] = [];
+      const decode = vi.spyOn(MeshoptDecoder, 'decodeGltfBuffer').mockImplementation((...args) => {
+        readyWhenDecoding.push(released);
+        return decodeGltfBuffer.apply(MeshoptDecoder, args);
+      });
+      (MeshoptDecoder as { ready: Promise<void> }).ready = readyLater;
+      try {
+        expect((await check(pack)).findings).toEqual([]);
+      } finally {
+        (MeshoptDecoder as { ready: Promise<void> }).ready = ready;
+        decode.mockRestore();
+      }
+      expect(readyWhenDecoding).toEqual([true]);
     });
 
     it('fails data whose first byte is damaged', async () => {

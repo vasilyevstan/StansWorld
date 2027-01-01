@@ -381,6 +381,12 @@ describe('G11 glTF shape', () => {
         {},
         `${place}: byteStride 16 must be 8 for the QUATERNION filter`,
       ],
+      [
+        'the quaternion filter on elements of 4 bytes',
+        { filter: 'QUATERNION', byteStride: 4 },
+        { byteStride: 4, byteLength: 16 },
+        `${place}: byteStride 4 must be 8 for the QUATERNION filter`,
+      ],
     ])('fails %s', (_name, extension, parent, expected) => {
       expect(checkGltfShape(compressedFile(extension, parent))).toEqual([expected]);
     });
