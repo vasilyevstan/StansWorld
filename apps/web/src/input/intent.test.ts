@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { headingByte } from '../net';
+import { InputBinding } from './binding';
 import { ACTIVITY_EVENTS, activityKind, intentFromKeys, isGameKey } from './intent';
 
 const keys = (...codes: string[]) => new Set(codes);
@@ -108,5 +109,62 @@ describe('activityKind (plan 5.5)', () => {
       const got = activityKind({ type, pointerLocked: true, movementX: 1, movementY: 1 });
       expect(got).toBeDefined();
     }
+  });
+});
+
+// The listener list is checked against a literal list of plan 5.5, not against ACTIVITY_EVENTS:
+// a type dropped from that constant must fail here.
+describe('InputBinding notes real input on the window it is bound to', () => {
+  function fakeWindow(pointerLocked = false) {
+    const listeners = new Map<string, ((event: Event) => void)[]>();
+    const target = {
+      document: { pointerLockElement: pointerLocked ? {} : null },
+      addEventListener: (type: string, listener: (event: Event) => void) => {
+        listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+      },
+      removeEventListener: () => undefined,
+    };
+    const dispatch = (type: string, init: object = {}) => {
+      for (const listener of listeners.get(type) ?? []) listener({ type, ...init } as Event);
+    };
+    return { target: target as unknown as Window & typeof globalThis, dispatch };
+  }
+
+  it.each([
+    ['keydown', {}],
+    ['keyup', {}],
+    ['mousedown', {}],
+    ['mouseup', {}],
+    ['wheel', {}],
+    ['touchstart', {}],
+    ['touchmove', {}],
+    ['touchend', {}],
+  ])('%s counts as activity', (type, init) => {
+    const { target, dispatch } = fakeWindow();
+    const binding = new InputBinding(target);
+    expect(binding.tracker.consumeInput()).toBe(false);
+    dispatch(type, { code: 'KeyW', ...init });
+    expect(binding.tracker.consumeInput()).toBe(true);
+  });
+
+  it('mouse-look (pointer movement while the pointer is locked) counts; plain movement does not', () => {
+    const locked = fakeWindow(true);
+    const lockedBinding = new InputBinding(locked.target);
+    locked.dispatch('mousemove', { movementX: 4, movementY: 0 });
+    expect(lockedBinding.tracker.consumeInput()).toBe(true);
+
+    const free = fakeWindow(false);
+    const freeBinding = new InputBinding(free.target);
+    free.dispatch('mousemove', { movementX: 4, movementY: 0 });
+    expect(freeBinding.tracker.consumeInput()).toBe(false);
+  });
+
+  it('what is not input does not: blur, focus, click, resize, scroll, pointermove', () => {
+    const { target, dispatch } = fakeWindow();
+    const binding = new InputBinding(target);
+    for (const type of ['blur', 'focus', 'click', 'resize', 'scroll', 'pointermove']) {
+      dispatch(type);
+    }
+    expect(binding.tracker.consumeInput()).toBe(false);
   });
 });

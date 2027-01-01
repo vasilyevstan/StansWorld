@@ -12,6 +12,7 @@ describe('snapshot', () => {
       { id: 13, mx: 1, mz: 2 },
     ],
     profileName: (id: number) => (id === 11 || id === 12 ? `n${id}` : undefined),
+    profiles: [] as { id: number; revision: number; name: string; appearance: Uint8Array }[],
     counters: { ...emptyCounters(), connects: 2 },
   };
 
@@ -26,8 +27,55 @@ describe('snapshot', () => {
         { id: 12, name: 'n12', x: 20, z: 30 },
         { id: 13, name: null, x: 1, z: 2 },
       ],
+      profiles: [],
       counters: { ...emptyCounters(), connects: 2 },
     });
+  });
+
+  it('lists the profile cache by id with the revision, the name and the look as 48 hex characters', () => {
+    const look = (fill: number) => new Uint8Array(24).fill(fill);
+    const snap = snapshot({
+      ...input,
+      profiles: [
+        { id: 30, revision: 2, name: 'Zed', appearance: look(0xab) },
+        {
+          id: 4,
+          revision: 7,
+          name: 'Amy',
+          appearance: Uint8Array.from({ length: 24 }, (_, i) => i),
+        },
+      ],
+    });
+    expect(snap.profiles).toEqual([
+      {
+        id: 4,
+        revision: 7,
+        name: 'Amy',
+        appearance: '000102030405060708090a0b0c0d0e0f1011121314151617',
+      },
+      { id: 30, revision: 2, name: 'Zed', appearance: 'ab'.repeat(24) },
+    ]);
+    expect(snap.profiles.every((p) => /^[0-9a-f]{48}$/.test(p.appearance))).toBe(true);
+  });
+
+  it('hands out copies: changing the snapshot changes nothing in the cache it was read from', () => {
+    const a = { id: 9, revision: 7, name: 'Amy', appearance: new Uint8Array(24).fill(1) };
+    const b = { id: 4, revision: 1, name: 'Bo', appearance: new Uint8Array(24).fill(2) };
+    const profiles = [a, b];
+    const snap = snapshot({ ...input, profiles });
+    expect(snap.profiles.map((p) => p.id)).toEqual([4, 9]);
+    expect(profiles.map((p) => p.id)).toEqual([9, 4]);
+    snap.profiles[1].name = 'changed';
+    snap.profiles[1].revision = 99;
+    snap.profiles.pop();
+    expect(a).toMatchObject({ name: 'Amy', revision: 7 });
+    expect(snapshot({ ...input, profiles }).profiles[1]).toMatchObject({
+      name: 'Amy',
+      revision: 7,
+    });
+    // the look is text, cut from the bytes at that moment
+    a.appearance[0] = 200;
+    expect(snapshot({ ...input, profiles }).profiles[1].appearance.slice(0, 4)).toBe('c801');
   });
 
   it('has null for what is not there and copies the counters', () => {

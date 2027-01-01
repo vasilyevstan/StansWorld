@@ -29,6 +29,10 @@ describe('removalText', () => {
     expect(removalText(0, 0)).toBe('removed in < 1 h');
     expect(removalText(0, 5 * DAY)).toBe('removed in < 1 h');
   });
+  it('a character that fell asleep a few seconds ago (the 7 day TTL minus 5 s) has 6 d left', () => {
+    // The browser flow asserts this same literal for a character it just put to sleep.
+    expect(removalText(7 * DAY - 5_000, 0)).toBe('removed in 6 d');
+  });
   it('uses the expiry minus the server clock', () => {
     expect(removalText(100 * DAY + 3 * DAY, 100 * DAY)).toBe('removed in 3 d');
   });
@@ -274,7 +278,9 @@ describe('createCharacter and fetchMe', () => {
       Promise.resolve(new Response('{}', { status: 200 }))) as unknown as typeof fetch;
     expect(await fetchMe(bad)).toBeUndefined();
     const status = (() =>
-      Promise.resolve(new Response('{}', { status: 500 }))) as unknown as typeof fetch;
+      Promise.resolve(
+        new Response('{"characters":[],"serverTimeMs":5}', { status: 500 }),
+      )) as unknown as typeof fetch;
     expect(await fetchMe(status)).toBeUndefined();
     expect(
       await fetchMe((() => Promise.reject(new Error('x'))) as unknown as typeof fetch),

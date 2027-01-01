@@ -21,8 +21,10 @@ async function join(f: WsFixture, c: WsClient, characterId: number): Promise<voi
   await f.until(() => find(c, 'WELCOME') !== undefined, 'WELCOME');
 }
 
-// One PING and its PONG: the server has handled everything this client sent before it.
+// One PING and its PONG: the server has handled everything this client sent before it. A socket
+// the server already closed fails here at once, not after the test's time limit.
 async function sync(f: WsFixture, c: WsClient): Promise<void> {
+  if (!c.open) throw new Error('the client socket is closed: the server ended the session');
   const before = c.messages.filter((m) => m.type === 'PONG').length;
   c.send({ type: 'PING', t: 7 });
   await f.until(() => c.messages.filter((m) => m.type === 'PONG').length > before, 'PONG');
@@ -57,6 +59,7 @@ describe.each([
     const c = await fx.connect(client);
     await join(fx, c, ids[0]);
     await pass(fx, c, idleSleepMs - 1);
+    expect(awake(fx)).toBe(1);
     await sync(fx, c);
     expect(awake(fx)).toBe(1);
     expect(find(c, 'BYE')).toBeUndefined();

@@ -41,7 +41,7 @@ describe('client timings', () => {
     expect(normal.count('PING')).toBe(0);
   });
 
-  it('a hidden tab sleeps at the shortened time and not 100 ms before', async () => {
+  it('a hidden tab sleeps at the shortened time, not 100 ms before and not a tick after', async () => {
     const p = await fx.player('Ada');
     const rig = sim.rig(p.client.cookie, { timings: SHORT });
     await sim.enter(rig, p.ids[0]);
@@ -49,20 +49,30 @@ describe('client timings', () => {
     await sim.advance(2_900);
     expect(rig.count('SLEEP')).toBe(0);
     expect(rig.client.state.kind).toBe('world');
+    await sim.advance(100);
+    expect(rig.count('SLEEP')).toBe(1);
     await sim.until(() => rig.client.state.kind === 'asleep', 'Asleep');
     expect(rig.count('SLEEP')).toBe(1);
   });
 
-  it('the RESUME grace ends at the shortened time and leads to Title', async () => {
+  it('the RESUME grace ends exactly at the shortened time and leads to Title', async () => {
     const p = await fx.player('Ada');
     const rig = sim.rig(p.client.cookie, { timings: SHORT });
     await sim.enter(rig, p.ids[0]);
+    let disconnectedAt: number | undefined;
+    rig.client.subscribe((event) => {
+      if (event.type === 'state' && event.state.kind === 'disconnected') {
+        disconnectedAt ??= rig.timers.now;
+      }
+    });
     rig.blockConnect = true;
     rig.sockets[0].ws.terminate();
     await sim.until(() => rig.client.state.kind === 'disconnected', 'Disconnected');
-    await sim.advance(1_800);
+    const start = disconnectedAt!;
+    await sim.advance(start + SHORT.graceMs - 1 - rig.timers.now);
+    expect(rig.timers.now).toBe(start + SHORT.graceMs - 1);
     expect(rig.client.state.kind).toBe('disconnected');
-    await sim.until(() => rig.client.state.kind === 'title', 'Title');
+    await sim.advance(1);
     expect(rig.client.state).toEqual({ kind: 'title', cause: 'grace_over' });
   });
 });
