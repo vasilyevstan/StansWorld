@@ -18,8 +18,9 @@ function checkPoint(p: Point): void {
   }
 }
 
-// The position must be inside the world (a saved position always is). A walkable position is returned unchanged. Otherwise the result is the centre of the nearest
-// walkable 2 m cell (distance to the centre, ties by lowest row, then lowest column).
+// The position must be inside the world (a saved position always is). A walkable position is
+// returned unchanged. Otherwise the result is the centre of the nearest walkable 2 m cell
+// (distance to the centre, ties by lowest row, then lowest column).
 export function wakeSpot(world: World, position: Point): Point {
   checkPoint(position);
   if (!insideWorld(position.x, position.z)) {

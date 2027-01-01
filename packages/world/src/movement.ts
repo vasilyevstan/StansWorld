@@ -8,6 +8,9 @@ export const REFILL_FACTOR = 1.2;
 export const RESYNC_RADIUS_M = 1;
 export const KICK_AFTER_MS = 5000;
 export const PATH_SAMPLE_M = 1;
+// Elapsed time is bounded before the refill multiplication; a full bucket at the slowest moving
+// class (wade) takes 8 / (1.2 x 1.5) = 4.4 s, so the bound never changes a legitimate refill.
+export const MAX_REFILL_DT_MS = 10_000;
 
 // Reference speed per motion value (m/s); idle and lie refill nothing, jump and fall use run.
 export const MOTION_SPEED_MPS: readonly number[] = [
@@ -67,6 +70,19 @@ function checkTime(nowMs: number): void {
   if (!Number.isFinite(nowMs)) throw new WorldError('bad_argument', 'time is not finite');
 }
 
+function checkAuthority(a: Authority): void {
+  const okU16 = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff;
+  const okHeading =
+    typeof a?.heading === 'number' &&
+    Number.isInteger(a.heading) &&
+    a.heading >= 0 &&
+    a.heading <= 255;
+  if (!okU16(a?.x) || !okU16(a?.z) || !okHeading) {
+    throw new WorldError('bad_argument', 'initial authority is not a valid quantised position');
+  }
+}
+
 // Server-side validation of one character's MOVE stream. Positions are quantised u16 steps, as on
 // the wire; time is an injected monotonic clock in milliseconds.
 export class MoveValidator {
@@ -79,6 +95,7 @@ export class MoveValidator {
 
   constructor(world: World, start: Authority, nowMs: number) {
     checkTime(nowMs);
+    checkAuthority(start);
     this.world = world;
     this.pos = { ...start };
     this.lastMs = nowMs;
@@ -112,12 +129,12 @@ export class MoveValidator {
     checkTime(nowMs);
     if (this.check(nowMs) === 'kick') return { kind: 'kick' };
 
-    const dt = Math.max(0, nowMs - this.lastMs);
+    const dt = Math.min(MAX_REFILL_DT_MS, Math.max(0, nowMs - this.lastMs));
     this.lastMs = Math.max(this.lastMs, nowMs);
-    this.bucketM = Math.min(
-      BUCKET_CAP_M,
-      this.bucketM + (REFILL_FACTOR * MOTION_SPEED_MPS[m.state] * dt) / 1000,
-    );
+    const speed = MOTION_SPEED_MPS[m.state];
+    if (speed > 0) {
+      this.bucketM = Math.min(BUCKET_CAP_M, this.bucketM + (REFILL_FACTOR * speed * dt) / 1000);
+    }
 
     const x0 = dequantise(this.pos.x);
     const z0 = dequantise(this.pos.z);

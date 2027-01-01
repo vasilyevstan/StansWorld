@@ -316,10 +316,57 @@ describe('input checks', () => {
     expect(v.bucket).toBe(BUCKET_START_M);
   });
 
-  it('a clock that runs backwards refills nothing', () => {
-    const v = validator(50, 50, 1000);
-    move(v, 50, 50, Motion.run, 500);
+  it('rejects an invalid initial authority with the typed error', () => {
+    const ok = { x: q(50), z: q(50), heading: 0 };
+    for (const bad of [
+      { ...ok, x: NaN },
+      { ...ok, z: Infinity },
+      { ...ok, x: -1 },
+      { ...ok, z: 65536 },
+      { ...ok, x: 1.5 },
+      { ...ok, x: 1e308 },
+      { ...ok, heading: 256 },
+      { ...ok, heading: -1 },
+      { ...ok, heading: 0.5 },
+      { x: q(50), z: q(50) } as never,
+    ]) {
+      expect(() => new MoveValidator(world, bad, 0)).toThrow(WorldError);
+    }
+    expect(() => new MoveValidator(world, ok, NaN)).toThrow(WorldError);
+    expect(() => new MoveValidator(world, { x: 0, z: 65535, heading: 255 }, 0)).not.toThrow();
+  });
+
+  it('a clock that runs backwards refills nothing and never lowers the baseline', () => {
+    const v = validator(50, 50, 0);
+    move(v, 50, 50, Motion.idle, 10_000);
+    expect(move(v, 50, 50, Motion.run, 4000)).toEqual({ kind: 'accept' });
     expect(v.bucket).toBe(BUCKET_START_M);
+    // 500 ms after the latest timestamp (10 000), not 6500 ms after the stale one.
+    expect(move(v, 50, 50, Motion.run, 10_500)).toEqual({ kind: 'accept' });
+    expect(v.bucket).toBeCloseTo(0.5 + 1.2 * 5 * 0.5, 9);
+    expect(move(v, 53.59375, 50, Motion.run, 10_500)).toMatchObject({ reason: 'overdraft' });
+  });
+
+  it('keeps the bucket finite and within 0 to 8 across an extreme clock jump', () => {
+    for (const state of [Motion.idle, Motion.run, Motion.walk, Motion.lie]) {
+      const v = validator(20, 600, -Number.MAX_VALUE);
+      const d = move(v, 470, 600, state, Number.MAX_VALUE);
+      expect(d).toMatchObject({ kind: 'correct', reason: 'overdraft' });
+      expect(Number.isFinite(v.bucket)).toBe(true);
+      expect(v.bucket).toBeGreaterThanOrEqual(0);
+      expect(v.bucket).toBeLessThanOrEqual(BUCKET_CAP_M);
+      expect(v.authority.x).toBe(q(20));
+    }
+    const idle = validator(20, 600, -Number.MAX_VALUE);
+    move(idle, 20, 600, Motion.idle, Number.MAX_VALUE);
+    expect(idle.bucket).toBe(BUCKET_START_M);
+    const run = validator(20, 600, -Number.MAX_VALUE);
+    move(run, 20, 600, Motion.run, Number.MAX_VALUE);
+    expect(run.bucket).toBe(BUCKET_CAP_M);
+    const later = validator(20, 600, 0);
+    move(later, 20, 600, Motion.idle, Number.MAX_VALUE);
+    move(later, 20, 600, Motion.idle, -Number.MAX_VALUE);
+    expect(later.bucket).toBe(BUCKET_START_M);
   });
 
   it('is deterministic: the same inputs give the same decisions', () => {
