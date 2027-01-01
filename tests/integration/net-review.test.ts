@@ -102,6 +102,7 @@ describe('the RESUME grace ends at 15 s, whatever order the runtime dispatches i
     rig.io.holdOpen = true;
     rig.sockets[0].ws.terminate();
     await waitTurns(() => rig.client.state.kind === 'disconnected', 'Disconnected');
+    await waitTurns(() => rig.io.heldOpens.length > 0, 'the attempt to connect');
     const drop = rig.now();
     const real = rig.now;
     let reads = 0;
@@ -110,7 +111,6 @@ describe('the RESUME grace ends at 15 s, whatever order the runtime dispatches i
       reads++;
       return reads === 1 ? drop + 14_999 : drop + 15_000;
     };
-    expect(rig.io.heldOpens.length).toBeGreaterThan(0);
     rig.io.heldOpens[0]();
     rig.now = real;
     expect(reads).toBe(1);
