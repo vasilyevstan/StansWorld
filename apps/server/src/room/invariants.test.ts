@@ -156,6 +156,9 @@ function run(seed: number): string | undefined {
             fail('BYE delivered by a session that is not closed');
         }
         agree();
+        if (conn.session?.state === 'closed' && conn.session.character) {
+          fail('a terminal session still holds its character when its sink is called');
+        }
         reenter(conn);
       },
       close: () => {
@@ -163,6 +166,7 @@ function run(seed: number): string | undefined {
         if (conn.closes > 1) fail('a sink was closed twice');
         if (conn.session.state !== 'closed') fail('a live session was closed');
         agree();
+        if (conn.session.character) fail('a closed session still holds its character');
         reenter(conn);
       },
     };
@@ -214,6 +218,11 @@ function run(seed: number): string | undefined {
       safe('SLEEP/ACTIVE', () =>
         conn.session.receive(frame(rng() < 0.5 ? { type: 'SLEEP' } : { type: 'ACTIVE' })),
       );
+    } else if (roll < 0.83) {
+      // Batched records: a join followed by more records, judged one by one.
+      const join = { type: rng() < 0.5 ? 'HELLO' : 'RESUME', version: 1, characterId: id } as const;
+      const tail = pick([{ type: 'ACTIVE' }, { type: 'SLEEP' }, { type: 'PING', t: 5 }] as const);
+      withBadClock(() => safe('batched', () => conn.session.receive(frame(join, tail))));
     } else if (roll < 0.97) {
       const kind = rng();
       if (kind < 0.7) f.clock.advance(Math.floor(rng() * 3000));
