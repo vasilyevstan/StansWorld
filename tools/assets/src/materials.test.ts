@@ -68,19 +68,46 @@ describe('specOf', () => {
 });
 
 describe('parseMaterials refusals', () => {
+  const notAFile = 'a materials file must be {"version": 1, "materials": {...}}';
   it.each([
-    ['not an object', 'text'],
-    ['an array', []],
-    ['another version', { version: 2, materials: {} }],
-    ['no materials table', { version: 1 }],
-    ['a materials array', { version: 1, materials: [] }],
-    ['a material that is not an object', { version: 1, materials: { a: 'maps/a.png' } }],
-    ['an unknown key', { version: 1, materials: { a: { baseColour: 'a.png' } } }],
-    ['a non-string path', { version: 1, materials: { a: { baseColor: 7 } } }],
-    ['an empty path', { version: 1, materials: { a: { baseColor: '' } } }],
-    ['a non-boolean tinted flag', { version: 1, materials: { a: { tinted: 'yes' } } }],
-  ])('refuses %s', (_name, value) => {
-    expect(() => parseMaterials(value)).toThrow(MaterialsError);
+    ['not an object', 'text', notAFile],
+    ['an array', [], notAFile],
+    ['another version', { version: 2, materials: {} }, notAFile],
+    ['no materials table', { version: 1 }, notAFile],
+    ['a materials array', { version: 1, materials: [] }, notAFile],
+    [
+      'a material that is not an object',
+      { version: 1, materials: { a: 'maps/a.png' } },
+      'material "a" must be an object',
+    ],
+    [
+      'an array as a material',
+      { version: 1, materials: { a: [] } },
+      'material "a" must be an object',
+    ],
+    ['a null material', { version: 1, materials: { a: null } }, 'material "a" must be an object'],
+    [
+      'an unknown key',
+      { version: 1, materials: { a: { baseColour: 'a.png' } } },
+      'material "a" has an unknown key "baseColour"',
+    ],
+    [
+      'a non-string path',
+      { version: 1, materials: { a: { baseColor: 7 } } },
+      'material "a": baseColor must be a file path',
+    ],
+    [
+      'an empty path',
+      { version: 1, materials: { a: { baseColor: '' } } },
+      'material "a": baseColor must be a file path',
+    ],
+    [
+      'a non-boolean tinted flag',
+      { version: 1, materials: { a: { tinted: 'yes' } } },
+      'material "a": tinted must be true or false',
+    ],
+  ])('refuses %s', (_name, value, message) => {
+    expect(() => parseMaterials(value)).toThrow(new MaterialsError(message));
   });
 });
 
@@ -89,12 +116,19 @@ describe('resolveInside', () => {
     expect(resolveInside('/scratch/stage', 'maps/a.png')).toBe('/scratch/stage/maps/a.png');
   });
 
-  it.each(['../a.png', '/etc/passwd', 'maps/../../a.png', '../stage2/a.png', '..'])(
-    'refuses "%s"',
-    (relative) => {
-      expect(() => resolveInside('/scratch/stage', relative)).toThrow(MaterialsError);
-    },
-  );
+  it.each([
+    '../a.png',
+    '/etc/passwd',
+    'maps/../../a.png',
+    '../stage2/a.png',
+    '..',
+    // absolute paths are refused even where they point into the stage folder
+    '/scratch/stage/maps/a.png',
+  ])('refuses "%s"', (relative) => {
+    expect(() => resolveInside('/scratch/stage', relative)).toThrow(
+      new MaterialsError(`path "${relative}" leaves the stage folder`),
+    );
+  });
 });
 
 describe('G8 material slots', () => {
@@ -121,6 +155,16 @@ describe('G8 material slots', () => {
       materials: { mat_a: { baseColor: 'a.png', normal: 'n.png', orm: 'o.png', tinted: true } },
     };
     expect(checkMaterialSlots(file)).toEqual([
+      'material "mat_a" is tinted but declares no tintMask map',
+    ]);
+  });
+
+  it('lists the missing tint mask after the missing required maps', () => {
+    const file: MaterialsFile = { version: 1, materials: { mat_a: { tinted: true } } };
+    expect(checkMaterialSlots(file)).toEqual([
+      'material "mat_a" declares no baseColor map',
+      'material "mat_a" declares no normal map',
+      'material "mat_a" declares no orm map',
       'material "mat_a" is tinted but declares no tintMask map',
     ]);
   });
