@@ -45,7 +45,9 @@ ground axes and y is up.
 
 ### Errors
 
-Malformed binary data and invalid arguments throw one typed error, `WorldError`, with a `code`:
+Malformed binary data and invalid arguments throw one typed error, `WorldError`, with a `code`
+(the guarantees below hold for plain records of ordinary numbers: no getters, no Symbols; a Symbol
+field throws a raw `TypeError`):
 `bad_length` (truncated or extra bytes), `bad_magic` (wrong magic or version), `bad_value` (a value
 outside its range, a reserved field that is not zero), `bad_argument` (not a `Uint8Array`, a
 non-finite or outside-the-world position, a non-finite time, an invalid authority, an invalid id,
@@ -59,8 +61,9 @@ state throws the protocol's `ProtocolError`, with the codes the codec uses (`bad
 
 Parsers are strict: exact length, exact magic, value ranges; trailing bytes are an error. Parsers
 copy their input (a Node `Buffer` view is never kept). Writers validate the same rules, so
-`write(parse(bytes))` equals `bytes` for every input a parser accepts, and a writer never emits a
-file its own parser rejects. Floats are f32, so a value read back is the f32-rounded one, and the
+`write(parse(bytes))` equals `bytes` for every input a parser accepts, and, for plain
+records of ordinary numbers (no getters, no Symbols), a writer never emits a file its own parser
+rejects. Floats are f32, so a value read back is the f32-rounded one, and the
 deck writer's range checks apply to the values after f32 rounding.
 
 **terrain.bin** (526,354 bytes)
@@ -125,8 +128,10 @@ the nav byte. The M4 Blender export therefore writes terrain and blocker classif
   not check that its initial authority or a MOVE's start is walkable (the room supplies a walkable
   start; a validator started on a blocked point accepts a one-step move to a walkable one). A point
   beside a deck gets the nav byte of its cell, so deep water next to a jetty narrower than a cell is
-  blocked. Off-deck points use the 2 m cell-centre classification, not the exact water depth:
-  fixture A at (298.3, 485.5), beside the narrow jetty, is 0.75 m deep but classified wade. Only
+  blocked only if its 2 m nav cell is blocked. Off-deck points use the 2 m cell-centre
+  classification, not the exact water depth: with fixture A's stock jetty replaced by a narrower
+  probe deck (centre (299, 500), half 0.5 × 15), the point (298.3, 485.5) is off the deck, 0.75 m
+  deep, but classified wade. (On the stock jetty that point is on the deck, `groundY` 2.5.) Only
   deck footprints are exact.
 
 ### Building nav (`buildNav(terrain, blockers, params)`)
@@ -180,8 +185,8 @@ Rules, in the order `move` applies them:
    the decision is `kick` (final).
 2. Refill: `bucket = min(8, bucket + 1.2 * speed(state) * dt / 1000)`, where `state` is the reported
    motion of this MOVE and `dt = min(10,000, max(0, now - lastMs))`, where `lastMs` is the latest
-   timestamp seen so far (a high-water mark, set at construction and raised by every MOVE of any
-   decision). A timestamp earlier than it gives no refill and does not lower it. A state with speed 0
+   timestamp seen so far (a high-water mark, set at construction and raised by every MOVE that reaches
+   the refill step, of any decision except a `kick`). A timestamp earlier than it gives no refill and does not lower it. A state with speed 0
    skips the refill, so the bucket is always finite and within 0 to 8 whatever the clock does (10 s
    is above the 4.4 s a full bucket needs at the slowest class, so it never shortens a real refill).
    A MOVE in place also refills, which is how the bucket fills. A MOVE that is later discarded
