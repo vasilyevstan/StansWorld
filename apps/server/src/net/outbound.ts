@@ -83,6 +83,11 @@ export class Outbound {
   }
 
   private join(total: number): Uint8Array {
+    if (this.chunks.length === 1) {
+      const only = this.chunks[0]!;
+      this.chunks = [];
+      return only;
+    }
     const out = new Uint8Array(total);
     let at = 0;
     for (const chunk of this.chunks) {

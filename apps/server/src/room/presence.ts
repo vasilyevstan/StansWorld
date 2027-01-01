@@ -121,15 +121,20 @@ export class Presence {
     };
     for (const viewer of this.viewing.values()) {
       const movers: Mover[] = [];
+      let ascending = true;
       for (const [subject, shown] of viewer.known) {
         const now = shownOfId(subject);
         if (!now) continue;
         if (same(shown, now)) continue;
         viewer.known.set(subject, now);
-        movers.push({ slot: now.slot, x: now.x, z: now.z, heading: now.heading, state: now.state });
+        // Shown is frozen, so every viewer shares the one object and no write can reach another.
+        if (ascending && movers.length > 0 && movers[movers.length - 1]!.slot > now.slot) {
+          ascending = false;
+        }
+        movers.push(now);
       }
       if (movers.length === 0) continue;
-      movers.sort((a, b) => a.slot - b.slot);
+      if (!ascending) movers.sort((a, b) => a.slot - b.slot);
       viewer.session.queue({ type: 'UPDATE', tick: stamp, movers });
     }
   }
@@ -143,13 +148,13 @@ export class Presence {
     const { character } = entry;
     const { x, z, heading } = character.validator.authority;
     const idle = this.options.mono() - entry.lastMoveMono >= IDLE_AFTER_MS;
-    return {
+    return Object.freeze({
       slot: character.slot,
       x,
       z,
       heading,
       state: idle ? 0 : character.motion,
-    };
+    });
   }
 
   // A row whose id or revision the wire cannot carry (only a poisoned store reaches it) is never

@@ -142,7 +142,24 @@ const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 class Writer {
-  readonly bytes: number[] = [];
+  private buffer = new Uint8Array(1024);
+  length = 0;
+
+  byte(value: number): void {
+    if (this.length === this.buffer.length) this.grow(1);
+    this.buffer[this.length++] = value;
+  }
+
+  private grow(extra: number): void {
+    const next = new Uint8Array(Math.max(this.buffer.length * 2, this.length + extra));
+    next.set(this.buffer.subarray(0, this.length));
+    this.buffer = next;
+  }
+
+  // A copy that owns exactly the bytes written.
+  finish(): Uint8Array {
+    return this.buffer.slice(0, this.length);
+  }
 
   uint(value: number, max: number, what: string): void {
     if (!Number.isInteger(value) || value < 0 || value > max) {
@@ -151,18 +168,23 @@ class Writer {
   }
 
   u8(value: number, what = 'u8'): void {
-    this.uint(value, 0xff, what);
-    this.bytes.push(value);
+    // An integer 0..255 is its own low byte; anything else takes the slow path and throws.
+    if (typeof value !== 'number' || value !== (value & 0xff)) this.uint(value, 0xff, what);
+    this.byte(value);
   }
 
   u16(value: number, what = 'u16'): void {
     this.uint(value, 0xffff, what);
-    this.bytes.push(value & 0xff, value >>> 8);
+    this.byte(value & 0xff);
+    this.byte(value >>> 8);
   }
 
   u32(value: number, what = 'u32'): void {
     this.uint(value, 0xffffffff, what);
-    this.bytes.push(value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, value >>> 24);
+    this.byte(value & 0xff);
+    this.byte((value >>> 8) & 0xff);
+    this.byte((value >>> 16) & 0xff);
+    this.byte(value >>> 24);
   }
 
   u48(value: number, what = 'u48'): void {
@@ -176,19 +198,21 @@ class Writer {
     this.uint(value, VARINT_MAX, what);
     let rest = value;
     while (rest > 0x7f) {
-      this.bytes.push((rest & 0x7f) | 0x80);
+      this.byte((rest & 0x7f) | 0x80);
       rest = Math.floor(rest / 128);
     }
-    this.bytes.push(rest);
+    this.byte(rest);
   }
 
   state(value: number): void {
     checkState(value);
-    this.bytes.push(value);
+    this.byte(value);
   }
 
   raw(data: Uint8Array): void {
-    for (const byte of data) this.bytes.push(byte);
+    if (this.length + data.length > this.buffer.length) this.grow(data.length);
+    this.buffer.set(data, this.length);
+    this.length += data.length;
   }
 
   appearance(code: Uint8Array): void {
@@ -209,7 +233,7 @@ class Writer {
     if (data.length < minBytes || data.length > NAME_WIRE_MAX_BYTES) {
       throw new ProtocolError('bad_length', `name is ${data.length} bytes`);
     }
-    this.bytes.push(data.length);
+    this.byte(data.length);
     this.raw(data);
   }
 }
@@ -330,7 +354,7 @@ class Reader {
 }
 
 function encodeClient(w: Writer, m: ClientMessage): void {
-  w.bytes.push(CLIENT_OPCODES[m.type]);
+  w.byte(CLIENT_OPCODES[m.type]);
   switch (m.type) {
     case 'HELLO':
     case 'RESUME':
@@ -367,7 +391,7 @@ function encodeClient(w: Writer, m: ClientMessage): void {
 }
 
 function encodeServer(w: Writer, m: ServerMessage): void {
-  w.bytes.push(SERVER_OPCODES[m.type]);
+  w.byte(SERVER_OPCODES[m.type]);
   switch (m.type) {
     case 'WELCOME':
       w.u8(m.version, 'version');
@@ -601,10 +625,10 @@ function encodeAll<T>(
   const w = new Writer();
   if (messages.length === 0) throw new ProtocolError('empty_frame', 'frame has no messages');
   for (const m of messages) encode(w, m);
-  if (w.bytes.length > maxBytes) {
-    throw new ProtocolError('frame_too_large', `frame is ${w.bytes.length} bytes, max ${maxBytes}`);
+  if (w.length > maxBytes) {
+    throw new ProtocolError('frame_too_large', `frame is ${w.length} bytes, max ${maxBytes}`);
   }
-  return Uint8Array.from(w.bytes);
+  return w.finish();
 }
 
 function decodeFrame<T>(data: Uint8Array, read: (r: Reader) => T, maxBytes: number): T[] {
