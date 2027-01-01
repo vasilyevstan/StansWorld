@@ -40,7 +40,12 @@ export function migrate(
   let hadFile = options.hadFile;
   while (version < target) {
     if (hadFile) {
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number };
+      if (checkpoint.busy !== 0) {
+        throw new Error(
+          'cannot back up the database before migrating: the WAL checkpoint is blocked by another connection',
+        );
+      }
       const backup = freeBackupPath(path, version);
       copyFileSync(path, backup);
       options.log?.(`migrating schema v${version} -> v${version + 1}; backup at ${backup}`);

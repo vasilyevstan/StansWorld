@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TIME_SCALE, worldSeconds } from '@stansworld/world';
@@ -131,6 +131,70 @@ describe('migrations', () => {
     expect(readUserVersion(db)).toBe(2);
     db.close();
   });
+
+  it('has the backup, equal to the pre-migration database, before the step starts', () => {
+    const path = tmp.file('db.sqlite');
+    const v1 = open(path);
+    newPlayer(v1);
+    v1.close();
+    const before = readFileSync(path);
+
+    let checked = false;
+    const guard = () => {
+      const backup = `${path}.bak-v1`;
+      expect(existsSync(backup)).toBe(true);
+      expect(readFileSync(backup).equals(before)).toBe(true);
+      checked = true;
+    };
+    openStore(path, {
+      clock,
+      ttlMs: INACTIVE_TTL_MS,
+      log: () => {},
+      migrations: [...MIGRATIONS, guard],
+    }).close();
+    expect(checked).toBe(true);
+  });
+
+  it('aborts before backing up or migrating when the WAL checkpoint is blocked', () => {
+    const path = tmp.file('db.sqlite');
+    const v1 = open(path);
+    newPlayer(v1, 1);
+    v1.close();
+
+    // A reader pinned to an old snapshot while newer rows are committed blocks TRUNCATE.
+    const reader = new DatabaseSync(path);
+    reader.exec('BEGIN');
+    reader.prepare('SELECT count(*) AS n FROM players').get();
+    const writer = new DatabaseSync(path);
+    writer
+      .prepare('INSERT INTO players (id, created_at, last_seen_at) VALUES (?, 1, 1)')
+      .run(new Uint8Array(32).fill(9));
+    writer.close();
+
+    let stepRan = false;
+    expect(() =>
+      openStore(path, {
+        clock,
+        ttlMs: INACTIVE_TTL_MS,
+        log: () => {},
+        migrations: [
+          ...MIGRATIONS,
+          () => {
+            stepRan = true;
+          },
+        ],
+      }),
+    ).toThrow(/checkpoint is blocked/);
+    expect(stepRan).toBe(false);
+    expect(readdirSync(tmp.dir).filter((name) => name.includes('.bak'))).toEqual([]);
+
+    reader.exec('COMMIT');
+    const check = new DatabaseSync(path);
+    expect(readUserVersion(check)).toBe(CURRENT_SCHEMA_VERSION);
+    check.close();
+    reader.close();
+    // The checkpoint waits out the 5 s busy timeout before reporting busy.
+  }, 20_000);
 
   it('refuses a database from a newer build', () => {
     const path = tmp.file('db.sqlite');

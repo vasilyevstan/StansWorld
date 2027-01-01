@@ -53,6 +53,22 @@ describe('limiters', () => {
     expect(r.tryTake()).toBe(true);
   });
 
+  it('never credits time before the high-water mark after a clock rollback', () => {
+    const clock = new TestClock();
+    const r = createLimiters(clock).rename.bucket('a');
+    clock.set(clock.now() + 20_000);
+    expect(r.tryTake()).toBe(true);
+    const high = clock.now();
+    clock.set(high - 20_000);
+    expect(r.tryTake()).toBe(false);
+    clock.set(high - 10_000); // 10 s "later" than the rollback point, but before the high-water mark
+    expect(r.tryTake()).toBe(false);
+    clock.set(high + 9_999);
+    expect(r.tryTake()).toBe(false);
+    clock.set(high + 10_000);
+    expect(r.tryTake()).toBe(true);
+  });
+
   it('BucketMap keeps one bucket per key', () => {
     const map = new BucketMap(CREATE_LIMIT, new TestClock());
     expect(map.bucket('x')).toBe(map.bucket('x'));

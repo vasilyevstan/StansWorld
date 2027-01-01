@@ -173,8 +173,8 @@ async function createCharacter(req: IncomingMessage, res: ServerResponse, deps: 
 
 async function editCharacter(req: IncomingMessage, res: ServerResponse, id: number, deps: ApiDeps) {
   const player = requireWriter(req, deps);
-  const current = ownedCharacter(player, id, deps);
-  if (current.state !== CharacterState.asleep) throw fail(409, 'not_asleep');
+  const early = ownedCharacter(player, id, deps);
+  if (early.state !== CharacterState.asleep) throw fail(409, 'not_asleep');
   const body = await readJsonObject(req, ['name', 'appearance']);
   if (body.name === undefined && body.appearance === undefined) {
     throw fail(400, 'bad_request', { detail: 'nothing to change' });
@@ -182,6 +182,11 @@ async function editCharacter(req: IncomingMessage, res: ServerResponse, id: numb
   const name = body.name === undefined ? undefined : parseName(body.name, deps);
   const appearance =
     body.appearance === undefined ? undefined : parseAppearance(body.appearance, deps);
+
+  // The body read awaited: everything from here to the write runs synchronously on a fresh row, so
+  // an expiry or a wake that happened meanwhile is seen.
+  const current = ownedCharacter(player, id, deps);
+  if (current.state !== CharacterState.asleep) throw fail(409, 'not_asleep');
   const renames = name !== undefined && name !== current.name;
   const relooks = appearance !== undefined && Buffer.compare(appearance, current.appearance) !== 0;
 
@@ -222,6 +227,7 @@ async function putThumb(req: IncomingMessage, res: ServerResponse, id: number, d
   const webp = Uint8Array.from(await readBody(req, THUMB_MAX_BYTES));
   const problem = checkWebp(webp);
   if (problem) throw fail(problem === 'too_large' ? 413 : 415, 'invalid_thumbnail', { problem });
+  ownedCharacter(player, id, deps); // fresh re-check after the awaited body
   if (!deps.store.putThumb(id, webp)) throw fail(404, 'not_found');
   sendJson(res, 200, { ok: true });
 }

@@ -10,6 +10,9 @@ export default defineConfig(({ mode }) => {
       host,
       port: Number(env.WEB_PORT || 5400),
       strictPort: true,
+      // Setting deny replaces Vite's defaults, so they are repeated. The SQLite files (database,
+      // -wal/-shm sidecars, migration backups) must never be served through /@fs/.
+      fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/data/**', '**/*.sqlite*'] },
       proxy: { '/api': target, '/ws': { target, ws: true } },
     },
     build: { outDir: '../../dist/web', emptyOutDir: true },

@@ -17,7 +17,8 @@ export class TokenBucket {
   private refill(): void {
     const now = this.clock.now();
     const elapsed = Math.max(0, now - this.last);
-    this.last = now;
+    // A backward clock step never moves the baseline back, so time is never credited twice.
+    this.last = Math.max(this.last, now);
     this.tokens = Math.min(this.limit.burst, this.tokens + (elapsed * this.limit.perSecond) / 1000);
   }
 
