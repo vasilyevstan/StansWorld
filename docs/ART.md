@@ -310,11 +310,13 @@ Measured on the development machine with Blender 5.2.3 and KTX-Software 4.4.2:
   after its folder was listed is refused, because the copy opens the file itself without waiting and
   without following a link. That flag covers only the last part of the path, and Node cannot open a
   file relative to a folder it already holds, so a folder on the way that is swapped for a link in
-  that gap is followed and a file of the same name is read from where the link leads. What was
-  copied is still checked against the manifest hashes (the assembled tree in the build, the staged
-  copy in the promotion), so different bytes are refused; the same bytes are indistinguishable from
-  the original. Like the rest of the trust boundary above, this is a guard against a mistake, not a
-  sandbox against a process that writes into the runtime folder while a build runs.
+  that gap is followed and a file of the same name is read from where the link leads. That read is
+  not prevented. What stays in the final tree is still checked against the manifest hashes (the
+  assembled tree in the build, the staged copy in the promotion), so different bytes that stay are
+  refused and the same bytes are indistinguishable from the original; bytes that a file of the new
+  pack then replaces never reach the final tree and are not checked. Like the rest of the trust
+  boundary above, this is a guard against a mistake, not a sandbox against a process that writes
+  into the runtime folder while a build runs.
 - **Zstandard data after the first frame is not reliably judged.** G11 decodes a Zstandard level
   with Node's `zstdDecompressSync`, and whether a tail after the first frame fails the level depends
   on the level's size and on the tail. What follows is all that is known: a probe on Node 24.13.1,
