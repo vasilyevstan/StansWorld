@@ -316,6 +316,49 @@ describe('F16 a deferred call does not keep the caller’s buffers', () => {
   });
 });
 
+describe('last_active_at never moves backwards while a character is awake', () => {
+  it('a sleep after a backwards wall step keeps the later stamp', () => {
+    const c = fx.character(1, 'Ann');
+    const { session } = fx.join(1, c.id);
+    fx.clock.advance(1000);
+    session.receive(ACTIVE);
+    const stamp = fx.room.awakeById.get(c.id)!.lastActiveAt;
+    fx.clock.set(stamp - 600_000);
+    session.receive(SLEEP);
+    expect(fx.store.getCharacter(c.id)!.state).toBe(CharacterState.asleep);
+    expect(fx.store.getCharacter(c.id)!.lastActiveAt).toBe(stamp);
+  });
+
+  it('a takeover after a backwards wall step keeps the stamp', () => {
+    const c = fx.character(1, 'Ann');
+    const first = fx.join(1, c.id);
+    fx.clock.advance(1000);
+    first.session.receive(ACTIVE);
+    const stamp = fx.room.awakeById.get(c.id)!.lastActiveAt;
+    first.session.disconnected();
+    fx.clock.set(stamp - 600_000);
+    fx.join(1, c.id);
+    expect(fx.room.awakeById.get(c.id)!.lastActiveAt).toBe(stamp);
+  });
+});
+
+describe('an error of the outermost operation reaches its caller', () => {
+  it('forget with a listener that throws', () => {
+    const boom = new Error('listener failed');
+    fx.close();
+    fx = makeFixture({
+      room: {
+        listener: {
+          onForget: () => {
+            throw boom;
+          },
+        },
+      },
+    });
+    expect(() => fx.room.forget([77])).toThrow(boom);
+  });
+});
+
 describe('F17 every deadline saturates at the end of the representable clock', () => {
   it('a grace that starts near MONO_MAX ends at MONO_MAX, never beyond what any sample can reach', () => {
     const c = fx.character(1, 'Ann');

@@ -217,8 +217,8 @@ function run(seed: number): string | undefined {
     } else if (roll < 0.97) {
       const kind = rng();
       if (kind < 0.7) f.clock.advance(Math.floor(rng() * 3000));
-      else if (kind < 0.88) f.clock.advance(20_000 + Math.floor(rng() * 200_000));
-      else if (kind < 0.91) f.clock.advance(1e9);
+      else if (kind < 0.82) f.clock.advance(20_000 + Math.floor(rng() * 200_000));
+      else if (kind < 0.84) f.clock.advance(1e9);
       else if (kind < 0.95) f.clock.set(Math.max(0, f.clock.now() - pick([1000, 60_000, 600_000])));
       else f.clock.set(f.clock.now() + 5 * 86_400_000);
       withBadClock(() => safe('advance', () => f.room.advance(f.clock.monotonic())));
