@@ -43,6 +43,14 @@ describe('SleeperIndex', () => {
     expect(other.overflow).toBe(63 - CELL_SLEEPER_CAP);
   });
 
+  it('orders the non-owner sleepers by id whatever order they were added in', () => {
+    const index = new SleeperIndex();
+    index.add(entry(5, 7));
+    index.add(entry(3, 7));
+    index.add(entry(4, 7, 'me'));
+    expect(index.list(7, 'me', all).sleepers.map((s) => s.id)).toEqual([4, 3, 5]);
+  });
+
   it('counts only visible sleepers, so the cap and the overflow ignore the hidden ones', () => {
     const index = new SleeperIndex();
     for (let id = 1; id <= 50; id++) index.add(entry(id, 7, 'p0', id <= 5 ? 1 : 0));

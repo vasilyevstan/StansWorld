@@ -213,6 +213,74 @@ describe('the cap of 48 per cell', () => {
 });
 
 describe('CELL resends', () => {
+  it('counts the 10 s from the last CELL sent, not from the subscription', () => {
+    const p = centre(8, 8);
+    start();
+    const w = watcher(1, 901, p.x, p.z);
+    interest.attach(w.viewer, w.session, 'wake');
+    w.take();
+    mono += 60_000;
+    interest.changed(fx.character(2, 'A', p.x, p.z).id);
+    interest.tick();
+    expect(cellsOf(w.take())).toHaveLength(1);
+    interest.changed(fx.character(2, 'B', p.x + 1, p.z).id);
+    mono += 1_000;
+    interest.tick();
+    expect(w.take()).toEqual([]);
+    mono += 9_000;
+    interest.tick();
+    expect(cellsOf(w.take())).toHaveLength(1);
+  });
+
+  it('sends no CELL after a FORGET that already brought the client up to date', () => {
+    const p = centre(8, 8);
+    const a = fx.character(2, 'A', p.x, p.z);
+    start();
+    const w = watcher(1, 901, p.x, p.z);
+    interest.attach(w.viewer, w.session, 'wake');
+    w.take();
+    interest.forgotten([a.id], ForgetReason.expired);
+    expect(w.take()).toEqual([{ type: 'FORGET', id: a.id, reason: ForgetReason.expired }]);
+    mono += 60_000;
+    interest.tick();
+    expect(w.take()).toEqual([]);
+  });
+
+  it('sends no CELL when a sleeper merely expires: FORGET(expired) comes with the purge', () => {
+    const p = centre(8, 8);
+    fx.character(2, 'A', p.x, p.z);
+    start();
+    const w = watcher(1, 901, p.x, p.z);
+    interest.attach(w.viewer, w.session, 'wake');
+    w.take();
+    fx.clock.advance(fx.room.config.ttlMs);
+    mono += 60_000;
+    interest.tick();
+    expect(w.take()).toEqual([]);
+  });
+
+  it('a sleeper that changes cell is resent to the viewers of both cells', () => {
+    const p = centre(8, 8);
+    const a = fx.character(2, 'A', p.x, p.z);
+    start();
+    const w = watcher(1, 901, p.x, p.z);
+    interest.attach(w.viewer, w.session, 'wake');
+    w.take();
+    const moved = centre(9, 8);
+    fx.store.wakeCharacter(playerBytes(2), a.id);
+    fx.store.sleepCharacter(a.id, { x: moved.x, z: moved.z });
+    interest.changed(a.id);
+    mono += 10_000;
+    interest.tick();
+    const sent = cellsOf(w.take());
+    expect(sent.map((c) => c.cell)).toEqual(
+      [cellOf(quantise(p.x), quantise(p.z)), cellOf(quantise(moved.x), quantise(moved.z))].sort(
+        (x, y) => x - y,
+      ),
+    );
+    expect(sent.flatMap((c) => c.sleepers.map((s) => s.id))).toEqual([a.id]);
+  });
+
   it('replaces the whole cell, at most once in 10 s per cell, and only on a real change', () => {
     const p = centre(8, 8);
     const a = fx.character(2, 'A', p.x, p.z);
@@ -344,6 +412,13 @@ describe('deletion, expiry and the TTL', () => {
     const w = watcher(1, 901, p.x, p.z);
     interest.attach(w.viewer, w.session, 'wake');
     expect(cellsOf(w.take()).flatMap((c) => c.sleepers)).toEqual([]);
+    expect(interest.sleeperCount).toBe(0);
+  });
+
+  it('counts a live sleeper at boot', () => {
+    fx.character(2, 'A', 10, 10);
+    start();
+    expect(interest.sleeperCount).toBe(1);
   });
 
   it('a purge notification is FORGET(expired) for listed sleepers only', () => {
