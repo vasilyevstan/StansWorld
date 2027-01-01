@@ -51,7 +51,6 @@ export async function assembleTree(options: {
     base ? await readManifest(base) : emptyManifest(),
     described,
   );
-  await mkdir(tree, { recursive: true });
   if (base && (await listFiles(base)).files.length > 0) await cp(base, tree, { recursive: true });
   for (const file of Object.keys(described.files)) await copyFileInto(out, tree, file);
   for (const file of obsolete) await rm(path.join(tree, file), { force: true });
@@ -69,6 +68,5 @@ export async function promoteTree(
     await copyFileInto(tree, runtime, file);
   }
   for (const file of assembly.obsolete) await rm(path.join(runtime, file), { force: true });
-  await mkdir(runtime, { recursive: true });
   await writeFile(path.join(runtime, MANIFEST_NAME), serialiseManifest(assembly.manifest));
 }
