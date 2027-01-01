@@ -1,0 +1,188 @@
+{
+  "version": 1,
+  "regions": ["head", "torso", "arms", "hands", "hips", "legs", "feet"],
+  "slots": [
+    { "name": "top", "optional": false },
+    { "name": "bottom", "optional": false },
+    { "name": "outerwear", "optional": true },
+    { "name": "shoes", "optional": false },
+    { "name": "headwear", "optional": true },
+    { "name": "back", "optional": true },
+    { "name": "accessory", "optional": true }
+  ],
+  "skins": [
+    { "id": 1, "family": "human", "name": "Porcelain", "rgb": "#f6dccb" },
+    { "id": 2, "family": "human", "name": "Fair", "rgb": "#efc9a8" },
+    { "id": 3, "family": "human", "name": "Light", "rgb": "#e3b48f" },
+    { "id": 4, "family": "human", "name": "Sand", "rgb": "#d39f73" },
+    { "id": 5, "family": "human", "name": "Honey", "rgb": "#c58a5c" },
+    { "id": 6, "family": "human", "name": "Tan", "rgb": "#b07548" },
+    { "id": 7, "family": "human", "name": "Bronze", "rgb": "#9a6236" },
+    { "id": 8, "family": "human", "name": "Caramel", "rgb": "#86502b" },
+    { "id": 9, "family": "human", "name": "Umber", "rgb": "#6f3f22" },
+    { "id": 10, "family": "human", "name": "Mahogany", "rgb": "#5a301a" },
+    { "id": 11, "family": "human", "name": "Espresso", "rgb": "#472414" },
+    { "id": 12, "family": "human", "name": "Ebony", "rgb": "#351a0e" }
+  ],
+  "hairColours": [
+    { "id": 1, "name": "Jet black", "rgb": "#16120f" },
+    { "id": 2, "name": "Espresso", "rgb": "#2b1d14" },
+    { "id": 3, "name": "Chestnut", "rgb": "#4a2b1a" },
+    { "id": 4, "name": "Auburn", "rgb": "#7a3b1f" },
+    { "id": 5, "name": "Ginger", "rgb": "#b4541f" },
+    { "id": 6, "name": "Copper", "rgb": "#c96f2a" },
+    { "id": 7, "name": "Honey blonde", "rgb": "#d9a94a" },
+    { "id": 8, "name": "Golden", "rgb": "#e6c365" },
+    { "id": 9, "name": "Platinum", "rgb": "#eee3b8" },
+    { "id": 10, "name": "Silver", "rgb": "#b9bcc0" },
+    { "id": 11, "name": "Snow", "rgb": "#f1f1ee" },
+    { "id": 12, "name": "Ash", "rgb": "#6f6a66" },
+    { "id": 13, "name": "Teal", "rgb": "#1f8a8a" },
+    { "id": 14, "name": "Sky", "rgb": "#4f9fdc" },
+    { "id": 15, "name": "Violet", "rgb": "#7a4fbf" },
+    { "id": 16, "name": "Rose", "rgb": "#d95f8f" }
+  ],
+  "colourways": [
+    { "id": 1, "name": "Mission white", "main": "#e8edf0", "trim": "#2f6fbd", "accent": "#f0852d" },
+    { "id": 2, "name": "Ember", "main": "#c8432b", "trim": "#f2c14e", "accent": "#2b2b33" },
+    { "id": 3, "name": "Forest", "main": "#2f6b4a", "trim": "#d8c58a", "accent": "#8b4a2b" },
+    { "id": 4, "name": "Ocean", "main": "#1f5f8b", "trim": "#e9f1f5", "accent": "#f2a33b" },
+    { "id": 5, "name": "Sunflower", "main": "#f0c23b", "trim": "#3a3a42", "accent": "#d2572b" },
+    { "id": 6, "name": "Plum", "main": "#6a3c7a", "trim": "#efd8b5", "accent": "#3fa38a" },
+    { "id": 7, "name": "Slate", "main": "#4d5a66", "trim": "#c9d2d9", "accent": "#e05a47" },
+    { "id": 8, "name": "Sage", "main": "#8aa68a", "trim": "#f3ead2", "accent": "#b3563a" },
+    { "id": 9, "name": "Rust", "main": "#a9502a", "trim": "#2e3b46", "accent": "#e8d7a9" },
+    { "id": 10, "name": "Sky", "main": "#6fb1de", "trim": "#fdfdfb", "accent": "#e4572e" },
+    { "id": 11, "name": "Coral", "main": "#ea6a5a", "trim": "#fcebd3", "accent": "#264653" },
+    { "id": 12, "name": "Midnight", "main": "#1e2a44", "trim": "#d9b36c", "accent": "#e8eef5" },
+    { "id": 13, "name": "Moss", "main": "#6e7c3a", "trim": "#2d3a1e", "accent": "#e2b04a" },
+    { "id": 14, "name": "Lavender", "main": "#a99ad6", "trim": "#f5f0ff", "accent": "#3b2a66" },
+    { "id": 15, "name": "Cocoa", "main": "#6b4530", "trim": "#e9d3b3", "accent": "#3f7f7a" },
+    { "id": 16, "name": "Cherry", "main": "#b8283e", "trim": "#f6e7d8", "accent": "#2a3a5a" },
+    { "id": 17, "name": "Teal", "main": "#2a8f8f", "trim": "#f1e4c3", "accent": "#d35a3a" },
+    { "id": 18, "name": "Graphite", "main": "#34383d", "trim": "#f2b632", "accent": "#9fb4c2" },
+    { "id": 19, "name": "Cream", "main": "#f2e8d2", "trim": "#b5542d", "accent": "#2e4f6f" },
+    { "id": 20, "name": "Mint", "main": "#9fd8c0", "trim": "#2f5a5a", "accent": "#ec7a6a" },
+    { "id": 21, "name": "Mustard", "main": "#d9a72b", "trim": "#4a3222", "accent": "#2f6f7a" },
+    { "id": 22, "name": "Denim", "main": "#3f5f8f", "trim": "#e7ddc6", "accent": "#c9503a" },
+    { "id": 23, "name": "Olive", "main": "#7a7a3a", "trim": "#e9e2c2", "accent": "#3a2f25" },
+    { "id": 24, "name": "Blush", "main": "#f0b6b0", "trim": "#6a3b3f", "accent": "#f0d27a" }
+  ],
+  "archetypes": [
+    {
+      "id": 1,
+      "name": "Small Cosmonaut",
+      "skinFamily": "human",
+      "preset": {
+        "skin": 3,
+        "haircut": 3,
+        "hairColour": 3,
+        "top": 1,
+        "bottom": 1,
+        "outerwear": 0,
+        "shoes": 1,
+        "headwear": 1,
+        "back": 1,
+        "accessory": 0,
+        "colourways": {
+          "top": 1,
+          "bottom": 1,
+          "outerwear": 0,
+          "shoes": 18,
+          "headwear": 1,
+          "back": 7,
+          "accessory": 0
+        }
+      }
+    }
+  ],
+  "haircuts": [
+    { "id": 1, "name": "Bald", "nodes": { "full": "hair_01_bald" } },
+    {
+      "id": 3,
+      "name": "Short",
+      "nodes": { "full": "hair_03_short", "cropped": "hair_03_short_cropped" }
+    },
+    {
+      "id": 6,
+      "name": "Ponytail",
+      "nodes": { "full": "hair_06_ponytail", "cropped": "hair_06_ponytail_cropped" }
+    },
+    { "id": 12, "name": "Afro", "nodes": { "full": "hair_12_afro" } }
+  ],
+  "items": {
+    "top": [
+      {
+        "id": 1,
+        "name": "Cosmonaut suit top",
+        "node": "top_01_cosmonaut_suit",
+        "hides": ["torso", "arms", "hands"],
+        "layer": 1
+      }
+    ],
+    "bottom": [
+      {
+        "id": 1,
+        "name": "Cosmonaut suit bottom",
+        "node": "bottom_01_cosmonaut_suit",
+        "hides": ["hips", "legs"],
+        "layer": 1
+      }
+    ],
+    "outerwear": [
+      {
+        "id": 1,
+        "name": "Long coat",
+        "node": "outerwear_01_long_coat",
+        "hides": [],
+        "layer": 2
+      }
+    ],
+    "shoes": [
+      {
+        "id": 1,
+        "name": "Cosmonaut boots",
+        "node": "shoes_01_cosmonaut_boots",
+        "hides": ["feet"],
+        "layer": 1
+      }
+    ],
+    "headwear": [
+      {
+        "id": 1,
+        "name": "Cosmonaut dome",
+        "node": "headwear_01_cosmonaut_dome",
+        "hides": [],
+        "layer": 3,
+        "hairMode": "full",
+        "sleepBand": true
+      },
+      {
+        "id": 2,
+        "name": "Field helmet",
+        "node": "headwear_02_field_helmet",
+        "hides": [],
+        "layer": 3,
+        "hairMode": "cropped",
+        "sleepBand": true,
+        "intersections": [
+          {
+            "with": "haircut:6",
+            "maxMm": 30,
+            "reason": "the ponytail leaves through the rear opening"
+          }
+        ]
+      }
+    ],
+    "back": [
+      {
+        "id": 1,
+        "name": "Cosmonaut backpack",
+        "node": "back_01_cosmonaut_backpack",
+        "hides": [],
+        "layer": 3
+      }
+    ],
+    "accessory": []
+  }
+}
