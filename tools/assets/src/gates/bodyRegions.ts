@@ -53,7 +53,19 @@ export function checkBodyRegions(
         return null;
       }
       const bounds = positionBounds(json, primitive.attributes);
-      return bounds ? (bounds.min[1] + bounds.max[1]) / 2 : null;
+      const usable =
+        bounds &&
+        [0, 1, 2].every(
+          (axis) =>
+            Number.isFinite(bounds.min[axis]) &&
+            Number.isFinite(bounds.max[axis]) &&
+            bounds.max[axis] > bounds.min[axis],
+        );
+      if (!bounds || !usable) {
+        findings.push(`"${name}" region "${BODY_REGIONS[i]}" has unusable position bounds`);
+        return null;
+      }
+      return (bounds.min[1] + bounds.max[1]) / 2;
     });
     for (let i = 1; i < centres.length; i++) {
       const [upper, lower] = [centres[i - 1], centres[i]];

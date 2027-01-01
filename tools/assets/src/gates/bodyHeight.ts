@@ -56,7 +56,12 @@ export function checkBodyHeight(
   const whole = extentY(json, compositionNodes(json, composition, band));
   if (!body || !whole)
     return [`${band}: the height of the body cannot be read (no position bounds)`];
-  const bare = ((body[1] - body[0]) / (whole[1] - whole[0])) * totalHeight;
+  const bodySpan = body[1] - body[0];
+  const wholeSpan = whole[1] - whole[0];
+  if (!(bodySpan > 0 && wholeSpan > 0 && Number.isFinite(bodySpan / wholeSpan))) {
+    return [`${band}: the body or the composition has no usable height`];
+  }
+  const bare = (bodySpan / wholeSpan) * totalHeight;
   const { target, tolerance } = BARE_HEIGHT;
   return Math.abs(bare - target) > tolerance
     ? [

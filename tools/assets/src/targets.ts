@@ -108,7 +108,11 @@ export const TARGETS: Record<string, Target> = {
       ],
       extra: (json) => [
         ...checkBodyRegions(json, COSMONAUT_BANDS),
-        ...checkSubmissionClasses(json, COSMONAUT_PARTS, COSMONAUT_BANDS),
+        ...checkSubmissionClasses(json, COSMONAUT_PARTS, COSMONAUT_BANDS, {
+          atlas: 'cosmo_atlas',
+          hair: 'cosmo_hair',
+          glass: 'cosmo_glass',
+        }),
         ...checkBodyHeight(json, COSMONAUT_PARTS, COSMONAUT_TOTAL_HEIGHT),
       ],
     },
