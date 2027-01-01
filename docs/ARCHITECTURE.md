@@ -53,7 +53,7 @@ can stay on loopback. `HOST=0.0.0.0` opens both to the LAN.
 | `store/`             | `node:sqlite` (`DatabaseSync`, WAL). Migrations by `PRAGMA user_version` with a file copy before each (after a WAL checkpoint; a blocked checkpoint aborts the migration). Players, characters, thumbs, meta; sleep, wake, checkpoint and crash recovery. |
 | `expiry.ts`          | `isExpired(now, lastActiveAt, ttlMs)` and the purge (boot and hourly, injectable scheduler).                                                                                                                                                              |
 | `identity.ts`        | Anonymous identity cookie (hash-only storage) and the shared Origin allow-list check.                                                                                                                                                                     |
-| `rateLimit.ts`       | Token buckets on the `Clock`: character creation, appearance and rename, shared per player.                                                                                                                                                               |
+| `rateLimit.ts`       | Token buckets on a time the caller supplies (no clock inside): creation (wall), appearance and rename (monotonic), shared per player.                                                                                                                     |
 | `api/`               | Plain `node:http` routes: `/api/me`, `/api/characters`, `/api/characters/:id`, `/thumb`.                                                                                                                                                                  |
 | `room/`              | The WorldRoom lifecycle, pure (no `ws`, no timers): see "The room" below.                                                                                                                                                                                 |
 | `app.ts`, `index.ts` | `createApp(deps)` takes every dependency; `index.ts` composes the real ones.                                                                                                                                                                              |
@@ -109,15 +109,22 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   (120 s, 15 s), checkpoint (5 s). Every boundary is `>=`. A value lower than an earlier one is
   clamped to it (high-water mark); invalid samples throw `ClockError` before any mutation (see the clock policy in PROTOCOL.md).
 - **Commit, then notify.** Transitions change all room and database state first; `Session.deliver`
-  (one flush step) is the only place a sink is called, and re-entrant calls are deferred until it ends.
+  (one flush step after every operation) is the only place a sink is called. Every public call takes
+  ONE validated clock sample at ingress (a bad clock throws `ClockError` to the caller before
+  anything is queued); a call made while a flush runs goes to a single FIFO queue and runs after it,
+  so transitions never nest. The chain cap (`MAX_CHAINED_OPERATIONS`, 1,000) is checked before an
+  operation, never between it and its flush. A terminal session leaves every registry in the flush
+  step that delivers its last output; after `shutdown()` all registries are empty.
   3b attaches in `RoomListener`, which runs before delivery.
 - **Atomic wake and composition.** `store.wakeAtomic` retires the grace character and wakes the target in
   one transaction; room maps change only after commit. `compose.ts` builds store, one shared `Limiters`,
   app and room; `index.ts` only listens and handles signals.
 - **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
   WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
-- **Sleep order.** Save position and `last_active_at`, state asleep; `RoomListener.onSleep` (the slot
-  is still held); BYE and close the sink; free the slot.
+- **Sleep order** (commit, then notify). Save position and `last_active_at`, state asleep; queue SLEEP
+  for viewers via `RoomListener.onSleep` (the slot is still held); mark the client's session
+  terminal with its BYE; free the slot; update the maps. Only then does the flush deliver BYE and
+  close the sink.
 - **Seams for 3b.** `RoomListener` (`onAttach`, `onMove`, `onSleep`, `onProfile`, `onForget`) is
   where AOI cells, ENTER/LEAVE/UPDATE/SLEEP/FORGET and the viewer profile cache attach without
   touching the handlers; `room.forget(ids)` is the purge hook (awake ids are ignored);

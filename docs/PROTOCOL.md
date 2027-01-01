@@ -162,8 +162,9 @@ limits, the session rules or whether a name or look is acceptable; the server do
 
 - **Deadlines on entry.** `receive`, `disconnected` and every join first apply the due deadlines of
   that session or character (HELLO 5 s, idle 120 s, grace end 15 s, all `>=`) with the sample the
-  operation uses. HELLO at 5,000 ms is refused, ACTIVE at exactly 120,000 ms is too late: the
-  character sleeps first and the frame is ignored.
+  operation uses, and a frame applies them before EACH record with its one sample. HELLO at 5,000 ms
+  is refused, ACTIVE at exactly 120,000 ms is too late: the character sleeps first and the frame is
+  ignored.
 - **Grace rule.** While a character has no live socket its only sleep deadline is the grace end
   (disconnect time + 15,000 ms). The 120 s idle deadline applies while a socket is attached and
   counts from the preserved last activity; takeover or RESUME never resets it. A takeover after the
@@ -171,14 +172,25 @@ limits, the session rules or whether a name or look is acceptable; the server do
 - **Atomic wake.** Everything is validated first (owner, `isExpired`, version, busy, full, relocation),
   then one transaction retires the player's other grace character and wakes the target. Any failure
   rolls back, answers BYE(unavailable) and changes nothing.
-- **Clock policy.** One sample per operation: wall is an integer in [0, 2^48), monotonic is finite and
-  > = 0 and clamped to the high-water mark. An invalid sample makes `connect`, `receive` and `advance`
-  > throw `ClockError` before any mutation; `disconnected` and `shutdown` use the last good sample and
-  > never throw.
+- **Clock policy.** One sample per public call, taken when the call is made (`connect`, `receive`,
+  `advance`: exactly one wall and one monotonic reading; a terminal or unknown session takes none).
+  Wall is an integer in [0, 2^48). Monotonic is finite, >= 0 and <= MONO_MAX (2^53 - 1); on execution
+  it is clamped to the high-water mark. An invalid sample makes `connect`, `receive` and `advance`
+  throw `ClockError` to the caller before anything is queued or changed; `disconnected` and
+  `shutdown` use the last good sample and never throw. Deadlines saturate: HELLO, idle and grace
+  deadlines are `min(now + span, MONO_MAX)`, so at MONO_MAX everything with a deadline is due at
+  once (the end of the representable clock, never a stranded state).
 - **Commit, then notify.** A transition finishes all state changes (database, SLEEP queued, slot freed
   after it, maps, session terminal) before any sink callback runs. Sink calls happen in one flush
   step; an exception from `send` or `close` is caught there and disconnects the session. A quiet
-  close discards the outbox. Calls made by a sink during the flush are queued and run after it.
+  close discards the outbox. A session that is terminal and has delivered its last output leaves
+  every registry in the same step; it accepts no inbound work, and its queued BYE is delivered once.
+- **One queue.** Calls made by a sink (or any hook) while a flush runs are appended to one FIFO queue
+  with their ingress sample and run, in call order, after the operation that is flushing; their
+  caller input (frame bytes, id arrays) is copied first. A chain is capped at 1,000 operations per
+  outermost call (`MAX_CHAINED_OPERATIONS`); the cap is checked before an operation starts, so an
+  executed operation is always flushed, and at the cap the rest is dropped and the outermost call
+  throws `RoomError('reentry_limit')`.
 - **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.
 
 ## Targets for M2
