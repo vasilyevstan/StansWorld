@@ -114,7 +114,10 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   anything is queued); a call made while a flush runs goes to a single FIFO queue and runs after it,
   so transitions never nest. The chain cap (`MAX_CHAINED_OPERATIONS`, 1,000) is checked before an
   operation, never between it and its flush. A terminal session leaves every registry in the flush
-  step that delivers its last output; after `shutdown()` all registries are empty.
+  step that delivers its last output; after `shutdown()` all registries are empty. A connect dropped
+  at the cap is disposed through the same path (terminal, sink closed once). Listener hooks and the
+  logger are wrapped: an observer error is logged and swallowed and never skips a flush. A due
+  deadline is applied before a frame is decoded.
   3b attaches in `RoomListener`, which runs before delivery.
 - **Atomic wake and composition.** `store.wakeAtomic` retires the grace character and wakes the target in
   one transaction; room maps change only after commit. `compose.ts` builds store, one shared `Limiters`,

@@ -260,12 +260,12 @@ describe('S1 the live idle deadline saturates at MONO_MAX', () => {
 describe('S3 a terminal session leaves the registry before the next queued job runs', () => {
   it('the job queued behind a SLEEP already sees the session gone', () => {
     let observed: boolean | undefined;
-    let target: ReturnType<Fixture['join']> | undefined;
+    const joined: ReturnType<Fixture['join']>[] = [];
     build({
       room: {
         listener: {
           onForget: () => {
-            observed = fx.room.registeredSessions.has(target!.session);
+            observed = fx.room.registeredSessions.has(joined[0].session);
           },
         },
       },
@@ -273,11 +273,11 @@ describe('S3 a terminal session leaves the registry before the next queued job r
     const ann = fx.character(1, 'Ann');
     const bob = fx.character(2, 'Bob');
     const trigger = fx.join(1, ann.id);
-    target = fx.join(2, bob.id);
+    joined.push(fx.join(2, bob.id));
     let seen = 0;
     trigger.sink.onSend = (messages) => {
       if (!messages.some((m) => m.type === 'PONG') || seen++ > 0) return;
-      target!.session.receive(SLEEP);
+      joined[0].session.receive(SLEEP);
       fx.room.forget([77]);
     };
     trigger.session.receive(ping(1));

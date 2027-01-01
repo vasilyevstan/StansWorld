@@ -164,7 +164,9 @@ limits, the session rules or whether a name or look is acceptable; the server do
   that session or character (HELLO 5 s, idle 120 s, grace end 15 s, all `>=`) with the sample the
   operation uses, and a frame applies them before EACH record with its one sample. HELLO at 5,000 ms
   is refused, ACTIVE at exactly 120,000 ms is too late: the character sleeps first and the frame is
-  ignored.
+  ignored. A malformed frame is no exception: the deadlines are applied before the frame is decoded,
+  and a due one ends the frame (no protocol reply, no second close); only a frame that finds nothing
+  due and is malformed closes the connection quietly, which starts the grace period.
 - **Grace rule.** While a character has no live socket its only sleep deadline is the grace end
   (disconnect time + 15,000 ms). The 120 s idle deadline applies while a socket is attached and
   counts from the preserved last activity; takeover or RESUME never resets it. A takeover after the
@@ -177,7 +179,8 @@ limits, the session rules or whether a name or look is acceptable; the server do
   Wall is an integer in [0, 2^48). Monotonic is finite, >= 0 and <= MONO_MAX (2^53 - 1); on execution
   it is clamped to the high-water mark. An invalid sample makes `connect`, `receive` and `advance`
   throw `ClockError` to the caller before anything is queued or changed; `disconnected` and
-  `shutdown` use the last good sample and never throw. Deadlines saturate: HELLO, idle and grace
+  `shutdown` use the last good sample (the latest valid ingress reading; an advance floor never
+  enters it) and never throw. Deadlines saturate: HELLO, idle and grace
   deadlines are `min(now + span, MONO_MAX)`, so at MONO_MAX everything with a deadline is due at
   once (the end of the representable clock, never a stranded state).
 - **Commit, then notify.** A transition finishes all state changes (database, SLEEP queued, slot freed
@@ -190,7 +193,13 @@ limits, the session rules or whether a name or look is acceptable; the server do
   caller input (frame bytes, id arrays) is copied first. A chain is capped at 1,000 operations per
   outermost call (`MAX_CHAINED_OPERATIONS`); the cap is checked before an operation starts, so an
   executed operation is always flushed, and at the cap the rest is dropped and the outermost call
-  throws `RoomError('reentry_limit')`.
+  throws `RoomError('reentry_limit')`. A connect dropped at the cap is disposed like any other
+  session: terminal, its sink closed once (it sent nothing), removed from the registry, so its handle
+  wakes nothing. The cap bounds executed work, not the queue length: what one callback queues is that
+  callback's own business.
+- **Observers cannot affect the room.** `log` and every listener hook (`onAttach`, `onSleep`,
+  `onMove`, `onProfile`, `onForget`) are wrapped once: an error in a hook is logged and swallowed,
+  a logger that throws is dropped silently, and every executed operation is flushed in a `finally`.
 - **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.
 
 ## Targets for M2
