@@ -89,18 +89,25 @@ export function compose(options: ComposeOptions): Composed {
   const shutdown = async (): Promise<void> => {
     purge.stop();
     net.stop();
-    try {
-      room.shutdown();
-    } finally {
-      // Whatever happened to the save, the sockets, the HTTP server and the store are released.
+    let first: unknown;
+    let failed = false;
+    const attempt = async (step: () => unknown): Promise<void> => {
       try {
-        await net.closeAll();
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-      } finally {
-        store.close();
+        await step();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          first = error;
+        }
       }
-    }
+    };
+    // Whatever fails, every later step still runs and the first error is the one reported.
+    await attempt(() => room.shutdown());
+    await attempt(() => net.closeAll());
+    await attempt(() => server.closeAllConnections());
+    await attempt(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    await attempt(() => store.close());
+    if (failed) throw first;
   };
   return {
     server,

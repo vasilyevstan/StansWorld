@@ -107,12 +107,13 @@ describe('stop always finishes its cleanup', () => {
     });
     vi.spyOn(net, 'closeAll').mockRejectedValueOnce(new Error('close failed'));
     const stopped = fx.app.stop();
+    // Neither the room nor closeAll closes this socket, so the client hangs up for server.close().
+    c.socket.destroy();
     try {
       await expect(stopped).rejects.toThrow('save failed');
       expect(fx.app.stop()).toBe(stopped);
       expect(() => store.getCharacter(ids[0])).toThrow();
     } finally {
-      c.socket.destroy();
       server.closeAllConnections();
       server.close();
       fx.tmp.remove();
@@ -165,6 +166,7 @@ describe('the close fallback', () => {
     c.socket.pause();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const stopped = fx.app.stop();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     vi.advanceTimersByTime(1_999);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(fx.app.net.inspect()).toHaveLength(1);

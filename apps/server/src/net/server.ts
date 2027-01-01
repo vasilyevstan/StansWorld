@@ -176,21 +176,40 @@ export function attachNet(options: NetOptions): Net {
   };
 
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if (stopped) return refuse(socket, 503, 'Service Unavailable');
-    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
-    if (path !== WS_PATH) return refuse(socket, 404, 'Not Found');
-    if (!isOriginAllowed(req.headers.origin, origins)) return refuse(socket, 403, 'Forbidden');
-    const token = readIdentityToken(req.headers.cookie);
-    const playerId = token === undefined ? undefined : hashToken(token);
-    let known: boolean;
+    // Node drops the http server's socket error listener on upgrade, and ws adds its own only
+    // after a 101: without this a reset on any refused upgrade is an unhandled 'error' event.
+    socket.on('error', () => socket.destroy());
+    let upgraded = false;
     try {
-      known = playerId !== undefined && store.getPlayer(playerId) !== undefined;
+      if (stopped) return refuse(socket, 503, 'Service Unavailable');
+      let path: string;
+      try {
+        path = new URL(req.url ?? '/', 'http://localhost').pathname;
+      } catch {
+        return refuse(socket, 400, 'Bad Request');
+      }
+      if (path !== WS_PATH) return refuse(socket, 404, 'Not Found');
+      if (!isOriginAllowed(req.headers.origin, origins)) return refuse(socket, 403, 'Forbidden');
+      const token = readIdentityToken(req.headers.cookie);
+      const playerId = token === undefined ? undefined : hashToken(token);
+      let known: boolean;
+      try {
+        known = playerId !== undefined && store.getPlayer(playerId) !== undefined;
+      } catch (error) {
+        log(`net: player lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+        return refuse(socket, 500, 'Internal Server Error');
+      }
+      if (!playerId || !known) return refuse(socket, 401, 'Unauthorized');
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        upgraded = true;
+        accept(ws, playerId);
+      });
     } catch (error) {
-      log(`net: player lookup failed: ${error instanceof Error ? error.message : String(error)}`);
-      return refuse(socket, 500, 'Internal Server Error');
+      log(`net: upgrade failed: ${error instanceof Error ? error.message : String(error)}`);
+      // Never write HTTP into an upgraded socket.
+      if (upgraded) socket.destroy();
+      else refuse(socket, 500, 'Internal Server Error');
     }
-    if (!playerId || !known) return refuse(socket, 401, 'Unauthorized');
-    wss.handleUpgrade(req, socket, head, (ws) => accept(ws, playerId));
   });
 
   const tick = (): void => {
