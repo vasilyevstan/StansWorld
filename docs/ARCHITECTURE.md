@@ -128,7 +128,14 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   never read). The room runs user code (sinks, listener hooks, the logger) in exactly three states:
   inside the drain loop (calls queue FIFO), inside the disposal pass (calls are validated, then
   dropped), or once the room is quiet (not draining, queue empty: a call is an ordinary new
-  operation); the message about a second fault while disposing is logged in the third state. Listener hooks (the fixed list `onAttach`, `onMove`,
+  operation); the message about a second fault while disposing is built and logged in the third
+  state: the thrown value is kept raw until the room is quiet, so printing it (its `toString` is user code) is an ordinary new operation's business too. Every other message that prints a value (a hook or queued-operation failure, a fault while delivering) is built inside the drain loop or a disposal pass; a value checked at ingress (clock reading, arguments) is printed in the caller's state, before anything is queued.
+  Public surface of `Room`: the readonly fields and getters (`pendingOperations` is the queue length, zero whenever the room is quiet),
+  `slotOccupant`, `spawnFor`, `connect`, `handleFrame` and `handleDisconnected` (issued handles only),
+  `advance`, `shutdown`, `forget`. The helpers the message handlers need (`bye`, `addAwake`, `sleep`,
+  `markActive`, `sleepIfDue`, the operation's `mono` and `wall`) are not members of the class: the
+  constructor builds a private, frozen `RoomCore` object of closures and hands that to the
+  handlers, so a foreign session cannot be terminalised through them. Listener hooks (the fixed list `onAttach`, `onMove`,
   `onSleep`, `onProfile`, `onForget`) and the logger are wrapped: an observer error is logged
   (`describeError`, the one safe printer used for every message the room builds: a value that cannot be printed gets a fixed text) and swallowed and never
   skips a flush; an error of the outermost operation itself, including a store write error, still
