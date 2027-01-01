@@ -763,6 +763,7 @@ describe('a file that is replaced after its folder was listed', () => {
     const refused = assemble(built, at('out'), at('tree'), at('base'));
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(ELOOP/);
+    await expect(refused).rejects.toMatchObject({ cause: { code: 'ELOOP' } });
     expect(await exists(at('tree', victim))).toBe(false);
   });
 
@@ -778,6 +779,7 @@ describe('a file that is replaced after its folder was listed', () => {
     const refused = promoteTree(at('tree'), at('runtime'), assembly);
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/test\.bin cannot be copied \(ELOOP/);
+    await expect(refused).rejects.toMatchObject({ cause: { code: 'ELOOP' } });
     expect(await entries()).toEqual(['out', 'outside.bin', 'tree']);
   });
 
@@ -791,6 +793,7 @@ describe('a file that is replaced after its folder was listed', () => {
     const refused = assemble(built, at('out'), at('tree'), null);
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(/^characters\/test\.bin cannot be copied \(ELOOP/);
+    await expect(refused).rejects.toMatchObject({ cause: { code: 'ELOOP' } });
     expect(await exists(at('tree', victim))).toBe(false);
   });
 

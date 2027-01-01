@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -21,6 +21,7 @@ beforeEach(async () => {
   await makePipe(pipe);
 });
 afterEach(async () => {
+  vi.useRealTimers();
   vi.mocked(open).mockReset();
   await rm(scratch, { recursive: true, force: true });
 });
@@ -115,31 +116,8 @@ describe('runWatched', () => {
     }
   });
 
-  // The first attempt to free the reader is still connecting when the action answers, and later
-  // attempts have come and gone since: the answer has to wait for it and count it.
-  it('counts a writer that is still connecting when the action answers', async () => {
-    let connect = () => {};
-    vi.mocked(open).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          connect = () => resolve(connectedPipe as never);
-        }) as never,
-    );
-    setTimeout(() => connect(), 600);
-
-    const outcome = await runWatched(
-      pipe,
-      async () => {
-        await sleep(300);
-        return 'done';
-      },
-      100,
-    );
-    expect(outcome).toEqual({ result: 'done', waited: true });
-  });
-
-  // An attempt that is still connecting when the action answers is waited for, and no other starts
-  // once the answer is due, however many intervals came and went in between.
+  // An attempt that is still connecting when the action answers is waited for and counted, and no
+  // other starts once the answer is due.
   it('answers only when the writer that is still connecting is through, and starts no other after the action answered', async () => {
     const writers = slowWriters();
     const running = runWatched(
@@ -219,32 +197,6 @@ describe('runWatched', () => {
     expect(outcome).toEqual({ result: 'done', waited: false });
   });
 
-  it('closes every writer it connected, and counts it even when closing fails', async () => {
-    let connected = 0;
-    let closed = 0;
-    vi.mocked(open).mockImplementation(async () => {
-      connected += 1;
-      return {
-        ...connectedPipe,
-        close: () => {
-          closed += 1;
-          return Promise.reject(new Error('EIO'));
-        },
-      } as never;
-    });
-    const outcome = await runWatched(
-      pipe,
-      async () => {
-        await sleep(300);
-        return 'done';
-      },
-      100,
-    );
-    expect(outcome).toEqual({ result: 'done', waited: true });
-    expect(connected).toBeGreaterThan(0);
-    expect(closed).toBe(connected);
-  });
-
   it('does not let an attempt that fails be seen, even when the action answers while it is failing', async () => {
     vi.mocked(open).mockImplementation(
       () =>
@@ -286,5 +238,281 @@ describe('runWatched', () => {
       result: 'read twice',
       waited: true,
     });
+  });
+
+  // The writer opens whatever the path leads to, so a link to a named pipe is a pipe.
+  it('frees a reader that is stuck on a link to a named pipe', async () => {
+    const link = path.join(scratch, 'link');
+    await symlink(pipe, link);
+    const viaLink = async () => {
+      const reader = await open(link, 'r');
+      await reader.close();
+      return 'read it';
+    };
+    expect(await orStuck(runWatched(link, viaLink, 100))).toEqual({
+      result: 'read it',
+      waited: true,
+    });
+  });
+
+  it.each([[false], [0], [''], [null], [undefined]])(
+    'returns %j exactly as the action answered it',
+    async (answer) => {
+      expect(await runWatched(pipe, async () => answer, 5000)).toStrictEqual({
+        result: answer,
+        waited: false,
+      });
+    },
+  );
+
+  it('fails with the very error the action failed with', async () => {
+    const failure = new Error('the action failed');
+    await expect(
+      runWatched(
+        pipe,
+        async () => {
+          throw failure;
+        },
+        5000,
+      ),
+    ).rejects.toBe(failure);
+  });
+});
+
+// In this block the clock is fake and every open is scripted, so a slow or busy machine cannot
+// make these fail, whatever the margins of the real-time tests above.
+describe('runWatched on fake timers', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // Unless a test says otherwise nobody reads the pipe, so a writer is refused at once.
+    vi.mocked(open).mockRejectedValue(Object.assign(new Error('ENXIO'), { code: 'ENXIO' }));
+  });
+
+  const opens = () => vi.mocked(open).mock.calls.length;
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  /** Starts the helper on an action that the test answers or fails itself. */
+  function watch(patience?: number, target: string | (() => string | undefined) = pipe) {
+    let answer: (value: unknown) => void = () => {};
+    let fail: (error: Error) => void = () => {};
+    const action = new Promise<unknown>((resolve, reject) => {
+      answer = resolve;
+      fail = reject;
+    });
+    let state: 'pending' | 'answered' | 'failed' = 'pending';
+    let outcome: unknown;
+    const done = runWatched(target, () => action, patience).then(
+      (value) => {
+        state = 'answered';
+        outcome = value;
+      },
+      (error: unknown) => {
+        state = 'failed';
+        outcome = error;
+      },
+    );
+    return { answer, fail, done, settled: () => state, outcome: () => outcome };
+  }
+  type Watched = ReturnType<typeof watch>;
+
+  const handle = (isFIFO: boolean) =>
+    ({ stat: async () => ({ isFIFO: () => isFIFO }), close: async () => undefined }) as never;
+
+  it('waits 3 seconds by default before it tries, and then tries every 50 ms', async () => {
+    const run = watch();
+    await pass(2999);
+    expect(opens()).toBe(0);
+    await pass(51);
+    expect(opens()).toBe(1);
+    await pass(150);
+    expect(opens()).toBe(4);
+    run.answer('done');
+    await run.done;
+  });
+
+  it('starts no attempt before the patience has run out', async () => {
+    const run = watch(500);
+    await pass(549);
+    expect(opens()).toBe(0);
+    await pass(1);
+    expect(opens()).toBe(1);
+    run.answer('done');
+    await run.done;
+  });
+
+  it.each([
+    ['answers', (run: Watched) => run.answer('done')],
+    ['fails', (run: Watched) => run.fail(new Error('the action failed'))],
+  ])('leaves no timer armed and starts no attempt once the action %s', async (_verb, settle) => {
+    const run = watch(100);
+    await pass(160);
+    expect(opens()).toBe(1);
+    settle(run);
+    await run.done;
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(10_000);
+    expect(opens()).toBe(1);
+  });
+
+  it('leaves no timer armed when the action answers before the patience has run out', async () => {
+    const run = watch(1000);
+    await pass(10);
+    run.answer('done');
+    await run.done;
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(10_000);
+    expect(opens()).toBe(0);
+  });
+
+  // Four ticks come while the first writer is still connecting. The helper skips them; one that
+  // queued them would start three more writers after the action had already answered.
+  it.each([
+    ['answers', (run: Watched) => run.answer('done'), { result: 'done', waited: true }],
+    [
+      'fails',
+      (run: Watched) => run.fail(new Error('the action failed')),
+      new Error('the action failed'),
+    ],
+  ])(
+    'queues no writer behind one that is still connecting, so none starts after the action %s',
+    async (_verb, settle, expected) => {
+      let release = () => {};
+      vi.mocked(open).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve(handle(true));
+          }) as never,
+      );
+      vi.mocked(open).mockImplementation(async () => handle(true));
+      const run = watch(100);
+      await pass(300);
+      expect(opens()).toBe(1);
+
+      settle(run);
+      await pass(0);
+      expect(run.settled()).toBe('pending');
+      release();
+      await run.done;
+      expect(run.outcome()).toEqual(expected);
+      expect(opens()).toBe(1);
+    },
+  );
+
+  it.each([
+    ['its close works', false],
+    ['its close fails', true],
+  ])(
+    'examines and closes each writer it connected once, and counts it when %s',
+    async (_name, closeFails) => {
+      const writers: Array<{ examined: number; closed: number }> = [];
+      vi.mocked(open).mockImplementation(async () => {
+        const seen = { examined: 0, closed: 0 };
+        writers.push(seen);
+        return {
+          stat: async () => {
+            seen.examined += 1;
+            return { isFIFO: () => true };
+          },
+          close: () => {
+            seen.closed += 1;
+            return closeFails ? Promise.reject(new Error('EIO')) : Promise.resolve();
+          },
+        } as never;
+      });
+      const run = watch(100);
+      await pass(300);
+      run.answer('done');
+      await run.done;
+      expect(run.outcome()).toEqual({ result: 'done', waited: true });
+      expect(writers.map((seen) => [seen.examined, seen.closed])).toEqual(Array(4).fill([1, 1]));
+    },
+  );
+
+  it('closes a writer it could not examine, and does not count it', async () => {
+    let closed = 0;
+    vi.mocked(open).mockImplementation(
+      async () =>
+        ({
+          stat: () => Promise.reject(new Error('EIO')),
+          close: async () => {
+            closed += 1;
+          },
+        }) as never,
+    );
+    const run = watch(100);
+    await pass(160);
+    run.answer('done');
+    await run.done;
+    expect(run.outcome()).toEqual({ result: 'done', waited: false });
+    expect(closed).toBe(1);
+  });
+
+  it('answers only after the writer it connected has been closed', async () => {
+    let finishClosing = () => {};
+    vi.mocked(open).mockImplementationOnce(
+      async () =>
+        ({
+          stat: async () => ({ isFIFO: () => true }),
+          close: () =>
+            new Promise<void>((resolve) => {
+              finishClosing = resolve;
+            }),
+        }) as never,
+    );
+    const run = watch(100);
+    await pass(160);
+    run.answer('done');
+    await pass(0);
+    expect(run.settled()).toBe('pending');
+    finishClosing();
+    await run.done;
+    expect(run.outcome()).toEqual({ result: 'done', waited: true });
+  });
+
+  // The handle says what the writer connected to; the path may be something else by then.
+  it('asks the handle it opened what it is, not the path: a pipe by name but not by handle is no reader', async () => {
+    vi.mocked(open).mockImplementation(async () => handle(false));
+    const run = watch(100, pipe);
+    await pass(160);
+    run.answer('done');
+    await run.done;
+    expect(run.outcome()).toEqual({ result: 'done', waited: false });
+  });
+
+  it('asks the handle it opened what it is, not the path: a plain file by name but a pipe by handle is a reader', async () => {
+    const plain = path.join(scratch, 'plain');
+    await writeFile(plain, 'not a pipe');
+    vi.mocked(open).mockImplementation(async () => handle(true));
+    const run = watch(100, plain);
+    await pass(160);
+    run.answer('done');
+    await run.done;
+    expect(run.outcome()).toEqual({ result: 'done', waited: true });
+  });
+
+  it('keeps what it counted: a later writer that finds no pipe does not undo it', async () => {
+    vi.mocked(open).mockImplementationOnce(async () => handle(true));
+    vi.mocked(open).mockImplementation(async () => handle(false));
+    const run = watch(100);
+    await pass(300);
+    expect(opens()).toBe(4);
+    run.answer('done');
+    await run.done;
+    expect(run.outcome()).toEqual({ result: 'done', waited: true });
+  });
+
+  it('asks where the pipe is once per attempt, and opens nothing while there is none', async () => {
+    let made = false;
+    const where = vi.fn(() => (made ? pipe : undefined));
+    const run = watch(100, where);
+    await pass(200);
+    expect(where).toHaveBeenCalledTimes(2);
+    expect(opens()).toBe(0);
+    made = true;
+    await pass(100);
+    expect(where).toHaveBeenCalledTimes(4);
+    expect(opens()).toBe(2);
+    run.answer('done');
+    await run.done;
   });
 });
