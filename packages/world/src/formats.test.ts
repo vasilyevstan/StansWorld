@@ -115,6 +115,38 @@ describe('decks.bin', () => {
     expect(writeDecks(parsed)).toEqual(bytes);
   });
 
+  it('validates the f32 values it writes, so it never writes a file its parser rejects', () => {
+    for (const bad of [
+      { ...deck, halfX: Number.MIN_VALUE },
+      { ...deck, halfZ: Number.MIN_VALUE },
+      { ...deck, halfX: 1e-46 },
+      { ...deck, halfX: 1e39 },
+      { ...deck, centreX: 1e39 },
+    ]) {
+      expectCode(() => writeDecks([bad]), 'bad_value');
+    }
+    // Values that round to the limit in f32 are accepted and survive the round trip.
+    const edge: Deck = {
+      centreX: 1024.0000001,
+      centreZ: 0,
+      halfX: 1024.0000001,
+      halfZ: 0.1,
+      yaw: 7.0000001,
+      topY: 4096.0000001,
+    };
+    const bytes = writeDecks([edge]);
+    const [back] = parseDecks(bytes);
+    expect(back).toEqual({
+      centreX: 1024,
+      centreZ: 0,
+      halfX: 1024,
+      halfZ: Math.fround(0.1),
+      yaw: Math.fround(7.0000001),
+      topY: 4096,
+    });
+    expect(writeDecks([back])).toEqual(bytes);
+  });
+
   it('accepts an empty list', () => {
     expect(parseDecks(writeDecks([]))).toEqual([]);
   });

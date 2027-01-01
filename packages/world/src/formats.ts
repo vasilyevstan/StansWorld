@@ -130,8 +130,18 @@ export function heightsToTerrain(heights: ArrayLike<number>): TerrainData {
   return { width: TERRAIN_SIZE, height: TERRAIN_SIZE, minY, maxY, samples };
 }
 
-function checkDeck(d: Deck, index: number): void {
-  const finite = [d.centreX, d.centreZ, d.halfX, d.halfZ, d.yaw, d.topY].every(Number.isFinite);
+// Checks the f32 values that are written (or were read), so a value that only rounds to an
+// invalid f32 (a denormal half extent that becomes 0, say) is refused before it is written.
+function checkDeck(deck: Deck, index: number): void {
+  const d = {
+    centreX: Math.fround(deck.centreX),
+    centreZ: Math.fround(deck.centreZ),
+    halfX: Math.fround(deck.halfX),
+    halfZ: Math.fround(deck.halfZ),
+    yaw: Math.fround(deck.yaw),
+    topY: Math.fround(deck.topY),
+  };
+  const finite = Object.values(d).every(Number.isFinite);
   if (!finite) bad(`deck ${index} has a value that is not finite`);
   if (d.centreX < 0 || d.centreX > WORLD_SIZE_M || d.centreZ < 0 || d.centreZ > WORLD_SIZE_M) {
     bad(`deck ${index} centre is outside the world`);
