@@ -10,6 +10,8 @@ const STEPS = 300;
 const PLAYERS = 6;
 const CAP = 3;
 const FORGET_BASE = 100_000;
+// How often the harness called refreshSleeper: removing the calls must fail the run.
+let refreshCalls = 0;
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -265,7 +267,12 @@ function run(seed: number): string | undefined {
       withBadClock(() => safe('shutdown', () => f.room.shutdown()));
     } else if (roll >= 0.985) {
       const id = pick(ids);
-      withBadClock(() => safe('refreshSleeper', () => f.room.refreshSleeper(id)));
+      withBadClock(() =>
+        safe('refreshSleeper', () => {
+          refreshCalls += 1;
+          f.room.refreshSleeper(id);
+        }),
+      );
     }
   };
 
@@ -292,8 +299,10 @@ function run(seed: number): string | undefined {
       else if (kind < 0.9) {
         safe('reentrant forgets', () => {
           forget();
+          refreshCalls += 1;
           f.room.refreshSleeper(pick(ids));
           forget();
+          refreshCalls += 1;
           f.room.refreshSleeper(pick(ids));
           forget();
         });
@@ -335,5 +344,6 @@ function run(seed: number): string | undefined {
 describe('seeded invariants: real SQLite, real codec, sinks that re-enter the room', () => {
   it(`${SEEDS} seeds of ${STEPS} steps keep every invariant`, () => {
     for (let seed = 1; seed <= SEEDS; seed++) expect(run(seed)).toBeUndefined();
+    expect(refreshCalls).toBeGreaterThan(0);
   }, 60_000);
 });

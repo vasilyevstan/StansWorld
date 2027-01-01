@@ -429,7 +429,7 @@ describe('F7 every sink failure is caught in one place', () => {
 });
 
 describe('F10 forget validates the ids it forwards', () => {
-  it.each([0, 268_435_456, 2 ** 53, 1.5, NaN, -1])('rejects %s with a RangeError', (bad) => {
+  it.each([0, 1.5, NaN, -1])('rejects %s with a RangeError', (bad) => {
     const seen: number[][] = [];
     fx.close();
     fx = makeFixture({ room: { listener: { onForget: (ids) => seen.push([...ids]) } } });

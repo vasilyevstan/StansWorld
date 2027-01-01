@@ -44,6 +44,8 @@ interface Item {
 // Steps whose before/after snapshot comparison was skipped because a dead handle was still pending.
 let steps = 0;
 let skipped = 0;
+// How often the fuzz called refreshSleeper, in randomized steps and in recovery calls.
+let refreshes = 0;
 
 function runSeed(seed: number): void {
   const rng = mulberry32(0x5a17c0de ^ seed);
@@ -146,8 +148,10 @@ function runSeed(seed: number): void {
             break;
           default:
             if (chance(0.05)) f.room.shutdown();
-            else if (chance(0.4)) f.room.refreshSleeper(charIds[int(PLAYERS)]);
-            else f.room.forget([100 + int(50)]);
+            else if (chance(0.4)) {
+              refreshes += 1;
+              f.room.refreshSleeper(charIds[int(PLAYERS)]);
+            } else f.room.forget([100 + int(50)]);
         }
       } catch {
         // a re-entrant call may be refused or throw: nothing to report to
@@ -231,8 +235,10 @@ function runSeed(seed: number): void {
             f.room.advance(f.clock.monotonic() + int(30_000));
             break;
           case 6:
-            if (chance(0.4)) f.room.refreshSleeper(charIds[int(PLAYERS)]);
-            else f.room.forget([100 + int(50)]);
+            if (chance(0.4)) {
+              refreshes += 1;
+              f.room.refreshSleeper(charIds[int(PLAYERS)]);
+            } else f.room.forget([100 + int(50)]);
             break;
           default:
             if (chance(0.15)) f.room.shutdown();
@@ -296,7 +302,10 @@ describe('R6-6 re-entrancy fuzz', () => {
         failures.push(`seed ${seed}: ${(error as Error).message.split('\n')[0]}`);
       }
     }
-    console.log(`fuzz: ${skipped} of ${steps} snapshot comparisons skipped`);
+    console.log(
+      `fuzz: ${skipped} of ${steps} snapshot comparisons skipped, ${refreshes} refreshes`,
+    );
+    expect(refreshes).toBeGreaterThan(0);
     expect(failures).toEqual([]);
   }, 600_000);
 });
