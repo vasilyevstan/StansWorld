@@ -45,7 +45,8 @@ ground axes and y is up.
 Malformed binary data and invalid arguments throw one typed error, `WorldError`, with a `code`:
 `bad_length` (truncated or extra bytes), `bad_magic` (wrong magic or version), `bad_value` (a value
 outside its range, a reserved field that is not zero), `bad_argument` (not a `Uint8Array`, a
-non-finite position or time, an invalid id) and `no_walkable` (nothing walkable to wake or spawn
+non-finite or outside-the-world position, a non-finite time, an invalid authority, an invalid id,
+a nav override looser than the plan limits, an unknown fixture variant) and `no_walkable` (nothing walkable to wake or spawn
 on). The one exception is a MOVE given to the validator: a bad field or a reserved or undefined
 state throws the protocol's `ProtocolError`, with the codes the codec uses (`bad_value`,
 `reserved_state`).
@@ -96,41 +97,48 @@ the centre satisfies \|lx\| ≤ halfX and \|lz\| ≤ halfZ (edges included).
 
 ### Sampling
 
+The contract: `nav.bin` is the **underlying classification only** (blockers, slope, water depth).
+Decks are not baked into it. A deck applies exactly, per point, at sample time, as an override of
+the nav byte. The M4 Blender export therefore writes terrain and blocker classification only, and
+`decks.bin` carries the exact deck footprints.
+
 - `heightAt(terrain, x, z)`: bilinear between the four surrounding samples. Positions outside the
   world clamp to the edge. A non-finite coordinate throws `bad_argument`.
 - `groundY(world, x, z)`: the top of the deck containing the point (the highest if several do),
   otherwise `heightAt`.
 - `navAt(nav, x, z)`: the nav byte of the point's cell, 2 outside the world or for a non-finite
   coordinate.
-- `isWalkable(world, x, z)`: false outside the world or for a non-finite coordinate. Then the **deck
-  rule**: a point inside a deck footprint (exact geometry, not the cell) is walkable whatever the nav
-  byte says. Otherwise it is walkable unless its nav byte is 2 (wade counts as walkable).
+- `isWalkable(world, x, z)`: false outside the world or for a non-finite coordinate. Otherwise
+  walkable when the point is inside a deck footprint (exact geometry, edges included, not the 2 m
+  cell) or its nav byte is not 2 (wade counts as walkable). This is the one predicate used for MOVE
+  start, end and path samples, resynchronisation, spawn and every `wakeSpot` candidate. A point
+  beside a deck gets the nav byte of its cell, so deep water next to a jetty narrower than a cell is
+  blocked.
 
-The deck rule resolves the 2 m sampling boundary: nav cells are classified by their centre, so a
-point on a deck whose cell centre is off the deck is walkable (deck first), and a point just off the
-deck whose cell centre is on it is walkable through the nav byte, where `groundY` is the terrain
-height (the documented artefact of 2 m cells: it stays inside the one 2 m cell).
-
-### Building nav (`buildNav(terrain, decks, blockers, params)`)
+### Building nav (`buildNav(terrain, blockers, params)`)
 
 Each cell is classified at its centre, first match wins:
 
-1. The centre is on a deck: walkable (a deck overrides blockers, slope and water).
-2. The centre is inside a blocker footprint (`circle` x, z, radius; or oriented `box` with
+1. The centre is inside a blocker footprint (`circle` x, z, radius; or oriented `box` with
    centreX, centreZ, halfX, halfZ, yaw, same axes as decks; edges included): blocked.
-3. Slope: the gradient is the central difference of `heightAt` over ±1 m in x and z at the centre;
+2. Slope: the gradient is the central difference of `heightAt` over ±1 m in x and z at the centre;
    an angle above `maxSlopeDeg` (default 35) is blocked.
-4. Water: depth = `waterLevel - heightAt(centre)` (the level is a parameter). Above `wadeDepth`
+3. Water: depth = `waterLevel - heightAt(centre)` (the level is a parameter). Above `wadeDepth`
    (default 0.5 m) blocked; above 0 up to that wade; otherwise walkable.
+
+`maxSlopeDeg` and `wadeDepth` are test knobs that may only be stricter than the plan limits: a
+value above 35 or 0.5, a negative or a non-finite one throws `bad_argument`.
 
 ### Movement validation (`MoveValidator`)
 
 A state machine per character: `new MoveValidator(world, {x, z, heading}, nowMs)` (quantised u16
 steps, as on the wire) and `move({x, z, heading, state}, nowMs)`; `nowMs` is an injected monotonic
-clock in milliseconds (a value that runs backwards counts as no time passing; a non-finite value
-throws `bad_argument`). It returns one decision:
+clock in milliseconds (a non-finite value throws `bad_argument`; the constructor also throws
+`bad_argument` for an authority that is not integer u16 x and z with an integer heading 0 to 255). It returns one decision:
 
-- `{kind: 'accept'}`: the authoritative position, heading and state become the MOVE's.
+- `{kind: 'accept'}`: the authoritative position and heading become the MOVE's. The validator stores
+  only x, z and heading as authority; `state` only selects the speed class of that MOVE and is owned
+  by the room.
 - `{kind: 'correct', x, z, heading, reason}`: send CORRECT with the authoritative position
   (`reason` is `'overdraft'` or `'blocked'`, for logs and tests).
 - `{kind: 'discard'}`: ignore the MOVE (it was in flight while the client is out of sync).
@@ -148,18 +156,25 @@ defined motion (0 to 6); reserved bits (3 to 7) or motion 7 throw `ProtocolError
 | `PATH_SAMPLE_M`    | 1 m                                                      |
 | `RESYNC_RADIUS_M`  | 1 m                                                      |
 | `KICK_AFTER_MS`    | 5000                                                     |
+| `MAX_REFILL_DT_MS` | 10,000, the bound on elapsed time used for a refill      |
 
 Rules, in the order `move` applies them:
 
 1. If the client is kicked, or has been unsynchronised for at least 5000 ms (`now - desyncSince`),
    the decision is `kick` (final).
 2. Refill: `bucket = min(8, bucket + 1.2 * speed(state) * dt / 1000)`, where `state` is the reported
-   motion of this MOVE and `dt` is the time since the previous MOVE of any decision (a MOVE in place
-   also refills, which is how the bucket fills).
+   motion of this MOVE and `dt = min(10,000, max(0, now - lastMs))`, where `lastMs` is the latest
+   timestamp seen so far (a high-water mark, set at construction and raised by every MOVE of any
+   decision). A timestamp earlier than it gives no refill and does not lower it. A state with speed 0
+   skips the refill, so the bucket is always finite and within 0 to 8 whatever the clock does (10 s
+   is above the 4.4 s a full bucket needs at the slowest class, so it never shortens a real refill).
+   A MOVE in place also refills, which is how the bucket fills.
 3. Unsynchronised (after a CORRECT): the MOVE is accepted only if its position is within 1 m
-   (inclusive) of the authoritative position and walkable; the bucket then drops by that distance
-   (not below 0) and the client is synchronised again. Otherwise `discard`. A client standing still
-   resynchronises with a MOVE at the corrected position (distance 0).
+   (inclusive) of the authoritative position, walkable (`isWalkable`) and affordable (distance ≤ the
+   bucket); the bucket then drops by exactly that distance and the client is synchronised again.
+   Otherwise `discard`: no state changes, nothing is spent and the unsynchronised timer is untouched.
+   A client standing still resynchronises with a MOVE at the corrected position (distance 0, always
+   affordable).
 4. Synchronised: the path is the straight segment from the authoritative position to the MOVE. The
    samples are the points 1, 2, 3 ... m along it (below its length) and always the end point; each
    must be inside the world and `isWalkable`. If any sample is blocked (`blocked`) or the path
@@ -173,15 +188,16 @@ this validator.
 
 ### Wake spot and spawn
 
-- `wakeSpot(world, {x, z})`: a walkable position is returned unchanged. Otherwise the centre
+- `wakeSpot(world, {x, z})`: a position that is not finite or not inside the world (0 ≤ x, z < 1024) throws `bad_argument`. A walkable position is returned unchanged. Otherwise the centre
   ((col + 0.5) * 2, (row + 0.5) * 2) of the nearest cell whose centre is `isWalkable`, by distance from the
   position to the centre; ties go to the lowest row, then the lowest column. Throws `no_walkable` if
   no cell qualifies.
 - `spawnPosition(world, capsule, characterId)`: a hash of the id (32-bit integer mixing, no time or
-  randomness) gives an angle and a radius in [2, 4) m around the capsule; the point is snapped to the 1/64 m wire grid (so
-  its distance is within 0.03 m of the ring). If it is not walkable the next of 16 evenly spaced
-  angles is tried; if none is, `no_walkable` is thrown. `characterId` must be a non-negative safe
-  integer.
+  randomness) gives an angle and a radius in [2, 4) m around the capsule. Of the 16 evenly spaced
+  angles starting at that one, the first candidate is used whose raw point is inside the world (a
+  point outside is skipped, never clamped), whose point snapped to the 1/64 m wire grid lies at a
+  distance of 2 to 4 m (inclusive) from the capsule, and which is `isWalkable`. If none qualifies,
+  `no_walkable` is thrown. `characterId` must be a non-negative safe integer.
 - `worldHash(terrain, decks, nav)`: CRC-32 (IEEE 802.3, the zlib polynomial) over, for each part in
   that order, its length as u32 little-endian followed by its bytes; the result is an unsigned 32-bit
   integer.
@@ -190,7 +206,9 @@ this validator.
 
 A deterministic 1024 m fixture for M2 in place of the island; the same variant always yields the
 same bytes. Returns `{terrain, decks, nav, capsule, layout}` (the three file byte arrays; nav is
-262,144 bytes). Water level 0.
+262,144 bytes). Water level 0. Any variant other than `'a'` or `'b'` throws `bad_argument`. Pinned
+`worldHash` values: variant `a` 1959417345, variant `b` 4060547659 (they changed once, in review
+round 1, when decks stopped being baked into nav).
 
 | Feature        | Variant `a`                                 | Variant `b`                                 |
 | -------------- | ------------------------------------------- | ------------------------------------------- |
