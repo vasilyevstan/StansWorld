@@ -56,6 +56,10 @@ function run(seed: number): string | undefined {
         onForget: (ids) => executed.push(...ids),
         onAttach: (character, _session, kind) => {
           if (kind === 'wake') woken.add(character.id);
+          if (rng() < 0.03) throw new Error('observer failed in onAttach');
+        },
+        onSleep: () => {
+          if (rng() < 0.03) throw new Error('observer failed in onSleep');
         },
       },
     },
@@ -137,38 +141,59 @@ function run(seed: number): string | undefined {
       if (held.session && !f.room.registeredSessions.has(held.session)) {
         fail('an awake character points at an unregistered session');
       }
+      if (held.session?.state === 'closed') fail('an awake character holds a terminal session');
+      if (f.room.awakeByPlayer.get(held.playerKey) !== held) fail('the player map lost a record');
+      if (f.room.slotOccupant(held.slot) !== held) fail('a record is not in its slot');
+    }
+    // The maps hold exactly the awake records, in both directions.
+    if (f.room.awakeByPlayer.size !== f.room.awakeById.size) fail('the player map has extra keys');
+    for (const [key, held] of f.room.awakeByPlayer) {
+      if (key !== held.playerKey || f.room.awakeById.get(held.id) !== held) {
+        fail('the player map holds a key or record the id map does not');
+      }
     }
   };
 
   const connect = (forPlayer?: number): Conn => {
     const player = forPlayer ?? 1 + Math.floor(rng() * PLAYERS);
     const conn = { player, closes: 0, byeSeen: false } as Conn;
+    // Callbacks only record evidence: nothing here may throw into the sink, whose catch would hide it.
+    const record = (check: () => void): void => {
+      try {
+        check();
+      } catch (error) {
+        fail(`a sink callback threw ${String(error)}`);
+      }
+    };
     const sink: Sink = {
-      send: (bytes) => {
-        if (conn.closes > 0) fail('a frame was sent after close');
-        const messages: ServerMessage[] = decodeServerFrame(bytes);
-        if (conn.byeSeen) fail('a message followed a BYE');
-        const bye = messages.findIndex((m) => m.type === 'BYE');
-        if (bye >= 0 && bye !== messages.length - 1) fail('BYE was not the last message');
-        if (bye >= 0) {
-          conn.byeSeen = true;
-          if (conn.session.state !== 'closed')
-            fail('BYE delivered by a session that is not closed');
-        }
-        agree();
-        if (conn.session?.state === 'closed' && conn.session.character) {
-          fail('a terminal session still holds its character when its sink is called');
-        }
-        reenter(conn);
-      },
-      close: () => {
-        conn.closes += 1;
-        if (conn.closes > 1) fail('a sink was closed twice');
-        if (conn.session.state !== 'closed') fail('a live session was closed');
-        agree();
-        if (conn.session.character) fail('a closed session still holds its character');
-        reenter(conn);
-      },
+      send: (bytes) =>
+        record(() => {
+          if (conn.closes > 0) fail('a frame was sent after close');
+          const messages: ServerMessage[] = decodeServerFrame(bytes);
+          if (conn.byeSeen) fail('a message followed a BYE');
+          const bye = messages.findIndex((m) => m.type === 'BYE');
+          if (bye >= 0 && bye !== messages.length - 1) fail('BYE was not the last message');
+          if (bye >= 0) {
+            conn.byeSeen = true;
+            if (conn.session && conn.session.state !== 'closed')
+              fail('BYE delivered by a session that is not closed');
+          }
+          agree();
+          if (conn.session?.state === 'closed' && conn.session.character) {
+            fail('a terminal session still holds its character when its sink is called');
+          }
+          reenter(conn);
+        }),
+      close: () =>
+        record(() => {
+          conn.closes += 1;
+          if (conn.closes > 1) fail('a sink was closed twice');
+          // The handle is not assigned yet when connect() closes a session at once.
+          if (conn.session && conn.session.state !== 'closed') fail('a live session was closed');
+          agree();
+          if (conn.session?.character) fail('a closed session still holds its character');
+          reenter(conn);
+        }),
     };
     conn.session = f.room.connect(playerBytes(player), sink);
     conns.push(conn);
