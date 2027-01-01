@@ -5,13 +5,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildTarget, rigBaseline, verifyTarget } from './build';
 import { checkRuntimeAssets } from './check';
 import { parseRigContract } from './gates/rigContract';
+import { encodeKtx2 } from './ktx';
 import type { RgbaImage } from './maps';
 import type { MapSlot } from './materials';
+import { createIO } from './optimise';
 import { snapshot } from './packTesting';
 import { testContract } from './rigTesting';
 import { type BuildEnvironment, PreflightError } from './scratch';
-import { MAPS, png, stage } from './stageTesting';
+import { MAPS, exportedDocument, png, stage } from './stageTesting';
 import { TARGETS, type Target, checksForTarget } from './targets';
+import { undetectedMutations } from './verify';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -40,24 +43,34 @@ vi.mock('./paths', async (importOriginal) => ({
   runtimeAssetsDir: sandbox.runtime,
 }));
 
-// `ktx` is not available in CI: a structurally valid KTX2 stands in for its output.
+// `ktx` is not available in CI: a structurally valid KTX2 stands in for its output, with a
+// truncated mip chain when FAKE_KTX_LEVELS says so.
 vi.mock('./ktx', async () => {
   const { SLOT_KTX, syntheticKtx2 } = await import('./packTesting');
   const { imageSha256 } = await import('./maps');
   return {
-    encodeKtx2: async (image: RgbaImage, slot: MapSlot) =>
+    encodeKtx2: vi.fn(async (image: RgbaImage, slot: MapSlot, _scratch: string) =>
       syntheticKtx2({
         ...SLOT_KTX[slot],
         width: image.width,
         height: image.height,
         salt: Number.parseInt(imageSha256(image).slice(0, 2), 16),
+        ...(process.env.FAKE_KTX_LEVELS ? { levels: Number(process.env.FAKE_KTX_LEVELS) } : {}),
       }),
+    ),
   };
+});
+
+// The real self-test, wrapped so that a test can make it report something.
+vi.mock('./verify', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./verify')>();
+  return { ...actual, undetectedMutations: vi.fn(actual.undetectedMutations) };
 });
 
 // Blender is not available in CI either: this script copies a prepared stage into `--out`, or
 // fails like Blender does, and can hand a different stage to every run after the first.
 const FAKE_BLENDER = `#!/bin/sh
+echo "$@" > "$FAKE_BLENDER_COUNTER.args"
 if [ -n "$FAKE_BLENDER_EXIT" ]; then
   echo "fake blender: failing on purpose" >&2
   exit "$FAKE_BLENDER_EXIT"
@@ -100,6 +113,8 @@ beforeAll(async () => {
   TARGETS[target.name] = target;
   await mkdir(path.join(sandbox.repo, 'assets/blender'), { recursive: true });
   await writeFile(path.join(sandbox.repo, target.rig), JSON.stringify(testContract));
+  // Not prettier's default indentation, so a rig written with the defaults is told apart.
+  await writeFile(path.join(sandbox.repo, '.prettierrc.json'), '{ "tabWidth": 4 }');
   await writeFile(sandbox.blender, FAKE_BLENDER);
   await chmod(sandbox.blender, 0o755);
 });
@@ -113,12 +128,16 @@ beforeEach(async () => {
   await mkdir(sandbox.scratch, { recursive: true });
   await rm(sandbox.runtime, { recursive: true, force: true });
   await rm(sandbox.counter, { force: true });
+  await rm(`${sandbox.counter}.args`, { force: true });
   await rm(sandbox.template, { recursive: true, force: true });
   await stage(sandbox.template);
   process.env.FAKE_BLENDER_STAGE = sandbox.template;
   process.env.FAKE_BLENDER_COUNTER = sandbox.counter;
   delete process.env.FAKE_BLENDER_EXIT;
   delete process.env.FAKE_BLENDER_STAGE_AFTER_FIRST;
+  delete process.env.FAKE_KTX_LEVELS;
+  vi.mocked(encodeKtx2).mockClear();
+  vi.mocked(undetectedMutations).mockClear();
 });
 
 afterEach(async () => {
@@ -176,7 +195,8 @@ describe('buildTarget', () => {
     expect(result.promoted).toBe(false);
     expect(result.manifest).toBeNull();
     expect(await snapshot(sandbox.runtime)).toEqual(before);
-    expect(existsSync(result.runDir)).toBe(true);
+    // It stopped at the optimiser: its output folder was never written.
+    expect((await readdir(result.runDir)).sort()).toEqual(['blender.log', 'stage']);
   });
 
   it('leaves the runtime folder alone when the folder a promotion would leave behind fails its checks', async () => {
@@ -189,6 +209,8 @@ describe('buildTarget', () => {
     expect(result.findings).toEqual(['stray.txt is on disk but not in the manifest (stray file)']);
     expect(result.promoted).toBe(false);
     expect(await snapshot(sandbox.runtime)).toEqual(before);
+    // The tree was assembled and judged, so it is there to look at.
+    expect((await readdir(result.runDir)).sort()).toEqual(['blender.log', 'out', 'stage', 'tree']);
   });
 
   it('stops when Blender fails, names its log, and promotes nothing', async () => {
@@ -203,11 +225,119 @@ describe('buildTarget', () => {
     expect(existsSync(sandbox.runtime)).toBe(false);
   });
 
-  it('stops before Blender runs when the scratch folder is missing', async () => {
-    const missing = { ...environment(), scratchDir: path.join(sandbox.root, 'not-mounted') };
+  it.each([
+    ['the scratch folder is missing', { scratchDir: path.join(sandbox.root, 'not-mounted') }],
+    ['Blender is not installed', { blenderBin: path.join(sandbox.root, 'no-blender') }],
+  ])('stops before Blender runs when %s', async (_problem, broken) => {
+    await expect(buildTarget(target, { ...environment(), ...broken }, options)).rejects.toThrow(
+      PreflightError,
+    );
+    expect(existsSync(`${sandbox.counter}.args`)).toBe(false);
+  });
 
-    await expect(buildTarget(target, missing, options)).rejects.toThrow(PreflightError);
-    expect(existsSync(sandbox.counter)).toBe(false);
+  it('runs the script of its target in a run folder named after it, and records the target in the manifest', async () => {
+    const result = await buildTarget(target, environment(), { promote: false, keep: true });
+
+    expect(path.dirname(result.runDir)).toBe(sandbox.scratch);
+    expect(path.basename(result.runDir)).toMatch(/^build-buildtest-/);
+    const args = (await readFile(`${sandbox.counter}.args`, 'utf8')).trim().split(' ');
+    expect(args[args.indexOf('-P') + 1]).toBe(path.join(sandbox.repo, target.script));
+    expect(args.slice(args.indexOf('--'))).toEqual([
+      '--',
+      '--out',
+      path.join(result.runDir, 'stage'),
+    ]);
+    expect(result.manifest!.packs['characters/fixture.gltf'].target).toBe('buildtest');
+  });
+
+  it('lets the texture encoder work in the run folder, on the scratch drive', async () => {
+    const result = await buildTarget(target, environment(), options);
+
+    const folders = vi.mocked(encodeKtx2).mock.calls.map((call) => call[2]);
+    expect(folders).toHaveLength(4);
+    expect(new Set(folders)).toEqual(new Set([result.runDir]));
+  });
+
+  it('builds to the checks of its target', async () => {
+    const demanding: Target = {
+      ...target,
+      checks: {
+        ...target.checks,
+        density: [{ material: /^mat_/, min: { lod0: 1e9, lod1: 1e9, lod2: 1e9 } }],
+      },
+    };
+
+    const result = await buildTarget(demanding, environment(), options);
+
+    expect(result.findings).toHaveLength(3);
+    for (const finding of result.findings) {
+      expect(finding).toMatch(/ px\/m is below the 1000000000 px\/m minimum for lod[012]$/);
+    }
+    expect(result.promoted).toBe(false);
+    expect(existsSync(sandbox.runtime)).toBe(false);
+  });
+
+  it('quantises texture coordinates to the precision of its target', async () => {
+    // A tiny u on the second vertex of every quad, whose decoded value shows the bits used.
+    const doc = exportedDocument();
+    for (const mesh of doc.getRoot().listMeshes()) {
+      for (const primitive of mesh.listPrimitives()) {
+        primitive
+          .getAttribute('TEXCOORD_0')
+          ?.setArray(new Float32Array([0, 0, 0.00137, 0, 0.00137, 0.00137, 0, 0.00137]));
+      }
+    }
+    await rm(sandbox.template, { recursive: true });
+    await stage(sandbox.template, { doc });
+    const coarse: Target = {
+      ...target,
+      name: 'buildtest-coarse',
+      quantiseTexcoord: 10,
+      checks: { ...target.checks, density: [] },
+    };
+    TARGETS[coarse.name] = coarse;
+
+    try {
+      const result = await buildTarget(coarse, environment(), { promote: false, keep: true });
+
+      expect(result.findings).toEqual([]);
+      const written = await (
+        await createIO()
+      ).read(path.join(result.tree, 'characters/fixture.gltf'));
+      const uv = written.getRoot().listMeshes()[0].listPrimitives()[0].getAttribute('TEXCOORD_0');
+      const error = Math.abs((uv?.getElement(1, [0, 0])[0] ?? Number.NaN) - 0.00137);
+      expect(error).toBeGreaterThan(3e-4);
+      expect(error).toBeLessThan(5e-4);
+    } finally {
+      delete TARGETS[coarse.name];
+    }
+  });
+
+  it('stops on a texture that the runtime checks refuse although the optimiser accepted the build', async () => {
+    process.env.FAKE_KTX_LEVELS = '1';
+
+    const result = await buildTarget(target, environment(), options);
+
+    expect(result.findings).toHaveLength(4);
+    for (const finding of result.findings) {
+      expect(finding).toMatch(
+        /^characters\/fixture\.gltf: tex\/[0-9a-f]{16}\.ktx2 has 1 mip levels \(header says 1\), expected the complete chain of 5$/,
+      );
+    }
+    expect(result.promoted).toBe(false);
+    expect(existsSync(sandbox.runtime)).toBe(false);
+    // It got as far as the optimiser's output and no further, which is what a reader of the folder sees.
+    expect((await readdir(result.runDir)).sort()).toEqual(['blender.log', 'out', 'stage']);
+  });
+
+  it('builds from its own sources alone when it does not promote, whatever the runtime folder holds', async () => {
+    await buildTarget(target, environment(), options);
+    await writeFile(path.join(sandbox.runtime, 'stray.txt'), 'not in the manifest');
+
+    const result = await buildTarget(target, environment(), { promote: false, keep: true });
+
+    expect(result.findings).toEqual([]);
+    expect(existsSync(path.join(result.tree, 'stray.txt'))).toBe(false);
   });
 });
 
@@ -235,6 +365,40 @@ describe('verifyTarget', () => {
     );
     expect(await readdir(sandbox.scratch)).toHaveLength(2);
   });
+
+  it('reports the findings of a build that fails a gate instead of comparing it, and keeps both run folders', async () => {
+    await stage(sandbox.secondTemplate, {
+      maps: { ...MAPS, 'maps/body_basecolor.png': png(() => [100, 100, 100]) },
+    });
+    process.env.FAKE_BLENDER_STAGE_AFTER_FIRST = sandbox.secondTemplate;
+
+    const findings = await verifyTarget(target, environment());
+
+    expect(findings).toEqual([
+      'material "mat_body": baseColor map is blank (standard deviation 0, at least 2 required)',
+    ]);
+    expect(await readdir(sandbox.scratch)).toHaveLength(2);
+  });
+
+  it('reports a damaged copy that the checker accepts, and keeps both run folders', async () => {
+    vi.mocked(undetectedMutations).mockResolvedValueOnce([
+      'flipping a byte of the buffer was not detected',
+    ]);
+
+    const findings = await verifyTarget(target, environment());
+
+    expect(findings).toEqual(['flipping a byte of the buffer was not detected']);
+    expect(await readdir(sandbox.scratch)).toHaveLength(2);
+    // It damages a copy of the first build's tree, judged by the same checker as a real build.
+    const [tree, folder, check] = vi.mocked(undetectedMutations).mock.calls[0];
+    expect(path.basename(tree)).toBe('tree');
+    expect(path.dirname(tree)).toBe(folder);
+    expect(await check(tree)).toEqual([]);
+    await writeFile(path.join(tree, 'stray.txt'), 'not in the manifest');
+    expect(await check(tree)).toEqual([
+      'stray.txt is on disk but not in the manifest (stray file)',
+    ]);
+  });
 });
 
 describe('rigBaseline', () => {
@@ -246,7 +410,18 @@ describe('rigBaseline', () => {
 
     const text = await readFile(file, 'utf8');
     expect(parseRigContract(JSON.parse(text))).toEqual(testContract);
-    expect(text).toContain('\n  "joints": [');
+    expect(text).toContain('\n    "joints": [');
+    expect(await readdir(sandbox.scratch)).toEqual([]);
+  });
+
+  it('leaves the committed rig alone and clears its run folder when the export is unusable', async () => {
+    const file = path.join(sandbox.repo, target.rig);
+    const before = await readFile(file, 'utf8');
+    await rm(path.join(sandbox.template, 'fixture.glb'));
+
+    await expect(rigBaseline(target, environment())).rejects.toThrow();
+
+    expect(await readFile(file, 'utf8')).toBe(before);
     expect(await readdir(sandbox.scratch)).toEqual([]);
   });
 });
