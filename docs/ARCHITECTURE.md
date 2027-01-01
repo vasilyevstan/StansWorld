@@ -99,7 +99,7 @@ Rules the modules enforce:
 characters, a `MoveValidator` per session and the checkpoint. It is driven only by calls:
 `connect(playerId, sink) -> Session`, `session.receive(frame)`, `session.disconnected()`,
 `room.advance(monotonicMs)` and `room.shutdown()`. The net layer (M2a-3d) owns the sockets and
-timers: it calls `advance` every tick and `disconnected()` after 45 s of silence. A `Sink` is
+timers: it calls `advance` every tick and `disconnected()` after 45 s of silence (the 45 s is a net-layer target, implemented and measured in 3d). A `Sink` is
 `{ send(frame), close() }`; a sink that throws on `send` is treated as a disconnect.
 
 - **Session outbox.** Every reply is a typed message queued on the session and encoded with the real
@@ -107,7 +107,15 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   backpressure (3c) replace `flush`, not the handlers.
 - **`advance(now)` order** (fixed): HELLO deadline (5 s), desync kick (5 s), idle and grace sleep
   (120 s, 15 s), checkpoint (5 s). Every boundary is `>=`. A value lower than an earlier one is
-  ignored (high-water mark); NaN, Infinity, negative and unsafe values throw `RoomError`.
+  clamped to it (high-water mark); invalid samples throw `ClockError` before any mutation (see the clock policy in PROTOCOL.md).
+- **Commit, then notify.** Transitions change all room and database state first; `Session.deliver`
+  (one flush step) is the only place a sink is called, and re-entrant calls are deferred until it ends.
+  3b attaches in `RoomListener`, which runs before delivery.
+- **Atomic wake and composition.** `store.wakeAtomic` retires the grace character and wakes the target in
+  one transaction; room maps change only after commit. `compose.ts` builds store, one shared `Limiters`,
+  app and room; `index.ts` only listens and handles signals.
+- **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
+  WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
 - **Sleep order.** Save position and `last_active_at`, state asleep; `RoomListener.onSleep` (the slot
   is still held); BYE and close the sink; free the slot.
 - **Seams for 3b.** `RoomListener` (`onAttach`, `onMove`, `onSleep`, `onProfile`, `onForget`) is

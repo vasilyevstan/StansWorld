@@ -18,7 +18,7 @@ client and the bandwidth gates that use it arrive in M2a-2 onwards.
 
 - `PROTOCOL_VERSION = 1`.
 - **Positions.** x and z are u16 steps of 1/64 m (1.5625 cm) over the 1,024 m island. Values clamp
-  at the ends; the interior error is at most 0.78 cm. See `quantise` and `dequantise`.
+  at the ends; the interior error is at most 0.78125 cm. See `quantise` and `dequantise`.
 - **Interest cells.** The island is a 16 by 16 grid of 64 m cells, so a cell is one byte:
   `cellIndex(x, z) = (x >> 12) | ((z >> 12) << 4)` on quantised coordinates.
 
@@ -160,7 +160,30 @@ limits, the session rules or whether a name or look is acceptable; the server do
 - **Checkpoint.** Every 5 s, one transaction for awake characters whose position, heading or
   `last_active_at` changed.
 
+- **Deadlines on entry.** `receive`, `disconnected` and every join first apply the due deadlines of
+  that session or character (HELLO 5 s, idle 120 s, grace end 15 s, all `>=`) with the sample the
+  operation uses. HELLO at 5,000 ms is refused, ACTIVE at exactly 120,000 ms is too late: the
+  character sleeps first and the frame is ignored.
+- **Grace rule.** While a character has no live socket its only sleep deadline is the grace end
+  (disconnect time + 15,000 ms). The 120 s idle deadline applies while a socket is attached and
+  counts from the preserved last activity; takeover or RESUME never resets it. A takeover after the
+  idle time has passed yields WELCOME, then BYE(asleep) at the next settle.
+- **Atomic wake.** Everything is validated first (owner, `isExpired`, version, busy, full, relocation),
+  then one transaction retires the player's other grace character and wakes the target. Any failure
+  rolls back, answers BYE(unavailable) and changes nothing.
+- **Clock policy.** One sample per operation: wall is an integer in [0, 2^48), monotonic is finite and
+  > = 0 and clamped to the high-water mark. An invalid sample makes `connect`, `receive` and `advance`
+  > throw `ClockError` before any mutation; `disconnected` and `shutdown` use the last good sample and
+  > never throw.
+- **Commit, then notify.** A transition finishes all state changes (database, SLEEP queued, slot freed
+  after it, maps, session terminal) before any sink callback runs. Sink calls happen in one flush
+  step; an exception from `send` or `close` is caught there and disconnects the session. A quiet
+  close discards the outbox. Calls made by a sink during the flush are queued and run after it.
+- **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.
+
 ## Targets for M2
+
+These are budgets to be measured in M2a-3b to 3d. None is measured by the room PR (3a).
 
 | Case                            | Budget     |
 | ------------------------------- | ---------- |
