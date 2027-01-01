@@ -21,6 +21,7 @@ import {
   testRecord,
   tinyChecks,
 } from './packTesting';
+import { makePipe, runWatched } from './pipeTesting';
 
 let root: string;
 beforeEach(async () => {
@@ -638,6 +639,19 @@ describe('assets:check around the runtime folder', () => {
       });
     });
 
+    it('leaves the choice to you for the two generations a promotion left between its two renames, which share one token', async () => {
+      await generation('assets.next-0a1b2c3d');
+      await generation('assets.previous-0a1b2c3d');
+      expect(await check()).toEqual({
+        findings: [
+          'assets is missing and 2 generations are left next to it ' +
+            '(assets.next-0a1b2c3d, assets.previous-0a1b2c3d); only one of them can be assets: ' +
+            'rename the one to keep and run assets:check, which then says which of the others ' +
+            'are safe to delete',
+        ],
+      });
+    });
+
     it('then judges the folder it was renamed to: "delete it" comes only when that one passes', async () => {
       await generation('assets.next-0a1b2c3d');
       await generation('assets.previous-aabbccdd');
@@ -713,7 +727,10 @@ describe('assets:check around the runtime folder', () => {
 
 describe('assets:check on an entry of the runtime folder that cannot be read', () => {
   const checksFor = async (target: string) => (target === 'tiny' ? tinyChecks : undefined);
-  /** What stands in the place of a file. Reading each one fails in its own way (EISDIR, ELOOP, ENOENT). */
+  /**
+   * What stands in the place of a file. Reading each one fails in its own way (EISDIR, ELOOP,
+   * ENOENT), except a named pipe, which does not fail: it waits for a writer.
+   */
   const replacements: Record<string, (file: string, folder: string) => Promise<void>> = {
     'a folder': async (file) => {
       await rm(file);
@@ -731,10 +748,14 @@ describe('assets:check on an entry of the runtime folder that cannot be read', (
       await rm(file);
       await symlink(path.join(root, 'nowhere'), file);
     },
+    'a named pipe': async (file) => {
+      await rm(file);
+      await makePipe(file);
+    },
   };
 
   it.each(Object.keys(replacements))(
-    'reports %s in the place of each file of a pack as a finding that names it, never as an exception',
+    'reports %s in the place of each file of a pack as a finding that names it, never as an exception, and never waits for it',
     async (kind) => {
       const sample = await makeCheckablePack(path.join(root, 'sample'));
       const committed = await commitPack(sample, testRecord(sample));
@@ -746,10 +767,14 @@ describe('assets:check on an entry of the runtime folder that cannot be read', (
         const folder = path.join(root, `case-${index}`);
         const pack = await makeCheckablePack(folder);
         await commitPack(pack, testRecord(pack));
-        await replacements[kind](path.join(folder, name), folder);
+        const file = path.join(folder, name);
+        await replacements[kind](file, folder);
         try {
-          const { findings } = await checkRuntimeAssets(folder, checksFor);
-          if (!findings.some((finding) => finding.includes(name))) {
+          const { result, waited } = await runWatched(file, () =>
+            checkRuntimeAssets(folder, checksFor),
+          );
+          if (waited) failures.push(`${name}: the check waited for something to open it`);
+          else if (!result.findings.some((finding) => finding.includes(name))) {
             failures.push(`${name}: no finding names it`);
           }
         } catch (error) {
@@ -758,5 +783,21 @@ describe('assets:check on an entry of the runtime folder that cannot be read', (
       }
       expect(failures).toEqual([]);
     },
+    60_000,
   );
+
+  it('says what a named pipe is when it stands where the manifest should be, and does not wait for it', async () => {
+    const folder = path.join(root, 'assets');
+    const pack = await makeCheckablePack(folder);
+    await commitPack(pack, testRecord(pack));
+    const manifest = path.join(folder, MANIFEST_NAME);
+    await rm(manifest);
+    await makePipe(manifest);
+    expect(await runWatched(manifest, () => checkRuntimeAssets(folder, checksFor))).toEqual({
+      result: {
+        findings: ['manifest.json cannot be read (it is a named pipe, not a regular file)'],
+      },
+      waited: false,
+    });
+  }, 20_000);
 });

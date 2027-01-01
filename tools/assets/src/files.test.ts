@@ -13,6 +13,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diskReader, listFiles, readInside, replaceFile } from './files';
 import { MaterialsError } from './materials';
+import { makePipe, runWatched } from './pipeTesting';
 
 // The order in which a disk reports a folder is the disk's business, so a test can reverse it;
 // a test can also watch or fail a rename.
@@ -60,6 +61,44 @@ describe('diskReader', () => {
 
   it('raises every other error instead of calling the file missing', async () => {
     await expect(diskReader(root)('a')).rejects.toMatchObject({ code: 'EISDIR' });
+  });
+
+  it('reads through a link to a regular file, as it always did (control)', async () => {
+    expect(new TextDecoder().decode((await diskReader(root)('link-to-file'))!)).toBe('inside');
+  });
+});
+
+describe('diskReader and a named pipe', () => {
+  let place = '';
+  beforeEach(async () => {
+    place = await mkdtemp(path.join(os.tmpdir(), 'sw-pipe-'));
+    await makePipe(path.join(place, 'pipe'));
+    await symlink('pipe', path.join(place, 'via-link'));
+    await writeFile(path.join(place, 'plain.bin'), 'plain');
+  });
+  afterEach(async () => {
+    await rm(place, { recursive: true, force: true });
+  });
+
+  // Opening a named pipe to read it waits for a writer: a reader that does not look first waits for ever.
+  it.each(['pipe', 'via-link'])(
+    'refuses %s by name instead of waiting for a writer',
+    async (name) => {
+      const outcome = await runWatched(path.join(place, 'pipe'), () =>
+        diskReader(place)(name).then(
+          () => 'read it',
+          (error: Error) => error.message,
+        ),
+      );
+      expect(outcome).toEqual({ result: 'it is a named pipe, not a regular file', waited: false });
+    },
+    20_000,
+  );
+
+  it('reads a regular file next to it, and still answers null for one that is missing (control)', async () => {
+    const read = diskReader(place);
+    expect(new TextDecoder().decode((await read('plain.bin'))!)).toBe('plain');
+    expect(await read('missing.bin')).toBeNull();
   });
 });
 

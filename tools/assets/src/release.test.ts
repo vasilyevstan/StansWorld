@@ -35,6 +35,7 @@ import {
   testRecord,
   tinyChecks,
 } from './packTesting';
+import { makePipe, runWatched } from './pipeTesting';
 import {
   ReleaseError,
   type RuntimeFolder,
@@ -589,6 +590,48 @@ describe('a runtime folder that cannot be listed', () => {
     const { findings } = await checkRuntimeAssets(at('assets'), checksFor);
     expect(findings).toContain(`the folder cannot be listed (${refusal})`);
     expect(findings).toContain(`${pack.textures.orm} is in the manifest but missing on disk`);
+  });
+
+  it('still judges what the manifest says about itself: a file no pack uses is named next to the listing failure', async () => {
+    const { manifest } = await commitTo(at('assets'), 'characters/test.gltf');
+    const extra = new TextEncoder().encode('listed, present, used by no pack');
+    await writeFile(at('assets', 'characters/extra.bin'), extra);
+    const widened = {
+      ...manifest,
+      files: {
+        ...manifest.files,
+        'characters/extra.bin': { bytes: extra.length, sha256: sha256Hex(extra) },
+      },
+    };
+    await writeFile(at('assets', 'manifest.json'), serialiseManifest(widened));
+    await refuseToList(at('assets'));
+    const { findings } = await checkRuntimeAssets(at('assets'), checksFor);
+    expect(findings).toContain(`the folder cannot be listed (${refusal})`);
+    expect(findings).toContain('characters/extra.bin is not used by any pack');
+  });
+});
+
+describe('a named pipe in the place of the manifest of a runtime folder', () => {
+  beforeEach(async () => {
+    await mkdir(at('assets'));
+    await makePipe(at('assets', 'manifest.json'));
+  });
+
+  it('is refused by readManifest by name, not waited for', async () => {
+    const outcome = await runWatched(at('assets', 'manifest.json'), () =>
+      readManifest(at('assets')).then(
+        () => 'read it',
+        (error: Error) => error.message,
+      ),
+    );
+    expect(outcome).toEqual({ result: 'it is a named pipe, not a regular file', waited: false });
+  }, 20_000);
+
+  it('is refused before a build reads the base, as an entry that is not a regular file (control)', async () => {
+    const built = await build(at('out'));
+    const refused = assemble(built, at('out'), at('tree'), at('assets'));
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow('entries that are not regular files (manifest.json)');
   });
 });
 

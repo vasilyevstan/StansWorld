@@ -28,6 +28,7 @@ import {
 } from './manifest';
 import { sha256Hex } from './maps';
 import { type TestPack, commitPack, makeCheckablePack, testRecord } from './packTesting';
+import { makePipe, runWatched } from './pipeTesting';
 
 let root: string;
 beforeEach(async () => {
@@ -547,6 +548,20 @@ describe('verifyFiles (the hash chain)', () => {
       'characters/test.bin is not a regular file',
     ]);
   });
+
+  it('reports a listed file that is a named pipe both as unreadable and as not a regular file, without waiting for it', async () => {
+    const { manifest } = await committed();
+    const file = path.join(root, 'characters/test.bin');
+    await rm(file);
+    await makePipe(file);
+    expect(await runWatched(file, () => verifyFiles(root, manifest))).toEqual({
+      result: [
+        'characters/test.bin cannot be read (it is a named pipe, not a regular file)',
+        'characters/test.bin is not a regular file',
+      ],
+      waited: false,
+    });
+  }, 20_000);
 
   it('notices a texture that is not named after its content hash', async () => {
     const { manifest, pack } = await committed();
