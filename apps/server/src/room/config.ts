@@ -27,7 +27,9 @@ export const ROOM_DEFAULTS = {
 } as const;
 
 // The most operations one outermost call may run: the one it made plus what sinks and hooks asked
-// for meanwhile. It only stops a sink that re-enters the room forever.
+// for meanwhile. It only stops a sink that re-enters the room forever. It bounds executed work per
+// outermost call, not the length of the queue: what one callback queues is bounded by that callback,
+// and the room cannot defend against a sink that floods inside its own callback.
 export const MAX_CHAINED_OPERATIONS = 1000;
 function positive(name: string, value: number): number {
   if (!Number.isFinite(value) || value <= 0) {

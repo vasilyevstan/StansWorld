@@ -59,9 +59,11 @@ interface Sample {
 }
 
 // A public call waiting its turn. `sample` is undefined for calls that use no clock (forget).
+// `dropped` runs instead of `run` when the chain cap discards the job (only connect sets it).
 interface Job {
   sample: Sample | undefined;
   run: () => void;
+  dropped?: () => void;
 }
 
 // Every deadline saturates at the end of the representable clock, so none can lie beyond what any
@@ -110,8 +112,16 @@ export class Room implements RoomCore, SessionHost {
     this.roomWorld = createRoomWorld(options.world, options.capsule);
     this.nameFilter = options.nameFilter ?? createNameFilter();
     this.limiters = options.limiters ?? createLimiters();
-    this.listener = options.listener ?? {};
-    this.log = options.log ?? console.log;
+    this.listener = this.guarded(options.listener ?? {});
+    const log = options.log ?? console.log;
+    // A logger that throws is dropped silently: logging can never affect the room.
+    this.log = (message) => {
+      try {
+        log(message);
+      } catch {
+        // nothing to report it to
+      }
+    };
     this.slots = new Array<AwakeCharacter | undefined>(this.config.maxAwake).fill(undefined);
     const first = this.ingress();
     this.cur = first;
@@ -125,6 +135,24 @@ export class Room implements RoomCore, SessionHost {
     if (!Number.isInteger(worldEpochMs) || worldEpochMs < 0 || worldEpochMs > U48_MAX) {
       throw new RoomError('bad_config', `world epoch ${worldEpochMs} is not a u48`);
     }
+  }
+
+  // Observers (listener hooks) can never interrupt a transition or a flush: an error in one is
+  // logged and swallowed.
+  private guarded(listener: RoomListener): RoomListener {
+    const wrapped: Record<string, unknown> = {};
+    for (const name of ['onAttach', 'onMove', 'onSleep', 'onProfile', 'onForget'] as const) {
+      const hook = listener[name] as ((...args: unknown[]) => void) | undefined;
+      if (!hook) continue;
+      wrapped[name] = (...args: unknown[]) => {
+        try {
+          hook.apply(listener, args);
+        } catch (error) {
+          this.log(`room: listener ${name} failed: ${String(error)}`);
+        }
+      };
+    }
+    return wrapped as RoomListener;
   }
 
   get worldHash(): number {
@@ -175,7 +203,7 @@ export class Room implements RoomCore, SessionHost {
       throw new ClockError(`monotonic clock returned ${reading}, not a finite time`);
     }
     const sample = { wall, mono: Math.max(reading, nowMs ?? 0) };
-    this.lastGood = sample;
+    this.lastGood = { wall, mono: reading };
     return sample;
   }
 
@@ -205,8 +233,8 @@ export class Room implements RoomCore, SessionHost {
   // followed by its delivery. The cap is checked before an operation starts: at the cap the rest of
   // the queue is dropped and the outermost call throws after the last flush. The outermost call
   // rethrows its own operation's error; a queued operation's error is logged.
-  private submit(sample: Sample | undefined, run: () => void): void {
-    this.queue.push({ sample, run });
+  private submit(sample: Sample | undefined, run: () => void, dropped?: () => void): void {
+    this.queue.push({ sample, run, dropped });
     if (this.draining) return;
     this.draining = true;
     let own: { error: unknown } | undefined;
@@ -216,6 +244,7 @@ export class Room implements RoomCore, SessionHost {
       for (let job = this.queue.shift(); job; job = this.queue.shift()) {
         if (executed >= MAX_CHAINED_OPERATIONS) {
           capped = true;
+          this.dropQueued(job);
           break;
         }
         executed += 1;
@@ -229,8 +258,9 @@ export class Room implements RoomCore, SessionHost {
         } catch (error) {
           if (executed === 1) own = { error };
           else this.log(`room: a queued operation failed: ${String(error)}`);
+        } finally {
+          this.deliverAll();
         }
-        this.deliverAll();
       }
     } finally {
       this.queue.length = 0;
@@ -243,6 +273,18 @@ export class Room implements RoomCore, SessionHost {
         'reentry_limit',
         `more than ${MAX_CHAINED_OPERATIONS} chained operations`,
       );
+    }
+  }
+
+  // The cap discards the rest of the queue. A dropped connect was never registered: it becomes a
+  // terminal session whose sink is closed once (it sent nothing), like any other, before the queue
+  // is cleared. A close callback may queue more connects; they are disposed the same way.
+  private dropQueued(first: Job): void {
+    let batch = [first, ...this.queue.splice(0)];
+    for (let round = 0; batch.length > 0 && round < MAX_SETTLE_PASSES; round++) {
+      for (const job of batch) job.dropped?.();
+      this.deliverAll();
+      batch = this.queue.splice(0);
     }
   }
 
@@ -274,11 +316,18 @@ export class Room implements RoomCore, SessionHost {
     const at = this.ingress();
     const id = Uint8Array.from(playerId);
     const session = new Session(this, sink, id, playerKey(id));
-    this.submit(at, () => {
-      session.register(this.cur.mono);
-      this.sessions.add(session);
-      if (this.stopped) this.end(session, ByeReason.restart);
-    });
+    this.submit(
+      at,
+      () => {
+        session.register(this.cur.mono);
+        this.sessions.add(session);
+        if (this.stopped) this.end(session, ByeReason.restart);
+      },
+      () => {
+        session.terminate('quiet');
+        this.sessions.add(session);
+      },
+    );
     return session;
   }
 
@@ -291,6 +340,8 @@ export class Room implements RoomCore, SessionHost {
 
   private frame(session: Session, frame: unknown): void {
     if (session.state === 'closed') return;
+    // A due deadline wins over whatever the frame holds, malformed or not.
+    if (this.applyDue(session)) return;
     let messages: ClientMessage[];
     try {
       if (!(frame instanceof Uint8Array))
