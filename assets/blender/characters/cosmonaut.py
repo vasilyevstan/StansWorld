@@ -205,6 +205,7 @@ LEGACY_BOOT = False  # True rebuilds the 1b471ef lod2 boot (pointed cone ends): 
 LEGACY_DECALS = False  # True puts the flag and patches back under the pack straps (1b471ef): the decal gate's control
 LEGACY_CARDS = False  # True leaves the strand cards where 1b471ef put them (up to 9 mm off the hair shell): the card gate's control
 LEGACY_ROOTS = False  # True anchors each card by its vertex nearest the shell (1a1d71c: root edge up to 14.7 mm off): the card gate's control
+LEGACY_CAP1A = False  # True rebuilds the 1a1d71c lod1 hair cap (45/192/0 skin pixels in the back region): the hair cover control
 
 
 def roll_blocks(shape, first, origin, axis, s, degrees=None):
@@ -703,7 +704,7 @@ def build_hair_cap(out, b, cropped):
     if b.level <= 1 and not LEGACY_HAIRCAP:
         # an 8-sided shell's facets sit inside its corner radius; widen the corners so the facets stay outside the skull
         pts[:, :2] /= math.cos(math.pi / 8)
-        pts[:, :2] *= b.pick(1, 1, 1, 1.13)
+        pts[:, :2] *= b.pick(1, 1, 1 if LEGACY_CAP1A else 1.08, 1.13)
         pts[:, :2] *= 1.0 + b.pick(0, 0, 0.16, 0.6) * np.clip(-pts[:, 2] / 0.6, 0.0, 1.0)[:, None]  # and the long lower chords: bulge the lower rings
     t.set_points(head_deform(HAIR_C + pts * HAIR_R * k))
     sh.merge(t)
@@ -749,6 +750,32 @@ def root_cards(cards, shell):
     cards.set_points(pts)
 
 
+def snap_roots(cards, shell):
+    """Move both root vertices of every card onto the hair shell; the offset fades to zero towards the tip."""
+    from lib import card_gate as cg
+    pts = cards.points().copy()
+    samples = cg.surface_samples(shell.points(), shell.faces)
+    for comp in cg.components(len(pts), cards.faces):
+        members = set(int(c) for c in comp)
+        roots = [(i, j) for i, j in cards.roots if i in members and j in members]
+        if len(roots) != 1:
+            continue
+        i, j = roots[0]
+        offs = []
+        for r in (i, j):
+            offs.append(samples[np.argmin(np.linalg.norm(samples - pts[r], axis=1))] - pts[r])
+        mid = (pts[i] + pts[j]) / 2
+        reach = max(np.linalg.norm(pts[comp] - mid, axis=1).max(), 1e-9)
+        edge = pts[j] - pts[i]
+        new = pts.copy()
+        for v in comp:
+            s = float(np.clip(np.dot(pts[v] - pts[i], edge) / max(np.dot(edge, edge), 1e-12), 0.0, 1.0))
+            w = max(0.0, 1.0 - np.linalg.norm(pts[v] - (pts[i] + edge * s)) / reach)
+            new[v] = pts[v] + ((1 - s) * offs[0] + s * offs[1]) * w
+        pts = new
+    cards.set_points(pts)
+
+
 def build_hair(b):
     out = Parts('hair_03_short', b.band)
     build_hair_cap(out, b, cropped=False)
@@ -759,6 +786,9 @@ def build_hair(b):
         if b.level >= 2 and not LEGACY_CARDS:
             root_cards(shape, out.main)
         clamp_to_dome(shape)
+        if b.level >= 2 and not LEGACY_CARDS and not LEGACY_ROOTS:
+            snap_roots(shape, out.main)
+            clamp_to_dome(shape)
     clamp_to_dome(out.main)  # the cards baked into the main mesh at the coarse bands
     return out
 
@@ -1129,7 +1159,7 @@ def hair_cover_report(bands=ALL_BANDS):
     the bare head must have a region; the 1b471ef lod1/lod2 hair cap must fail the same test."""
     from lib import hair_cover_gate as hc
     from lib import body_gate as bg
-    global LEGACY_HAIRCAP
+    global LEGACY_HAIRCAP, LEGACY_CAP1A
     hc.negative_controls()
     z_min = float(HEAD_C[2]) - 0.07  # above the scalloped nape hairline, where bare skin is legitimate
 
@@ -1157,6 +1187,14 @@ def hair_cover_report(bands=ALL_BANDS):
                 LEGACY_HAIRCAP = False
             print('HAIR_COVER_CONTROL 1b471ef', band, 'visible_px(180/140/220)=' + '/'.join(map(str, old)), 'FAILS' if hc.check(band, old, bare) else 'PASSES')
             assert hc.check(band, old, bare), f'the 1b471ef hair cap passes the hair cover gate at {band}'
+    if 'lod1' in bands:
+        LEGACY_CAP1A = True
+        try:
+            old, bare = measure('lod1')
+        finally:
+            LEGACY_CAP1A = False
+        print('HAIR_COVER_CONTROL 1a1d71c lod1 visible_px(180/140/220)=' + '/'.join(map(str, old)), 'FAILS' if hc.check('lod1', old, bare) else 'PASSES')
+        assert hc.check('lod1', old, bare), 'the 1a1d71c lod1 hair cap passes the hair cover gate'
 
 
 def card_report(bands=('lodH', 'lod0')):
@@ -1210,7 +1248,7 @@ def decal_report(bands=('lodH', 'lod0')):
     top_node = 'top_01_cosmonaut_suit'
     for band in bands:
         f = fraction(band)
-        print('DECAL_GATE', band, 'visible_from_front(flag,patch)=' + '/'.join(f'{v:.3f}' for v in f), 'ok' if not dg.check(band, f) else 'FAIL')
+        print('DECAL_GATE', band, 'visible_from_front(pieces)=' + '/'.join(f'{v:.3f}' for v in f), 'ok' if not dg.check(band, f) else 'FAIL')
         dg.enforce(band, f)
     LEGACY_DECALS = True
     try:

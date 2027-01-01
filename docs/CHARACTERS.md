@@ -180,19 +180,26 @@ Details per band (what survives; the rest is a known item for M1e):
   antenna, straps, flyaways; the face is painted.
 - `lod2`: baked: dome rim, hair cards. Everything else above is dropped. Mapping the colour blocks onto the
   lod1/lod2 UVs needs new UV islands per band: the experiment cost 44 atlas rows (1,932 of 2,048, 83.4 % fill, against
-  1,888 and 79.8 %), so it was reverted under the no-new-atlas-rows rule and the drop is a known item for M1e.
+  1,888 and 79.7 %), so it was reverted under the no-new-atlas-rows rule and the drop is a known item for M1e.
 
 M1e budget note: spare triangles are 3,058 / 106 / 82 / 2 (lodH / lod0 / lod1 / lod2) and will move. A second opaque
 submission on top of the current three would break the hero and lod0 budget; the browser merging into three
 submissions and the 2 (lod1) / 1 (lod2) submission limits still need M1d evidence.
 
 Hair cover gate (`HAIR_COVER`): region is the back hemisphere of the head, i.e. head-skin faces behind the ear plane
-(y > 0.07 m) and above the nape (z ≥ head centre − 0.07 m), seen from the back and ±40°. No skin pixel may show
-there at any band (measured 0 / 0 / 0 / 0; the 1b471ef lod1 and lod2 hair gave 721 and 5,821). Ears, temples and the
-face legitimately show skin and are outside the region. Further Blender-side gates with negative controls:
-`BOOT_GATE` (lod1/lod2 flat sole: footprint at z = 12 mm at least 80 % of the boot length and 95 mm wide),
-`DECAL_GATE` (flag and patch at least 90 % visible from the front at lodH and lod0), `CARD_ROOT` (every strand
-card within 4 mm of the hair shell; measured 0.0 mm, the 1b471ef cards 8.6 and 9.5 mm), and the lod1 hands are in
+(y > 0.07 m) and above the nape (z ≥ head centre − 0.07 m), clipped at the planes, seen from the back and ±40°; the
+whole head skin is what the hair must hide. No skin pixel may show there at any band (measured 0 / 0 / 0 per view at
+all four bands; the 1b471ef lod1 and lod2 hair gave 1,218/1,600/688 and 5,199/4,687/3,604, the 1a1d71c lod1 cap
+45/192/0). The gate also fails when the bare head has fewer than 9,300 region pixels in any view (80 % of the
+measured minimum, 11,666 px at lod2 at 140°), so an empty region cannot pass. Ears, temples and the face
+legitimately show skin and are outside the region. Further Blender-side gates with negative controls:
+`BOOT_GATE` (lod1/lod2 flat sole of each boot, left and right: footprint at z = 12 mm at least 80 % of the boot
+length and 95 mm wide; a missing or flipper-shaped right boot fails),
+`DECAL_GATE` (the chest flag and the patches are judged one piece at a time: exactly two pieces, each at least
+90 % visible from the front at lodH and lod0; a strap hiding one piece gives 100 % / 0 % and fails), `CARD_ROOT` (the
+t = 0 root edge of every strand card and flyaway, both root vertices against the hair shell sampled every 1 mm, within
+4 mm; measured 0.49 mm at lodH and 0.78 mm at lod0, the 1a1d71c cards 20.7 and 20.6 mm, the 1b471ef cards 20.1 and
+20.5 mm; the count of cards must match), and the lod1 hands are in
 `HAND_GATE`.
 
 Blender-side look gates run in every build (each with a negative control): `HAND_GATE` (a 24-azimuth turntable: the
@@ -212,11 +219,13 @@ at M1e.
   `review_lod0_backhead_after.png`). The locks-plus-alpha-strand-cards approach is re-judged in M1c-3 (hair
   catalogue).
 - Front view at 8 m: the mitt tapers to a point (`sheets/s9/review_handsfront_after.png`).
+- The dark tufts under the dome at lod1 and lod2 are the baked `hair_03_short__cards`; the dome-accent drop
+  (see the atlas note above) stays for M1e.
 
 Triangles exclude the `hair_03_short_cropped` node (used under helmets). Pack triangles are 36,942 / 11,894 /
 3,918 / 998 (Blender counts before welding: 37,314 / 11,954 / 3,930 / 1,002).
-Pack: 13 files, 2,441,597 bytes (glTF 248,956, bin 575,440, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
-Height 1.2000 m bare, 1.2620 m dome shell apex, 1.2625 m composition. Atlas page 2048² painted at 776 px/m, 79.8 %
+Pack: 13 files, 2,441,661 bytes (glTF 248,956, bin 575,504, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
+Height 1.2000 m bare, 1.2620 m dome shell apex, 1.2625 m composition. Atlas page 2048² painted at 776 px/m, 79.7 %
 of the page used
 (1,888 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
 or a lower density (2048² at 768 px/m holds about 7.1 m² of surface). Glass 512², 25 % used; hair 512², 1.4 %.
