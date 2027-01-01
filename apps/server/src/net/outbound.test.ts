@@ -92,6 +92,55 @@ describe('tick framing', () => {
     for (let i = 0; i < count + 1; i++) over.push(one);
     expect(over.flush(0).frames).toHaveLength(2);
   });
+  it('whole messages summing to exactly 65,535 bytes are one frame, to 65,536 two frames split between messages', () => {
+    // FORGET is 3 bytes and an empty CELL 4 bytes: with big CELLs they make up any total.
+    const forget = (id: number): ServerMessage => ({ type: 'FORGET', id, reason: 0 });
+    const empty = (cell: number): ServerMessage => ({
+      type: 'CELL',
+      cell,
+      overflow: 0,
+      sleepers: [],
+    });
+    const sized = (total: number): ServerMessage[] => {
+      const cell = bigCell(0);
+      const messages: ServerMessage[] = [];
+      let left = total;
+      while (left > 2 * frameOf(cell).length) {
+        messages.push(cell);
+        left -= frameOf(cell).length;
+      }
+      const fillers = left % 3;
+      for (let i = 0; i < fillers; i++) {
+        messages.push(empty(i));
+        left -= 4;
+      }
+      while (left > 0) {
+        messages.push(forget(1));
+        left -= 3;
+      }
+      return messages;
+    };
+    const drained = (messages: ServerMessage[]) => {
+      const out = new Outbound();
+      for (const m of messages) out.push(frameOf(m));
+      expect(out.flush(SOFT).frames).toEqual([]); // held: the reader is congested
+      return out.flush(0).frames;
+    };
+    const exact = sized(SERVER_FRAME_MAX_BYTES);
+    expect(exact.reduce((sum, m) => sum + frameOf(m).length, 0)).toBe(SERVER_FRAME_MAX_BYTES);
+    const one = drained(exact);
+    expect(one).toHaveLength(1);
+    expect(one[0].length).toBe(SERVER_FRAME_MAX_BYTES);
+    expect(decodeAll(one)).toEqual(exact);
+
+    const over = sized(SERVER_FRAME_MAX_BYTES + 1);
+    expect(over.reduce((sum, m) => sum + frameOf(m).length, 0)).toBe(SERVER_FRAME_MAX_BYTES + 1);
+    const two = drained(over);
+    expect(two).toHaveLength(2);
+    for (const f of two) expect(f.length).toBeLessThanOrEqual(SERVER_FRAME_MAX_BYTES);
+    expect(two[0].length + two[1].length).toBe(SERVER_FRAME_MAX_BYTES + 1);
+    expect(decodeAll(two)).toEqual(over);
+  });
 });
 
 describe('backpressure', () => {

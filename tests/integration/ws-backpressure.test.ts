@@ -108,4 +108,19 @@ describe('a reader that stalls', { timeout: 90_000 }, () => {
     expect(sawHeld).toBe(true);
     expect(fx.app.net.inspect().filter((s) => s.owner === a.ids[0])).toEqual([]);
   });
+
+  it('an oversize client frame on a backed-up socket still ends with close code 1009, not 1006', async () => {
+    const a = await fx.player('Stalled');
+    const ca = await fx.connect(a.client);
+    await join(ca, a.ids[0]);
+    const infoA = () => fx.app.net.inspect().find((s) => s.owner === a.ids[0])!;
+    await stall(ca, infoA, SOFT);
+    ca.sendRaw(new Uint8Array(257));
+    await fx.wait(() => fx.logs.some((l) => l.includes('socket error')), 'the server to refuse it');
+    ca.socket.resume();
+    await fx.wait(() => ca.closed, 'the close');
+    expect(ca.closeCode).toBe(1009);
+    await fx.wait(() => fx.app.room.registeredSessions.size === 0, 'the session to end');
+    await fx.wait(() => fx.app.net.inspect().length === 0, 'the entry to go');
+  });
 });

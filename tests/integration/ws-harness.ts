@@ -136,7 +136,12 @@ export interface WsFixture {
 }
 
 export async function startWs(
-  options: { maxAwake?: number; ttlMs?: number; dbPath?: string } = {},
+  options: {
+    maxAwake?: number;
+    ttlMs?: number;
+    dbPath?: string;
+    log?: (message: string) => void;
+  } = {},
 ): Promise<WsFixture> {
   const tmp = makeTempDir('ws-');
   const clock = new TestClock();
@@ -152,7 +157,10 @@ export async function startWs(
     dbPath: options.dbPath ?? tmp.file('stansworld.sqlite'),
     purgeScheduler: { every: () => ({ stop: () => undefined }) },
     netScheduler: sched,
-    log: (m) => logs.push(m),
+    log: (m) => {
+      logs.push(m);
+      options.log?.(m);
+    },
   });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const port = (app.server.address() as AddressInfo).port;

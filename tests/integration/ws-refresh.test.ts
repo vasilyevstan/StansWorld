@@ -100,7 +100,12 @@ describe('the HTTP API tells the room about every character write', () => {
     expect([...second.appearance]).toEqual([...Buffer.from(lookCode(9), 'base64url')]);
 
     for (let i = 0; i < 3; i++) fx.tick();
-    await fx.wait(() => true);
+    // A PING and its PONG share the TCP stream with every earlier frame: once the PONG is here,
+    // no further PROFILE can still be on its way.
+    const pongs = () => all(c, 'PONG').length;
+    const before = pongs();
+    c.send({ type: 'PING', t: 7 });
+    await fx.until(() => pongs() > before, 'the PONG');
     expect(all(c, 'PROFILE')).toHaveLength(2);
   });
 
