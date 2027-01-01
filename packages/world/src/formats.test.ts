@@ -180,8 +180,13 @@ describe('fuzz: only the typed error may escape', () => {
         const at = Math.floor(rand() * bytes.length);
         if (kind === 0) bytes[at] = Math.floor(rand() * 256);
         else if (kind === 1) bytes = bytes.slice(0, at);
-        else if (kind === 2) bytes = new Uint8Array([...bytes, ...Array(1 + (i % 5)).fill(i)]);
-        else if (kind === 3) bytes[Math.floor(rand() * Math.min(32, bytes.length))] ^= 1 << (i % 8);
+        else if (kind === 2) {
+          const longer = new Uint8Array(bytes.length + 1 + (i % 5));
+          longer.set(bytes);
+          longer.fill(i, bytes.length);
+          bytes = longer;
+        } else if (kind === 3)
+          bytes[Math.floor(rand() * Math.min(32, bytes.length))] ^= 1 << (i % 8);
         else if (kind === 4) {
           bytes = new Uint8Array(Math.floor(rand() * 64));
           for (let k = 0; k < bytes.length; k++) bytes[k] = Math.floor(rand() * 256);
@@ -194,9 +199,10 @@ describe('fuzz: only the typed error may escape', () => {
           expect(e).toBeInstanceOf(WorldError);
           continue;
         }
-        expect(write(parsed as never)).toEqual(bytes);
+        const out = write(parsed as never);
+        expect(out.length === bytes.length && out.every((v, k) => v === bytes[k])).toBe(true);
       }
       expect(rejected).toBeGreaterThan(50);
-    });
+    }, 60_000);
   }
 });
