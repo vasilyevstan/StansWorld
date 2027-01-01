@@ -1,7 +1,7 @@
 # Characters
 
-Status: name validation and the catalogue data exist in `packages/characters`. The appearance codec
-and validator arrive in M2; the art in M1, M3 and M5.
+Status: name validation, the name filter, the catalogue loader and the appearance codec and
+validator exist in `packages/characters`; the art arrives in M1, M3 and M5.
 
 ## Names
 
@@ -11,10 +11,25 @@ and validator arrive in M2; the art in M1, M3 and M5.
 - 2 to 16 Unicode code points **and** at most 32 UTF-8 bytes, so a name in any alphabet fits if it is
   short enough (16 ASCII letters pass; 11 three-byte letters do not).
 - Letters, digits, spaces, hyphens and apostrophes. A name starts with a letter or digit, and
-  combining marks are allowed only directly after a letter or digit.
+  combining marks are allowed only directly after a letter, digit or mark. After NFKC, control,
+  format and default-ignorable code points (zero-width, bidi marks, joiners, variation selectors,
+  the combining grapheme joiner) are refused.
 - No repeated spaces; they are refused, not collapsed.
 
 The server applies a blocklist on top, and names are not unique.
+
+`createNameFilter(words = DEFAULT_BLOCKLIST)` returns `{ isBlocked(name), validate(raw) }`.
+`validate` runs `validateName` first (its problems win) and then the blocklist, answering
+`{ ok: false, problem: 'blocked' }`. Both the name and each word are folded with `foldName`: NFKC,
+lower case, accents stripped, Latin-extended (ı ø đ ł ß æ), Cyrillic and Greek lookalikes and
+leetspeak mapped to Latin letters (`@` to a, `0` to o, `1` and `!` to i, `$` and `5` to s and so
+on), everything that is not a Unicode letter or digit removed (so Hebrew, Cyrillic and other
+non-Latin entries keep their letters and match), and repeated letters collapsed. A name is blocked
+when its folded form
+contains a folded word, so `4DM-1N` and `aaadmin` match `admin`. The default list
+(`packages/characters/src/blocklist.ts`: impersonation words and a few mild profanities) is a
+**seed**, not a moderation policy; substring matching also catches innocent names that contain a
+word, so extend and prune it as real names show up.
 
 ## Archetypes (design)
 
@@ -31,6 +46,35 @@ append-only and `0` means none.
 The **appearance code** is exactly 24 bytes: byte 0 is the version (bits 1 to 7) and the body
 (bit 0); bytes 1 to 4 are archetype, skin, haircut and hair colour; bytes 5 to 11 are the seven
 clothing slots; bytes 12 to 18 are their colourways; bytes 19 to 23 are reserved and must be zero.
+
+### Appearance API (`packages/characters`)
+
+- `loadCatalog()` returns the typed, validated bundled `catalog.json` (`loadCatalog(json)` or
+  `parseCatalog(json)` validate any value). A problem throws `CatalogError` with the path of the
+  offending entry (`catalog.items.headwear[1].hairMode: ...`). It checks the structure, ids 1 to
+  255 ascending and unique, rgb values, node names `<slot>_<id>_<name>` and their uniqueness, region
+  and haircut references, `hairMode` on headwear only, `unsupportedHaircuts` on headwear only, the
+  v1 optional-slot map (top, bottom and shoes required; outerwear, headwear, back and accessory
+  optional), the required Small Cosmonaut fallback (archetype id 1), and that every archetype preset is a valid
+  appearance in both bodies.
+- `Appearance` is an object with `version`, `body` (`'male'` or `'female'`), `archetype`, `skin`,
+  `haircut`, `hairColour`, and `slots` and `colourways` keyed by slot name. `encodeAppearance`
+  writes the 24 bytes (version 1; bit 0 is 0 for male and 1 for female). The male Small Cosmonaut
+  preset is `020103030301010001010100010100120107000000000000` (golden in `appearance.test.ts`),
+  and the female body differs only in the first byte (`03`). `decodeAppearance(catalog, bytes)` is
+  the public decoder: it unpacks and validates, so `ok` never means an unknown version or id
+  (the structural unpacker is private; `validateAppearance` is an alias).
+- `validateAppearance(catalog, bytes)` returns `{ ok: true, appearance }` or
+  `{ ok: false, reason, detail }`. The stable reasons, checked in this order: `length`, `reserved`,
+  `version`, `body`, `archetype`, `skin` (it must belong to the archetype's `skinFamily`),
+  `haircut`, `hair_colour`, `slot` (unknown id, or 0 in a required slot), `colourway` (unknown, 0 on
+  a filled slot, or not 0 on an empty one), `hair_mode` (cropped headwear needs a haircut with a
+  `cropped` node) and `unsupported_haircut`. `validateAppearanceFields` applies the same rules to an
+  `Appearance` object, for the wardrobe draft.
+- `archetypePreset(catalog, archetypeId, body)` returns a valid appearance.
+  `renderableAppearance(catalog, bytes)` is what to draw for a stored value: itself when valid,
+  otherwise its archetype's preset in the same body, or the Small Cosmonaut (archetype 1) when the
+  archetype is unknown.
 
 ## Catalogue (`packages/characters/catalog.json`)
 
@@ -60,12 +104,15 @@ Rules that the validator and the asset gates enforce:
 - Headwear declares a `hairMode`. With `full` the haircut's `full` node is shown (the glass dome
   leaves hair visible), with `cropped` the haircut must provide a `cropped` node, and with `hidden`
   no hair is shown. Headwear with `sleepBand: true` carries the "SLEEPING" text band.
-- Optional `unsupportedHaircuts` on headwear lists extra design exclusions, and `intersections`
+- Optional `unsupportedHaircuts` (headwear only; the loader rejects it elsewhere) lists extra
+  design exclusions, and `intersections`
   lists the overlaps the fit gate must tolerate, for example `{ "with": "haircut:6", "maxMm": 30 }`
   for a ponytail that leaves through a helmet's rear opening. Any other penetration beyond 2 mm
   fails the fit gate.
 
 Today the catalogue holds what M1 models: the Small Cosmonaut with four haircuts (bald, short,
-ponytail, afro), the suit, boots and backpack, a long coat and a field helmet. The last two exist
+ponytail, afro), the suit, boots and backpack, a long coat and a field helmet. Bald has a distinct
+`hair_01_bald_cropped` node, so it is valid under the field helmet; the afro has no cropped node
+and stays refused there. The last two exist
 for the three hard fit pairs (tall afro with the dome, ponytail with a helmet, coat with a
 backpack); M3 and M5 append the rest.

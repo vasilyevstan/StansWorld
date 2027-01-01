@@ -1,8 +1,8 @@
 # Protocol
 
-Status: the constants, position quantisation and interest-cell helpers exist in
-`packages/protocol`. The message set, session rules and bandwidth gates are written here as M2
-implements and tests them.
+Status: the codec in `packages/protocol` (M2a-1) encodes and decodes every message in both
+directions, with the constants, position quantisation and interest-cell helpers. The server, the
+client and the bandwidth gates that use it arrive in M2a-2 onwards.
 
 ## Principles
 
@@ -21,6 +21,115 @@ implements and tests them.
   at the ends; the interior error is at most 0.78 cm. See `quantise` and `dequantise`.
 - **Interest cells.** The island is a 16 by 16 grid of 64 m cells, so a cell is one byte:
   `cellIndex(x, z) = (x >> 12) | ((z >> 12) << 4)` on quantised coordinates.
+
+## Wire format (implemented)
+
+Everything is little-endian. A WebSocket binary frame is a concatenation of whole messages
+(`opcode u8` followed by the record); there is no length prefix, so every record is
+self-delimiting. Client frames are at most 256 bytes; server frames at most 65,535. An empty
+frame is an error. `decodeClientFrame` and `decodeServerFrame` return the messages in order;
+`decodeClientMessage` and `decodeServerMessage` decode exactly one message and reject trailing
+bytes. Encoders take the same typed messages (`encodeClientFrame`, `encodeServerFrame`,
+`encodeClientMessage`, `encodeServerMessage`) and refuse out-of-range fields.
+
+**Varints** (ids, revisions, CELL overflow): base-128, 7 bits per byte low group first, the high
+bit means "more". Values are 0 to 2^28 - 1 in 1 to 4 bytes. A fifth byte, an overlong form (a
+last byte of zero after a continuation, such as `80 00`) and a truncated varint are rejected.
+The canonical form is the only form the encoder writes.
+
+**Fixed fields.** x and z are u16 (1/64 m steps), heading is u8, `epoch` and `server time` are u48
+(a JS number; below 2^53), `seed`, `worldHash` and `t` are u32. The `state` byte has the motion in
+bits 0 to 2 (0 idle, 1 walk, 2 run, 3 wade, 4 jump, 5 fall, 6 lie) and bits 3 to 7 reserved:
+any set bit, or motion 7, is rejected. Names travel as `length u8` plus UTF-8, at most 32 bytes
+(PROFILE 2 to 32; a complete RENAME of 0 to 32 bytes decodes, because the 2-code-point minimum
+belongs to the shared name validator and is answered with REJECT(name)), decoded with a fatal
+UTF-8 decoder; encoders also refuse ill-formed UTF-16 and empty frames. Decoded appearance codes
+are copies, never views of the input frame. The appearance code is 24 raw bytes whose reserved
+bytes 19
+to 23 must be zero (the catalogue rules live in `packages/characters`).
+
+### Opcodes
+
+One numbering per direction; 0 and 14 to 239 are unknown, 240 to 255 are reserved; both close
+the connection.
+
+| Client to server | Op  | Server to client | Op  |
+| ---------------- | --- | ---------------- | --- |
+| HELLO            | 1   | WELCOME          | 1   |
+| RESUME           | 2   | CELL             | 2   |
+| MOVE             | 3   | CELL_DROP        | 3   |
+| HEARTBEAT        | 4   | ENTER            | 4   |
+| ACTIVE           | 5   | LEAVE            | 5   |
+| SLEEP            | 6   | UPDATE           | 6   |
+| APPEARANCE       | 7   | SLEEP            | 7   |
+| RENAME           | 8   | FORGET           | 8   |
+| PROFILE_REQ      | 9   | PROFILE          | 9   |
+| PING             | 10  | CORRECT          | 10  |
+|                  |     | REJECT           | 11  |
+|                  |     | PONG             | 12  |
+|                  |     | BYE              | 13  |
+
+Reasons: BYE 0 asleep, 1 busy, 2 full, 3 restart, 4 version, 5 unavailable, 6 kicked; FORGET
+0 woke, 1 expired, 2 deleted; REJECT 0 name, 1 catalog, 2 rate; LEAVE 0 (left your area of
+interest; the only value v1 sends). Other values are rejected. HELLO, RESUME and WELCOME carry the
+version byte through unchecked: a mismatch is answered with BYE(version), not a decode error.
+
+### Payload sizes, as implemented (bytes including the opcode)
+
+| Message     | Min | Max  | Layout after the opcode                                                                              |
+| ----------- | --- | ---- | ---------------------------------------------------------------------------------------------------- |
+| HELLO       | 3   | 6    | version u8, id varint                                                                                |
+| RESUME      | 3   | 6    | version u8, id varint                                                                                |
+| MOVE        | 7   | 7    | x u16, z u16, heading u8, state u8                                                                   |
+| HEARTBEAT   | 1   | 1    | -                                                                                                    |
+| ACTIVE      | 1   | 1    | -                                                                                                    |
+| SLEEP (C)   | 1   | 1    | -                                                                                                    |
+| APPEARANCE  | 25  | 25   | code 24 B                                                                                            |
+| RENAME      | 2   | 34   | length u8, UTF-8 0 to 32 B (the name validator enforces 2 code points)                               |
+| PROFILE_REQ | 2   | 194  | count u8 (at most 48), count ids: `2 + n` to `2 + 4n`                                                |
+| PING        | 5   | 5    | t u32                                                                                                |
+| WELCOME     | 29  | 29   | version, slot, epoch u48, time u48, seed u32, hash u32, spawn x z heading, tick rate                 |
+| CELL        | 4   | 631  | cell u8, count u8 (at most 48), overflow varint; 7 to 13 B per sleeper (id, x, z, heading, revision) |
+| CELL_DROP   | 2   | 2    | cell u8                                                                                              |
+| ENTER       | 10  | 16   | slot u8, id varint, x, z, heading, state, revision varint                                            |
+| LEAVE       | 3   | 3    | slot u8, reason u8                                                                                   |
+| UPDATE      | 3   | 1788 | count u8, tick u8, count times (slot, x, z, heading, state): `3 + 7n`                                |
+| SLEEP (S)   | 7   | 7    | slot u8, x, z, heading                                                                               |
+| FORGET      | 3   | 6    | id varint, reason u8                                                                                 |
+| PROFILE     | 30  | 66   | id varint, revision varint, name length u8 + UTF-8, appearance 24 B                                  |
+| CORRECT     | 6   | 6    | x, z, heading                                                                                        |
+| REJECT      | 2   | 2    | reason u8                                                                                            |
+| PONG        | 11  | 11   | t u32, server time u48                                                                               |
+| BYE         | 2   | 2    | reason u8                                                                                            |
+
+`codec.test.ts` computes every row from real encodes at best-case and worst-case varints.
+
+### Helpers
+
+- `serverTick(serverTimeMs)`: `floor(serverTimeMs / 100)`, the current tick from the WELCOME or
+  PONG synchronised clock.
+- `unwrapTick(referenceTick, tickByte)`: the UPDATE `tick` is the server tick modulo 256. The
+  reference is the current synchronised server tick, never the previous stamp, so a late join or
+  an idle gap over 12.8 s still resolves. The result is the value congruent to the stamp nearest
+  the reference; an exact half turn (distance 128) resolves forward.
+- `wireBytes(direction, payloadLength)`: payload plus WebSocket framing for the bandwidth gates.
+  Server frames add 2 bytes, or 4 from 126 bytes; client frames add the 4-byte mask (6 bytes) and,
+  like any WebSocket frame, the same 2 extended-length bytes from 126 bytes (8). Payloads are 0 to
+  65,535.
+- Constants: tick rate 10 Hz, the reasons above, the cell cap K = 48, the PROFILE_REQ cap 48, the
+  name limits (2 to 32 bytes on the wire), the 256-byte client frame cap and the rate limits
+  (`RATE_LIMITS`: MOVE 20/s with burst 40, APPEARANCE 4/s, PROFILE_REQ 4/s; `RENAME_INTERVAL_MS`
+  10,000).
+
+### What the decoder enforces
+
+Every failure is a `ProtocolError` with a stable `code`, and nothing else can escape:
+`truncated`, `trailing_bytes`, `empty_frame`, `frame_too_large`, `unknown_opcode`,
+`reserved_opcode`, `varint_too_long`, `varint_noncanonical`, `reserved_state`,
+`reserved_appearance`, `bad_count`, `bad_length`, `bad_utf8`, `bad_reason`, and `bad_value`
+(encoder only: a field outside its range). Counts are checked before anything is read, so hostile
+input cannot allocate more than its own length. It is not the decoder's job to check the rate
+limits, the session rules or whether a name or look is acceptable; the server does.
 
 ## Targets for M2
 

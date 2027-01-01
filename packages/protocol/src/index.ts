@@ -24,3 +24,7 @@ export function dequantise(step: number): number {
 export function cellIndex(x: number, z: number): number {
   return (x >> 12) | ((z >> 12) << 4);
 }
+
+export * from './constants';
+export * from './codec';
+export * from './wire';
