@@ -252,7 +252,8 @@ limits, the session rules or whether a name or look is acceptable; the server do
 
 - One WebSocket per session at `/ws`; client frames are binary, at most 256 B (a text frame or a
   longer frame closes the socket). The server sends one binary frame per tick and socket, only when
-  it has something to say; a frame is at most 65,535 B.
+  it has something to say; a frame is at most 65,535 B. Exception: when one tick's messages exceed
+  that, they are split between whole messages into several frames (a message is never cut).
 - A socket silent for 45 s (no binary frame) is terminated. A socket whose unsent bytes pass 16 KiB
   gets position updates as the latest position per slot after the drain, lifecycle records first;
   past 256 KiB pending it is terminated.

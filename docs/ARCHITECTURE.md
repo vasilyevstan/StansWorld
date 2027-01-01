@@ -238,10 +238,14 @@ timers: it calls `advance` every tick (10 Hz) and `disconnected()` for a socket 
 - **Upgrade.** Refused before any WebSocket, with no socket created: 503 once `stop()` ran, 404 for
   another path, 403 for an Origin outside `allowedOrigins` (a missing one too), 401 for a cookie
   that is absent, malformed or unknown (identity.ts; there is no `?player=`). On accept:
-  `room.connect(playerId, sink)`.
+  `room.connect(playerId, sink)`. Faults are contained: a throwing player lookup answers 500 (before
+  the 101); a throwing `room.connect` after the 101 closes that socket (1011), removes its entry and
+  is logged; neither reaches the process.
 - **Input.** Binary frames go to `session.receive`; a text frame closes the socket (1003), a frame
-  over 256 B closes it (1009), a frame the room refuses ends as a closed socket. A close or error
-  becomes `session.disconnected()`; the 15 s grace is the room's.
+  over 256 B closes it (1009, also when the server's send side is backed up: the close frame `ws`
+  queued is written and a 2 s fallback terminates a client that never reads), a frame the room
+  refuses ends as a closed socket. A close or error becomes `session.disconnected()` (once); the 15 s
+  grace is the room's.
 - **Timers.** One 10 Hz task (injectable `Scheduler`, like the purge) runs: the 45 s silence rule (a
   socket with no binary frame for `>= 45 s` is terminated and reported), `room.advance(monotonic)`
   (which also fires the 5 s HELLO deadline), then one frame per socket.
@@ -255,11 +259,13 @@ timers: it calls `advance` every tick (10 Hz) and `disconnected()` for a socket 
   and SLEEP of a slot drop its dirty entry. Above 256 KiB of `bufferedAmount` plus held bytes the
   socket is terminated and treated as a disconnect.
 - **Closing.** `sink.close()` sends what is owed (held records and the BYE, no held positions) and
-  then closes the socket. `compose().stop()` refuses admissions, runs `room.shutdown()` (BYE(restart),
-  sleepers saved), closes every socket (terminating one that does not answer in 2 s), then the
-  HTTP server and the store; a second call returns the first call's result.
+  then closes the socket; if that write throws the socket is terminated, never left open.
+  `compose().stop()` refuses admissions, runs `room.shutdown()` (BYE(restart), sleepers saved),
+  closes every socket (terminating one that does not answer in 2 s), then the HTTP server and the
+  store. Stop always finishes its cleanup: sockets, HTTP and store are released even when the save
+  throws, and the original error is then rejected; a second call returns the first call's result.
 - **HTTP wiring.** `onCharacterChanged` calls `room.refreshSleeper(id)` after a successful POST,
-  PATCH or DELETE of a character (a failing listener is logged, never an error answer).
+  PATCH or DELETE of a character (a failing listener, or a failing logger, is never an error answer).
 
 ## Toolchain
 
