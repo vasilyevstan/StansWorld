@@ -181,6 +181,21 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   values, it only makes them impractical: creation is limited to 1 per minute sustained and
   appearance edits to 4 per second, so one character needs about 2 years of continuous editing
   (2^28 / 4 per s = 67 million s) to reach a revision past the limit; rename alone is 1 per 10 s.
+- **Presence (3b-2).** Awake players see each other through `room/presence.ts`, wired between the
+  room's own hooks and the user's listener (own, presence, user), so a listener that throws can
+  neither change nor observe the order. ENTER goes both ways when two awake players come within 2
+  cells (5x5) of each other (on wake, and on a cell change), in ascending slot order, after the
+  WELCOME and CELLs of that operation. LEAVE(0, aoi) is sent only for leaving the area: beyond 3
+  cells, never for a disconnect. A disconnect keeps the player in the world for the grace period;
+  when it ends SLEEP is queued for every viewer that knows the slot (with its last position), and
+  only after that is the slot freed, so a reused slot always shows SLEEP, then ENTER. A takeover
+  resets what that socket knows and resends ENTER to it alone. UPDATE is sent only from `advance`,
+  one frame per viewer per tick with every mover whose x, z, heading or state changed (latest
+  state, ascending slot), stamped with the wall-clock tick modulo 256; nothing is sent when nothing
+  changed. A mover with no accepted MOVE for 500 ms is shown with state 0 (idle) once, and the next
+  MOVE shows its motion again; the movement validator is never touched. A row whose id or
+  revision cannot be encoded is never announced (logged once per id). Backpressure, tick framing
+  and the 256 KiB rule are 3c; profiles (PROFILE, size gates) are 3b-3.
 - **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
   WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
 - **Sleep order** (commit, then notify). Save position and `last_active_at`, state asleep; queue SLEEP

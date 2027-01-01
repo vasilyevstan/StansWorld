@@ -228,6 +228,11 @@ limits, the session rules or whether a name or look is acceptable; the server do
   record as last sent until the purge. An id or revision beyond 2^28-1 (or a fractional one) is
   left out of listings. A takeover of a character in its grace period gets the full AOI again.
 - **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.
+- **Presence (3b-2).** ENTER (both ways) when two awake players are within 2 cells; LEAVE(0) only
+  when one is beyond 3 cells (never for a disconnect: the player stays during the grace period,
+  then SLEEP is sent and only after it is queued is the slot reused). UPDATE: one frame per viewer
+  per server tick, only changed movers, ascending slot, `tick` = server tick mod 256; a mover with
+  no MOVE for 500 ms is shown with state 0 once. A takeover resends ENTER to the new socket only.
 
 ## Targets for M2
 

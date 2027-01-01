@@ -39,7 +39,10 @@ interface Conn {
   player: number;
   closes: number;
   byeSeen: boolean;
+  known: Set<number>;
 }
+
+const seen = { ENTER: 0, LEAVE: 0, SLEEP: 0, UPDATE: 0 };
 
 let fx: Fixture | undefined;
 afterEach(() => {
@@ -176,9 +179,30 @@ function run(seed: number): string | undefined {
     }
   };
 
+  // The world stream of one client must be self-consistent: ENTER only for a slot it does not know,
+  // and LEAVE, SLEEP and UPDATE only for one it does.
+  const presenceStream = (conn: Conn, messages: ServerMessage[]): void => {
+    for (const m of messages) {
+      if (m.type === 'ENTER' || m.type === 'LEAVE' || m.type === 'SLEEP' || m.type === 'UPDATE') {
+        seen[m.type] += 1;
+      }
+      if (m.type === 'ENTER') {
+        if (conn.known.has(m.slot)) fail(`ENTER for slot ${m.slot} that the client already knows`);
+        conn.known.add(m.slot);
+      } else if (m.type === 'LEAVE' || m.type === 'SLEEP') {
+        if (!conn.known.delete(m.slot)) fail(`${m.type} for slot ${m.slot} the client never saw`);
+      } else if (m.type === 'UPDATE') {
+        for (const mover of m.movers) {
+          if (!conn.known.has(mover.slot))
+            fail(`UPDATE for slot ${mover.slot} the client never saw`);
+        }
+      }
+    }
+  };
+
   const connect = (forPlayer?: number): Conn => {
     const player = forPlayer ?? 1 + Math.floor(rng() * PLAYERS);
-    const conn = { player, closes: 0, byeSeen: false } as Conn;
+    const conn = { player, closes: 0, byeSeen: false, known: new Set<number>() } as Conn;
     // Callbacks only record evidence: nothing here may throw into the sink, whose catch would hide it.
     const record = (check: () => void): void => {
       try {
@@ -200,6 +224,7 @@ function run(seed: number): string | undefined {
             if (conn.session && conn.session.state !== 'closed')
               fail('BYE delivered by a session that is not closed');
           }
+          presenceStream(conn, messages);
           agree();
           if (conn.session?.state === 'closed' && conn.session.character) {
             fail('a terminal session still holds its character when its sink is called');
@@ -358,5 +383,8 @@ describe('seeded invariants: real SQLite, real codec, sinks that re-enter the ro
   it(`${SEEDS} seeds of ${STEPS} steps keep every invariant`, () => {
     for (let seed = 1; seed <= SEEDS; seed++) expect(run(seed)).toBeUndefined();
     expect(refreshCalls).toBeGreaterThan(0);
+    expect(seen.ENTER).toBeGreaterThan(0);
+    expect(seen.UPDATE).toBeGreaterThan(0);
+    expect(seen.SLEEP).toBeGreaterThan(0);
   }, 60_000);
 });

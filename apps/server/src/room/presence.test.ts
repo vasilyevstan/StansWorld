@@ -413,3 +413,29 @@ describe('SLEEP', () => {
     ]);
   });
 });
+
+describe('an unencodable revision (a poisoned row)', () => {
+  it('is never announced, logged once per id, and never stops a neighbour', () => {
+    const logs: string[] = [];
+    presence = new Presence({
+      store: fx.store,
+      mono: () => mono,
+      wall: () => wall,
+      log: (m) => logs.push(m),
+    });
+    const a = player(1, centre(8, 8).x, centre(8, 8).z);
+    const b = player(2, centre(8, 8).x + 1, centre(8, 8).z);
+    join(a);
+    presence.profile(a.character, 268435456);
+    expect(() => join(b)).not.toThrow();
+    expect(b.take()).toEqual([]);
+    const c = player(3, centre(8, 8).x + 2, centre(8, 8).z);
+    join(c);
+    expect(c.take().map((m) => (m as { slot: number }).slot)).toEqual([1]);
+    expect(logs).toHaveLength(1);
+    presence.profile(a.character, 1.5);
+    const d = player(4, centre(8, 8).x + 3, centre(8, 8).z);
+    expect(() => join(d)).not.toThrow();
+    expect(logs).toHaveLength(1);
+  });
+});
