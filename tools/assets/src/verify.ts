@@ -9,8 +9,8 @@ export function compareBuilds(first: Manifest, second: Manifest): string[] {
   const findings: string[] = [];
   const names = new Set([...Object.keys(first.files), ...Object.keys(second.files)]);
   for (const file of [...names].sort()) {
-    const a = first.files[file];
-    const b = second.files[file];
+    const a = Object.hasOwn(first.files, file) ? first.files[file] : undefined;
+    const b = Object.hasOwn(second.files, file) ? second.files[file] : undefined;
     if (!a) findings.push(`${file} exists only in the second build`);
     else if (!b) findings.push(`${file} exists only in the first build`);
     else if (a.sha256 !== b.sha256)
