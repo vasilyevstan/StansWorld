@@ -59,6 +59,17 @@ export function gcInside(
     .reduce((sum, entry) => sum + entry.duration, 0);
 }
 
+// The n slowest ticks with their index modulo 50 (the 5 s checkpoint falls on a multiple of 50 ticks).
+export function slowestTicks(
+  samples: readonly number[],
+  n = 8,
+): { index: number; mod50: number; ms: number }[] {
+  return samples
+    .map((ms, index) => ({ index, mod50: index % 50, ms }))
+    .sort((a, b) => b.ms - a.ms)
+    .slice(0, n);
+}
+
 export function p50(samples: readonly number[]): number {
   const sorted = [...samples].sort((a, b) => a - b);
   return sorted[Math.ceil(0.5 * sorted.length) - 1];

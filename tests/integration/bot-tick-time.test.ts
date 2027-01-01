@@ -8,6 +8,7 @@ import {
   p50,
   p99,
   quietMachine,
+  slowestTicks,
   tickTimeFailures,
   TICK_P99_MS,
   WARMUP_TICKS,
@@ -68,6 +69,20 @@ describe('tick time gate', () => {
       results.push(
         `run ${attempt}: p99 ${p99(samples).toFixed(3)} ms, load ${at.toFixed(2)}, ${describeTicks(samples, advance, gc)}`,
       );
+      if (process.env.TICKGATE_JSON) {
+        const flush = samples.map((total, i) => total - (advance[i] ?? 0));
+        console.log(
+          `TICKGATE ${JSON.stringify({
+            attempt,
+            load: at,
+            whole: { p50: p50(samples), p99: p99(samples) },
+            advance: { p50: p50(advance), p99: p99(advance) },
+            flush: { p50: p50(flush), p99: p99(flush) },
+            passed: failures.length === 0,
+            slowest: slowestTicks(samples),
+          })}`,
+        );
+      }
       if (failures.length === 0) break;
     }
     console.log(
@@ -122,6 +137,14 @@ describe('tick time gate', () => {
     ];
     expect(gcInside(entries, 10, 12)).toBe(6);
     expect(gcInside(entries, 20, 30)).toBe(0);
+  });
+
+  it('lists the slowest ticks with their index modulo 50', () => {
+    const samples = Array.from({ length: 120 }, (_, i) => (i === 99 ? 9 : i === 101 ? 7 : 1));
+    expect(slowestTicks(samples, 2)).toEqual([
+      { index: 99, mod50: 49, ms: 9 },
+      { index: 101, mod50: 1, ms: 7 },
+    ]);
   });
 
   it('records the GC pause that falls inside a tick', async () => {
