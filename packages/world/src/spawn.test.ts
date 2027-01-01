@@ -256,6 +256,13 @@ describe('worldHash', () => {
     }
   });
 
+  it('pins the fixture hashes (they changed once, when decks stopped being baked into nav)', () => {
+    const a = createTestWorld('a');
+    const b = createTestWorld('b');
+    expect(worldHash(a.terrain, a.decks, a.nav)).toBe(1959417345);
+    expect(worldHash(b.terrain, b.decks, b.nav)).toBe(4060547659);
+  });
+
   it('differs between the fixture variants and when a byte moves between parts', () => {
     const b = createTestWorld('b');
     const h = worldHash(terrain, decks, nav);

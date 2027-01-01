@@ -1,3 +1,4 @@
+import { WorldError } from './errors';
 import { buildNav, type Blocker } from './nav';
 import {
   heightsToTerrain,
@@ -49,8 +50,10 @@ const VARIANTS = {
 // Deterministic 1024 m fixture: flat ground, a water strip whose shore ramps from wade depth to
 // deep water, a wall of blocked cells, a jetty reaching part way across the strip, and the capsule.
 export function createTestWorld(variant: TestWorldVariant): TestWorld {
-  const v = VARIANTS[variant as TestWorldVariant];
-  if (!v) throw new RangeError(`unknown test world variant ${String(variant)}`);
+  if (variant !== 'a' && variant !== 'b') {
+    throw new WorldError('bad_argument', `unknown test world variant ${String(variant)}`);
+  }
+  const v = VARIANTS[variant];
   const [z0, z1] = v.waterZ;
   const heights = new Float64Array(TERRAIN_SIZE * TERRAIN_SIZE);
   for (let j = 0; j < TERRAIN_SIZE; j++) {

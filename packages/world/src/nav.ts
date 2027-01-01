@@ -40,6 +40,9 @@ export function buildNav(
   ) {
     throw new WorldError('bad_argument', 'nav parameters must be finite');
   }
+  if (maxSlope < 0 || maxSlope > MAX_SLOPE_DEG || wadeDepth < 0 || wadeDepth > WADE_DEPTH_M) {
+    throw new WorldError('bad_argument', 'nav overrides may only be stricter than the plan limits');
+  }
   const nav = new Uint8Array(NAV_SIZE * NAV_SIZE);
   const half = NAV_CELL_M / 2;
   for (let row = 0; row < NAV_SIZE; row++) {

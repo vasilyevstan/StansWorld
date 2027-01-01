@@ -175,6 +175,25 @@ describe('deck sampling', () => {
   });
 });
 
+describe('buildNav parameter limits', () => {
+  const terrain = heightsToTerrain(grid(() => 50));
+  it('rejects overrides looser than the plan limits and stricter or equal ones pass', () => {
+    const base = { waterLevel: 0 };
+    for (const p of [
+      { ...base, maxSlopeDeg: 35.01 },
+      { ...base, maxSlopeDeg: 90 },
+      { ...base, maxSlopeDeg: -1 },
+      { ...base, wadeDepth: 0.51 },
+      { ...base, wadeDepth: 3 },
+      { ...base, wadeDepth: -0.1 },
+    ]) {
+      expect(() => buildNav(terrain, [], p), JSON.stringify(p)).toThrow(WorldError);
+    }
+    expect(() => buildNav(terrain, [], { ...base, maxSlopeDeg: 35, wadeDepth: 0.5 })).not.toThrow();
+    expect(() => buildNav(terrain, [], { ...base, maxSlopeDeg: 20, wadeDepth: 0.2 })).not.toThrow();
+  });
+});
+
 describe('buildNav', () => {
   const opts = { waterLevel: 0 };
   const cell = (nav: Uint8Array, x: number, z: number) =>
@@ -252,7 +271,12 @@ describe('createTestWorld', () => {
     expect(same(a.nav, b.nav)).toBe(false);
     expect(a.capsule).not.toEqual(b.capsule);
     expect(a.nav.length).toBe(256 * 1024);
-    expect(() => createTestWorld('c' as never)).toThrow(RangeError);
+  });
+
+  it('accepts only the variants a and b', () => {
+    for (const bad of ['c', 'toString', '__proto__', 'constructor', '', undefined, 1] as never[]) {
+      expect(() => createTestWorld(bad), String(bad)).toThrow(WorldError);
+    }
   });
 
   it('has flat ground, deep water, a wall, a jetty and a blocked capsule footprint', () => {
