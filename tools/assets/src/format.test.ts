@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { NodeIO } from '@gltf-transform/core';
 import {
   KHR_DF_MODEL_RGBSDA,
   KHR_DF_TRANSFER_UNSPECIFIED,
@@ -670,6 +671,20 @@ describe('G11 runtime packs', () => {
         /^characters\/test\.gltf: the glTF loader cannot read this pack \(.+\)$/,
       );
       expect(result.json).toBeNull();
+    });
+
+    it('is a finding even when the loader gives no message', async () => {
+      const pack = await makePack(root);
+      const readJSON = vi.spyOn(NodeIO.prototype, 'readJSON').mockRejectedValueOnce(new Error(''));
+      try {
+        const result = await check(pack);
+        expect(result.findings).toEqual([
+          'characters/test.gltf: the glTF loader cannot read this pack ()',
+        ]);
+        expect(result.json).toBeNull();
+      } finally {
+        readJSON.mockRestore();
+      }
     });
 
     it('is not asked about a pack that already has findings: they are reported alone', async () => {
