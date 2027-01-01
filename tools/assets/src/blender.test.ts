@@ -1,9 +1,17 @@
+import { type WriteStream, createWriteStream } from 'node:fs';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Writable } from 'node:stream';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runBlender } from './blender';
 import type { BuildEnvironment } from './scratch';
+
+// One case gives the log a sink that is slow to take what it is given.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, createWriteStream: vi.fn(actual.createWriteStream) };
+});
 
 // Blender is not installed in CI: these scripts stand in for it and do what one case needs.
 let dir = '';
@@ -69,12 +77,22 @@ describe('runBlender', () => {
     expect(log).toContain('to stderr');
   });
 
-  it('has written all of the output when it returns', async () => {
-    const environment = await fakeBlender(`head -c 3000000 /dev/zero | tr '\\0' x`);
+  it('has written all of the output when it returns, however slowly the log takes it', async () => {
+    const written: string[] = [];
+    const slow = new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        setTimeout(() => {
+          written.push(chunk.toString());
+          done();
+        }, 50);
+      },
+    });
+    vi.mocked(createWriteStream).mockReturnValueOnce(slow as unknown as WriteStream);
+    const environment = await fakeBlender('echo "first line"');
 
     await runBlender(environment, { script: 'build.py', args: [], logPath: logOf() });
 
-    expect((await readFile(logOf())).length).toBe(3_000_000);
+    expect(written.join('')).toBe('first line\n');
   });
 
   it('fails, naming the signal and the log, when the process is stopped by a signal and has no exit code', async () => {
