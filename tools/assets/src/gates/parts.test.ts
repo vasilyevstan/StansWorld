@@ -74,4 +74,45 @@ describe('G3 catalog and node match', () => {
     find(json, 'Parts').name = 'Stuff';
     expect(checkParts(json, config)).toEqual(['expected one "Parts" node, found 0']);
   });
+
+  it('fails when there are two Parts nodes', () => {
+    const json = build();
+    json.nodes!.push({ name: 'Parts' });
+    expect(checkParts(json, config)).toEqual([
+      'node name "Parts" is used 2 times',
+      'expected one "Parts" node, found 2',
+    ]);
+  });
+
+  it('fails when Parts itself is moved', () => {
+    const json = build();
+    find(json, 'Parts').translation = [0, 1, 0];
+    expect(checkParts(json, config)).toEqual(['"Parts" has a non-identity transform']);
+  });
+
+  it('fails on a node under a part that is not one of its LOD children', () => {
+    const json = build();
+    json.nodes!.push({ name: 'body_lod3' });
+    find(json, 'body').children!.push(json.nodes!.length - 1);
+    expect(checkParts(json, config)).toEqual(['unexpected node "body_lod3" under "body"']);
+  });
+
+  it('calls a LOD child hidden when any axis of its scale is zero', () => {
+    const json = build();
+    find(json, 'top_01_cosmonaut_suit_lod1').scale = [1, 0, 1];
+    expect(checkParts(json, config)).toEqual([
+      '"top_01_cosmonaut_suit_lod1" is hidden (zero scale)',
+    ]);
+  });
+
+  it('reports an orphan once and does not judge what is inside it', () => {
+    const json = build([...required, 'top_09_unlisted']);
+    const orphan = find(json, 'top_09_unlisted');
+    orphan.children = orphan.children!.filter(
+      (i) => json.nodes![i].name !== 'top_09_unlisted_lod1',
+    );
+    expect(checkParts(json, config)).toEqual([
+      'orphan node "top_09_unlisted" under Parts is not in the catalog',
+    ]);
+  });
 });

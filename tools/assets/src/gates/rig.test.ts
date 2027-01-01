@@ -35,6 +35,20 @@ describe('G5 rig contract from a document', () => {
     expect(rigFromDocument(doc, testContract.lods)).toEqual(testContract);
   });
 
+  it('rounds the bind matrices to six digits', () => {
+    const doc = rigDocument();
+    const spine = ibmOf(doc, 'j02_spine');
+    const values = spine.get();
+    values[12] = 0.123456789;
+    values[13] = -0.7500004;
+    spine.set(values);
+    const { ibm } = rigFromDocument(doc, testContract.lods).joints.find(
+      (joint) => joint.name === 'j02_spine',
+    )!;
+    expect(ibm[12]).toBe(0.123457);
+    expect(ibm[13]).toBe(-0.75);
+  });
+
   it('refuses a document without a skin', () => {
     expect(() => rigFromDocument(new Document())).toThrow('the document has no skin');
   });
@@ -103,6 +117,37 @@ describe('G5 rig structure (glTF JSON)', () => {
     ]);
   });
 
+  it('reports several tracks aimed at the same stray node once', async () => {
+    const doc = rigDocument();
+    remapSkins(doc, testContract);
+    const tail = doc.createNode('j05_tail');
+    node(doc, 'j04_head').addChild(tail);
+    const [animation] = doc.getRoot().listAnimations();
+    const [channel] = animation.listChannels();
+    for (const path of ['rotation', 'translation', 'scale'] as const) {
+      animation.addChannel(
+        doc
+          .createAnimationChannel()
+          .setTargetNode(tail)
+          .setTargetPath(path)
+          .setSampler(channel.getSampler()),
+      );
+    }
+    expect(checkRigStructure(await toJson(doc), testContract)).toEqual([
+      'animation 0 has a track aimed at "j05_tail", which is not a rig joint',
+    ]);
+  });
+
+  it('fails on a track that names no node at all', async () => {
+    const doc = rigDocument();
+    remapSkins(doc, testContract);
+    const json = await toJson(doc);
+    json.animations![0].channels.push({ target: { path: 'pointer' } });
+    expect(checkRigStructure(json, testContract)).toEqual([
+      'animation 0 has a track aimed at "nothing", which is not a rig joint',
+    ]);
+  });
+
   it('fails on a skinned node that is not a LOD node', async () => {
     const doc = rigDocument();
     remapSkins(doc, testContract);
@@ -138,6 +183,21 @@ describe('G5 rig data (decoded, before compression)', () => {
     expect(checkRigData(doc, testContract)).toEqual([]);
   });
 
+  it('allows a bind matrix to be off by 1e-4 and no more', () => {
+    const offBy = (amount: number) => {
+      const doc = rigDocument();
+      const spine = ibmOf(doc, 'j02_spine');
+      const values = spine.get();
+      values[13] += amount;
+      spine.set(values);
+      return checkRigData(doc, testContract);
+    };
+    expect(offBy(9e-5)).toEqual([]);
+    expect(offBy(1.5e-4)).toEqual([
+      'joint "j02_spine": inverse bind matrix differs from the rig contract',
+    ]);
+  });
+
   it('fails on a vertex whose weights do not sum to 1', () => {
     const doc = rigDocument();
     primitiveOf(doc, 'body_lod0').getAttribute('WEIGHTS_0')!.setElement(1, [0.5, 0.2, 0, 0]);
@@ -152,10 +212,23 @@ describe('G5 rig data (decoded, before compression)', () => {
     expect(checkRigData(doc, testContract)).toEqual([]);
   });
 
-  it('fails on more than four influences per vertex', () => {
+  it('allows weights to miss a sum of 1 by 1e-3 and no more', () => {
+    const second = (weight: number) => {
+      const doc = rigDocument();
+      primitiveOf(doc, 'body_lod0').getAttribute('WEIGHTS_0')!.setElement(0, [0.5, weight, 0, 0]);
+      return checkRigData(doc, testContract);
+    };
+    expect(second(0.5009)).toEqual([]);
+    expect(second(0.5015)).toHaveLength(1);
+  });
+
+  it.each([
+    ['JOINTS_1', 'JOINTS_0'],
+    ['WEIGHTS_1', 'WEIGHTS_0'],
+  ])('fails on a %s attribute, which carries more than four influences', (extra, source) => {
     const doc = rigDocument();
     const primitive = primitiveOf(doc, 'body_lod0');
-    primitive.setAttribute('JOINTS_1', primitive.getAttribute('JOINTS_0'));
+    primitive.setAttribute(extra, primitive.getAttribute(source));
     expect(checkRigData(doc, testContract)).toEqual([
       'mesh "body_lod0" has more than four influences per vertex',
     ]);
