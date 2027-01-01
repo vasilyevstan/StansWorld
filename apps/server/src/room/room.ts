@@ -50,6 +50,15 @@ const MONO_MAX = Number.MAX_SAFE_INTEGER;
 const MAX_FORGET_ID = 268435455;
 const MAX_SETTLE_PASSES = 100;
 
+// A thrown value can be anything, including an object that cannot be turned into text.
+function describeError(error: unknown): string {
+  try {
+    return String(error);
+  } catch {
+    return 'an error that cannot be printed';
+  }
+}
+
 // The one clock reading an operation works with, taken once when the public call is made: wall
 // time (an integer below 2^48) for everything persisted or sent, monotonic time (finite, at most
 // MONO_MAX) for every timer.
@@ -98,6 +107,7 @@ export class Room implements RoomCore, SessionHost {
   private readonly sessions = new Set<Session>();
   private readonly queue: Job[] = [];
   private draining = false;
+  private disposing = false;
   private highMono = 0;
   private cur: Sample;
   private lastGood: Sample;
@@ -148,7 +158,7 @@ export class Room implements RoomCore, SessionHost {
         try {
           hook.apply(listener, args);
         } catch (error) {
-          this.log(`room: listener ${name} failed: ${String(error)}`);
+          this.log(`room: listener ${name} failed: ${describeError(error)}`);
         }
       };
     }
@@ -244,7 +254,8 @@ export class Room implements RoomCore, SessionHost {
       for (let job = this.queue.shift(); job; job = this.queue.shift()) {
         if (executed >= MAX_CHAINED_OPERATIONS) {
           capped = true;
-          this.dropQueued(job);
+          this.queue.unshift(job);
+          this.disposeQueue();
           break;
         }
         executed += 1;
@@ -257,13 +268,13 @@ export class Room implements RoomCore, SessionHost {
           job.run();
         } catch (error) {
           if (executed === 1) own = { error };
-          else this.log(`room: a queued operation failed: ${String(error)}`);
+          else this.log(`room: a queued operation failed: ${describeError(error)}`);
         } finally {
           this.deliverAll();
         }
       }
     } finally {
-      this.queue.length = 0;
+      while (this.queue.length > 0) this.disposeQueue();
       this.draining = false;
     }
     if (own) throw own.error;
@@ -276,15 +287,16 @@ export class Room implements RoomCore, SessionHost {
     }
   }
 
-  // The cap discards the rest of the queue. A dropped connect was never registered: it becomes a
-  // terminal session whose sink is closed once (it sent nothing), like any other, before the queue
-  // is cleared. A close callback may queue more connects; they are disposed the same way.
-  private dropQueued(first: Job): void {
-    let batch = [first, ...this.queue.splice(0)];
-    for (let round = 0; batch.length > 0 && round < MAX_SETTLE_PASSES; round++) {
-      for (const job of batch) job.dropped?.();
+  // The queue is never cleared with a live job in it. Every queued job is taken out and dropped: a
+  // dropped connect becomes a terminal session whose sink is closed once (it sent nothing). While
+  // this runs a connect made by a close callback is dead at once and queues nothing.
+  private disposeQueue(): void {
+    this.disposing = true;
+    try {
+      for (const job of this.queue.splice(0)) job.dropped?.();
       this.deliverAll();
-      batch = this.queue.splice(0);
+    } finally {
+      this.disposing = false;
     }
   }
 
@@ -313,8 +325,14 @@ export class Room implements RoomCore, SessionHost {
     if (typeof sink?.send !== 'function' || typeof sink.close !== 'function') {
       throw new RoomError('bad_argument', 'sink needs send and close');
     }
-    const at = this.ingress();
     const id = Uint8Array.from(playerId);
+    if (this.disposing) {
+      const dead = new Session(this, sink, id, playerKey(id));
+      dead.terminate('quiet');
+      this.sessions.add(dead);
+      return dead;
+    }
+    const at = this.ingress();
     const session = new Session(this, sink, id, playerKey(id));
     this.submit(
       at,
@@ -339,7 +357,7 @@ export class Room implements RoomCore, SessionHost {
   }
 
   private frame(session: Session, frame: unknown): void {
-    if (session.state === 'closed') return;
+    if (session.state === 'closed' || !this.sessions.has(session)) return;
     // A due deadline wins over whatever the frame holds, malformed or not.
     if (this.applyDue(session)) return;
     let messages: ClientMessage[];
@@ -622,7 +640,7 @@ export class Room implements RoomCore, SessionHost {
       for (const { character } of rows) character.dirty = false;
     } catch (error) {
       // Rows stay dirty and the next advance retries; a failing disk must not stop the room.
-      this.log(`room: checkpoint failed: ${String(error)}`);
+      this.log(`room: checkpoint failed: ${describeError(error)}`);
     }
   }
 }
