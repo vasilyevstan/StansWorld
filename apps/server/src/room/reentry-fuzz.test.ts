@@ -4,11 +4,14 @@ import { MAX_CHAINED_OPERATIONS, MAX_SETTLE_PASSES } from './config';
 import { frame, hello, leaks, makeFixture, moveTo, playerBytes, resume } from './kit';
 import type { Session, Sink } from './session';
 
-// Class-level evidence for re-entrancy: sinks that call back into the room from send and close
-// (valid and random frames, connects, disconnects, advance, forget, shutdown), throw, reconnect
-// forever, and hooks that make the encoder fail, all under a sometimes broken clock. After every
-// outermost call, whether it returned or threw, the room must still be live and must not have lost
-// or doubled a close.
+// Class-level evidence for re-entrancy: sinks and the logger that call back into the room (valid and
+// random frames, connects, disconnects, advance, forget, shutdown), throw, reconnect forever, and
+// hooks that make the encoder fail, all under a sometimes broken clock. After every outermost call,
+// whether it returned or threw, the room must still be live, must not have lost or doubled a close,
+// and must hold no stale queued work (the registry and session states do not change when the
+// recovery call runs). This is a liveness and accounting check, NOT a semantic oracle: a mutant
+// that changes what an operation means (for example M3) still passes it; the deterministic tests
+// kill those.
 
 const SEEDS = 500;
 const STEPS = 30;
@@ -42,10 +45,12 @@ function runSeed(seed: number): void {
   let chaos = false;
   let callbacks = 0;
   let probes = 0;
+  // Set once the helpers exist: the logger re-enters like a sink callback.
+  let onLog: () => void = () => {};
 
   const f = makeFixture({
     room: {
-      log: () => {},
+      log: () => onLog(),
       listener: {
         onForget: (ids) => {
           if (ids.includes(PROBE_ID)) probes += 1;
@@ -143,6 +148,25 @@ function runSeed(seed: number): void {
 
     for (let i = 0; i < 3; i++) connectNew(false);
 
+    // Same budget as the sinks: the logger counts towards the callback cap.
+    onLog = () => {
+      if (!chaos) return;
+      callbacks += 1;
+      if (callbacks >= CALLBACK_BOUND) return;
+      if (chance(0.3)) for (let n = int(2); n > 0; n--) action();
+    };
+
+    const snapshot = (): string =>
+      JSON.stringify([
+        f.room.awakeCount,
+        items.map(({ session, sink }) => [
+          f.room.registeredSessions.has(session),
+          session.state,
+          session.pending,
+          sink.closed,
+        ]),
+      ]);
+
     for (let step = 0; step < STEPS; step++) {
       if (chance(0.3)) f.clock.advance(int(40_000));
       if (chance(0.04)) {
@@ -183,8 +207,14 @@ function runSeed(seed: number): void {
       f.clock.forceMonotonic(undefined);
 
       const before = probes;
+      // A session still pending (a dead handle left by the settle bound) is closed by this very
+      // flush, so the snapshot only has to hold for everything else.
+      const settled = items.every(({ session }) => !session.pending);
+      const snap = snapshot();
       f.room.forget([PROBE_ID]);
       expect(probes, `step ${step}: the room is not live (forget did not run)`).toBe(before + 1);
+      if (settled)
+        expect(snapshot(), `step ${step}: stale work ran in the recovery call`).toBe(snap);
       expect(callbacks, `step ${step}: callbacks`).toBeLessThan(CALLBACK_BOUND);
       for (const sink of sinks)
         expect(sink.closed, `step ${step}: a sink closed twice`).toBeLessThan(2);
