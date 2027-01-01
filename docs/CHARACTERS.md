@@ -186,8 +186,9 @@ at M1e.
   catalogue).
 - Front view at 8 m: the mitt tapers to a point (`sheets/s9/review_handsfront_after.png`).
 
-Triangles exclude the `hair_03_short_cropped` node (used under helmets). Blender counts before welding are
-36,306 / 10,938 / 3,718 / 992. Pack: 13 files, 2,494,964 bytes (glTF 249 KB, bin 551 KB, 11 KTX2 textures).
-Height 1.2000 m bare, 1.2625 m with the dome. Atlas page 2048² painted at 776 px/m, 79.5 % of the page used
-(1,876 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
+Triangles exclude the `hair_03_short_cropped` node (used under helmets). Pack triangles are 36,942 / 11,894 /
+3,918 / 998 (Blender counts before welding: 37,314 / 11,954 / 3,930 / 1,002). Pack: 13 files, 2,440,606 bytes (glTF
+248,936, bin 575,064, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
+Height 1.2000 m bare, 1.2625 m with the dome. Atlas page 2048² painted at 776 px/m, 79.8 % of the page used
+(1,888 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
 or a lower density (2048² at 768 px/m holds about 7.1 m² of surface). Glass 512², 25 % used; hair 512², 1.4 %.
