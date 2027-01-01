@@ -17,12 +17,19 @@ export class TestClock implements Clock {
   private forcedWall: number | undefined;
   private forcedMono: number | undefined;
   private step = 0;
+  private breakWallAt: number | undefined;
+  private breakMonoAt: number | undefined;
+  // How many times each clock was read: a public room operation must read each exactly once.
+  wallReads = 0;
+  monoReads = 0;
 
   constructor(startMs = Date.UTC(2030, 0, 1)) {
     this.wall = startMs;
   }
 
   now(): number {
+    this.wallReads += 1;
+    if (this.breakWallAt !== undefined && this.wallReads > this.breakWallAt) return Number.NaN;
     if (this.forcedWall !== undefined) return this.forcedWall;
     const value = this.wall;
     this.wall += this.step;
@@ -30,7 +37,15 @@ export class TestClock implements Clock {
   }
 
   monotonic(): number {
+    this.monoReads += 1;
+    if (this.breakMonoAt !== undefined && this.monoReads > this.breakMonoAt) return Number.NaN;
     return this.forcedMono ?? this.mono;
+  }
+
+  // Both clocks return NaN from the `reads`-th reading on from now (`undefined` repairs them).
+  failAfterReads(reads: number | undefined): void {
+    this.breakWallAt = reads === undefined ? undefined : this.wallReads + reads;
+    this.breakMonoAt = reads === undefined ? undefined : this.monoReads + reads;
   }
 
   // Test controls: make a clock return a value no clock may return (until `undefined`), or make

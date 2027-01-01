@@ -126,6 +126,11 @@ export class Room implements RoomCore, SessionHost {
     return this.byId.size;
   }
 
+  // Sessions the room still tracks (introspection for tests: none may outlive its last output).
+  get registeredSessions(): ReadonlySet<Session> {
+    return this.sessions;
+  }
+
   // Who physically holds a slot (the id and player maps can be read through awakeById/ByPlayer).
   slotOccupant(slot: number): AwakeCharacter | undefined {
     return Number.isInteger(slot) ? this.slots[slot] : undefined;

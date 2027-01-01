@@ -35,6 +35,8 @@ export class RecordingSink implements Sink {
   // Runs inside `send`, before the message is recorded: lets a test look at the database at the
   // moment a frame leaves.
   onSend: ((messages: ServerMessage[]) => void) | undefined;
+  // Runs inside `close`, like `onSend`.
+  onClose: (() => void) | undefined;
   throwOnSend: boolean | Error = false;
   throwOnClose: boolean | Error = false;
 
@@ -51,6 +53,7 @@ export class RecordingSink implements Sink {
   close(): void {
     this.closed += 1;
     this.events.push('close');
+    this.onClose?.();
     if (this.throwOnClose)
       throw this.throwOnClose instanceof Error ? this.throwOnClose : new Error('already closed');
   }
@@ -170,9 +173,24 @@ export function makeFixture(options: FixtureOptions = {}): Fixture {
       fixture.room = next.room;
     },
     close() {
+      fixture.room.shutdown();
+      const leaked = leaks(fixture.room);
       fixture.store.close();
       tmp.remove();
+      if (leaked) throw new Error(`the room leaked after shutdown: ${leaked}`);
     },
   };
   return fixture;
+}
+
+// What a room still holds after `shutdown()`: must be nothing. Every fixture is checked on close,
+// so every test that uses the kit is also a leak test.
+export function leaks(room: Room): string | undefined {
+  const found: string[] = [];
+  if (room.registeredSessions.size > 0) found.push(`${room.registeredSessions.size} sessions`);
+  if (room.awakeById.size > 0 || room.awakeByPlayer.size > 0) found.push('awake records');
+  for (let slot = 0; slot < room.config.maxAwake; slot++) {
+    if (room.slotOccupant(slot)) found.push(`slot ${slot}`);
+  }
+  return found.length > 0 ? found.join(', ') : undefined;
 }
