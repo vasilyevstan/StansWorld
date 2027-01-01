@@ -8,7 +8,8 @@ import {
   type ServerMessage,
 } from '@stansworld/protocol';
 import type { NetEvent, NetState } from '../../apps/web/src/net/session';
-import { Sim, pack, waitTurns, type Rig } from './net-kit';
+import { LOADING_TIMEOUT_MS } from '../../apps/web/src/net/constants';
+import { Sim, pack, waitTurns, type Rig, type RigOptions } from './net-kit';
 import { startWs, type WsFixture } from './ws-harness';
 
 // Every place the client announces a state or an event, times every thing a listener may do inside
@@ -22,6 +23,8 @@ let rogue: WebSocketServer;
 let url: string;
 let connections: ServerSocket[];
 let script: (socket: ServerSocket) => void;
+// What the rogue server does with a SLEEP (default: BYE(asleep)).
+let onSleep: ((socket: ServerSocket) => void) | undefined;
 
 const WELCOME: ServerMessage = {
   type: 'WELCOME',
@@ -41,6 +44,7 @@ beforeEach(async () => {
   fx = await startWs();
   sim = new Sim(fx);
   connections = [];
+  onSleep = undefined;
   rogue = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise<void>((resolve) => rogue.once('listening', resolve));
   url = `ws://127.0.0.1:${(rogue.address() as AddressInfo).port}`;
@@ -56,7 +60,8 @@ beforeEach(async () => {
       }
       const sent = decodeClientFrame(bytes);
       if (sent.some((m) => m.type === 'SLEEP')) {
-        socket.send(encodeServerFrame([{ type: 'BYE', reason: ByeReason.asleep }]));
+        if (onSleep) onSleep(socket);
+        else socket.send(encodeServerFrame([{ type: 'BYE', reason: ByeReason.asleep }]));
       }
     });
   });
@@ -471,6 +476,133 @@ describe('enter() and wake() are allowed from exactly the states the rules name'
     await turns(10);
     expect(rig.count('HELLO')).toBe(hellos);
     expect(rig.client.state.kind).toBe(kind);
+  });
+});
+
+interface Extra {
+  name: string;
+  options?: RigOptions;
+  serve: (socket: ServerSocket) => void;
+  sleep?: (socket: ServerSocket) => void;
+  // A fresh predicate per cell: the announcement the listener acts in.
+  at: () => (event: NetEvent) => boolean;
+  // Drives the session to the announcement (after enter(7)).
+  drive?: (rig: Rig) => Promise<void>;
+}
+
+const mismatched = (): Uint8Array =>
+  encodeServerFrame([{ ...WELCOME, worldHash: pack('b').loaded.hash }]);
+
+const extras: Extra[] = [
+  {
+    name: 'mismatch Loading from Disconnected',
+    serve: (s) => {
+      if (connections.length === 1) {
+        s.send(welcome());
+        setImmediate(() => s.terminate());
+      } else {
+        s.send(mismatched());
+      }
+    },
+    at: () => {
+      let disconnected = false;
+      return (e) => {
+        if (e.type !== 'state') return false;
+        if (e.state.kind === 'disconnected') disconnected = true;
+        return disconnected && e.state.kind === 'loading';
+      };
+    },
+  },
+  {
+    name: 'outdated(world) after a second mismatch',
+    serve: (s) => s.send(mismatched()),
+    at: () => state((s) => s.kind === 'outdated'),
+  },
+  {
+    name: 'outdated(world) after a rejected reload()',
+    options: { reload: () => Promise.reject(new Error('no pack')) },
+    serve: (s) => s.send(mismatched()),
+    at: () => state((s) => s.kind === 'outdated'),
+  },
+  {
+    name: 'Title(connect_failed) by the load timeout',
+    serve: () => undefined,
+    at: () => state((s) => s.kind === 'title' && s.cause === 'connect_failed'),
+    drive: async (rig) => {
+      await turns(10);
+      rig.timers.advanceBy(LOADING_TIMEOUT_MS + 1);
+    },
+  },
+  {
+    name: 'Title(connect_failed) by a raw close in Loading',
+    serve: (s) => s.terminate(),
+    at: () => state((s) => s.kind === 'title' && s.cause === 'connect_failed'),
+  },
+  {
+    name: 'Title(back) by a raw close while leaving',
+    serve: (s) => s.send(welcome()),
+    sleep: (s) => s.terminate(),
+    at: () => state((s) => s.kind === 'title' && s.cause === 'back'),
+    drive: async (rig) => {
+      await waitTurns(() => rig.client.state.kind === 'world', 'the world');
+      rig.client.backToTitle();
+    },
+  },
+];
+
+describe('a listener that acts in the announcements where nothing runs after it', () => {
+  it.each(
+    extras.flatMap((e) => (['dispose', 'back'] as const).map((a) => [e.name, a, e] as const)),
+  )('%s / %s', async (_name, action, extra) => {
+    script = extra.serve;
+    onSleep = extra.sleep;
+    const rig = sim.rig('', { url, ...extra.options });
+    const at = extra.at();
+    const second: NetEvent[] = [];
+    let acted = false;
+    let secondAtAction = -1;
+    let connectsAtAction = -1;
+    let hellosAtAction = -1;
+    let resumesAtAction = -1;
+    let reloadsAtAction = -1;
+    rig.client.subscribe((event) => {
+      if (acted || !at(event)) return;
+      acted = true;
+      secondAtAction = second.length;
+      connectsAtAction = rig.connectAt.length;
+      hellosAtAction = rig.count('HELLO');
+      resumesAtAction = rig.count('RESUME');
+      reloadsAtAction = rig.reloads;
+      act(rig, action);
+    });
+    rig.client.subscribe((event) => {
+      second.push(event);
+      // after a dispose the second listener tries to revive the session on everything it gets
+      if (action === 'dispose' && acted) {
+        rig.client.wake();
+        rig.client.enter(9);
+      }
+    });
+    rig.client.enter(7);
+    await extra.drive?.(rig);
+    await waitTurns(() => acted, 'the announcement');
+    await turns(10);
+    rig.timers.advanceBy(60_000);
+    await turns(40);
+    expect(rig.client.listenerErrors).toEqual([]);
+    expect(rig.timers.pending).toBe(0);
+    expect(rig.connectAt.length).toBe(connectsAtAction);
+    expect(rig.count('HELLO')).toBe(hellosAtAction);
+    expect(rig.count('RESUME')).toBe(resumesAtAction);
+    expect(rig.reloads).toBe(reloadsAtAction);
+    const states = second.slice(secondAtAction).filter((e) => e.type === 'state');
+    if (action === 'dispose') {
+      expect(states).toEqual([]);
+    } else {
+      expect(rig.client.state.kind).toBe('title');
+      const last = [...second].reverse().find((e) => e.type === 'state');
+      if (last?.type === 'state') expect(last.state).toEqual(rig.client.state);
+    }
   });
 });
 
