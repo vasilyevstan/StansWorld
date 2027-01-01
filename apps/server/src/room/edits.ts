@@ -14,20 +14,30 @@ function reject(session: Session, reason: number): void {
 // Saves an accepted edit and answers the editor with PROFILE. The revision grows in the same
 // transaction as the change (store.updateCharacter); last_active_at moves with it, because an
 // accepted edit is activity.
+// Returns false when nothing was saved, so the caller spends no rate-limit token.
 function commit(
   core: RoomCore,
   session: Session,
   character: AwakeCharacter,
   current: CharacterRow,
   edit: { name?: string; appearance?: Uint8Array },
-): void {
+): boolean {
   const mono = core.mono();
   const activeAt = Math.max(character.lastActiveAt, core.wall());
-  const row = core.store.updateCharacter(character.id, edit, activeAt);
+  let row;
+  try {
+    row = core.store.updateCharacter(character.id, edit, activeAt);
+  } catch (error) {
+    // The transaction rolled back: the row is unchanged. The client is told and leaves; the
+    // character keeps its grace period.
+    core.log(`room: saving an edit of character ${character.id} failed: ${String(error)}`);
+    core.bye(session, ByeReason.unavailable);
+    return false;
+  }
   if (!row) {
     // The row vanished under an awake character: nothing sensible is left to play.
     core.sleep(character, ByeReason.unavailable);
-    return;
+    return false;
   }
   character.lastActiveAt = activeAt;
   character.lastActivityMono = mono;
@@ -40,6 +50,7 @@ function commit(
     appearance: encodeAppearance(renderableAppearance(core.catalog, row.appearance)),
   });
   if (row.revision !== current.revision) core.listener.onProfile?.(character, row.revision);
+  return true;
 }
 
 // APPEARANCE: the shared validator (catalog ids, slots, compatibility, colourways), then, for a
@@ -64,11 +75,11 @@ export function appearance(
   const code = encodeAppearance(decoded.appearance);
   const changed = Buffer.compare(code, current.appearance) !== 0;
   const bucket = core.limiters.appearance.bucket(session.playerKey);
-  if (changed && !bucket.tryTake()) {
+  if (changed && !bucket.canTake()) {
     reject(session, RejectReason.rate);
     return;
   }
-  commit(core, session, character, current, { appearance: code });
+  if (commit(core, session, character, current, { appearance: code }) && changed) bucket.tryTake();
 }
 
 // RENAME: the shared name rules and blocklist, then, for a name that actually changes, the
@@ -91,9 +102,9 @@ export function rename(
   }
   const changed = result.name !== current.name;
   const bucket = core.limiters.rename.bucket(session.playerKey);
-  if (changed && !bucket.tryTake()) {
+  if (changed && !bucket.canTake()) {
     reject(session, RejectReason.rate);
     return;
   }
-  commit(core, session, character, current, { name: result.name });
+  if (commit(core, session, character, current, { name: result.name }) && changed) bucket.tryTake();
 }

@@ -14,17 +14,37 @@ export const systemClock: Clock = {
 export class TestClock implements Clock {
   private wall: number;
   private mono = 0;
+  private forcedWall: number | undefined;
+  private forcedMono: number | undefined;
+  private step = 0;
 
   constructor(startMs = Date.UTC(2030, 0, 1)) {
     this.wall = startMs;
   }
 
   now(): number {
-    return this.wall;
+    if (this.forcedWall !== undefined) return this.forcedWall;
+    const value = this.wall;
+    this.wall += this.step;
+    return value;
   }
 
   monotonic(): number {
-    return this.mono;
+    return this.forcedMono ?? this.mono;
+  }
+
+  // Test controls: make a clock return a value no clock may return (until `undefined`), or make
+  // every wall reading move on by `ms` (a clock that changes between two reads of one operation).
+  forceWall(value: number | undefined): void {
+    this.forcedWall = value;
+  }
+
+  forceMonotonic(value: number | undefined): void {
+    this.forcedMono = value;
+  }
+
+  autoStepWall(ms: number): void {
+    this.step = ms;
   }
 
   // Real time passing: both clocks move forward together.

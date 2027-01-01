@@ -16,8 +16,8 @@ export function move(
   character: AwakeCharacter,
   message: Of<'MOVE'>,
 ): void {
-  if (!session.moveBucket.tryTake()) return;
   const mono = core.mono();
+  if (!session.moveBucket.tryTake(1, mono)) return;
   const before = character.validator.authority;
   const decision = character.validator.move(
     { x: message.x, z: message.z, heading: message.heading, state: message.state },
@@ -57,7 +57,7 @@ export function ping(core: RoomCore, session: Session, t: number): void {
 // comes with the next stage). Unknown, foreign, deleted and expired ids get no reply, and over
 // 4 requests per second the request is dropped.
 export function profileRequest(core: RoomCore, session: Session, message: Of<'PROFILE_REQ'>): void {
-  if (!session.profileBucket.tryTake()) return;
+  if (!session.profileBucket.tryTake(1, core.mono())) return;
   const now = core.wall();
   for (const id of new Set(message.ids)) {
     const row = core.store.getCharacter(id);

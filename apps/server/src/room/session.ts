@@ -1,15 +1,12 @@
-import {
-  ProtocolError,
-  RATE_LIMITS,
-  encodeServerFrame,
-  type ServerMessage,
-} from '@stansworld/protocol';
+import { RATE_LIMITS, encodeServerFrame, type ServerMessage } from '@stansworld/protocol';
 import { TokenBucket } from '../rateLimit';
 import type { Clock } from '../clock';
 import type { AwakeCharacter } from './awake';
 
 // The transport the room writes to. `close` must be idempotent and must not call back into the
-// session; the net layer reports a dead socket with `session.disconnected()`.
+// session; the net layer reports a dead socket with `session.disconnected()`. Whatever `send` or
+// `close` throws is caught by the room and counts as the socket being gone. A sink may call back
+// into the room: such calls run after the delivery in progress has finished.
 export interface Sink {
   send(frame: Uint8Array): void;
   close(): void;
@@ -17,20 +14,27 @@ export interface Sink {
 
 export type SessionState = 'awaiting' | 'active' | 'closed';
 
-// What a session needs from its room: the decoded frame, the socket's end and the flush.
+// How a closed session leaves: 'deliver' sends its outbox (BYE last) and closes the sink; 'quiet'
+// discards the outbox and closes the sink; 'dead' means the socket is already gone and is left alone.
+export type SessionExit = 'deliver' | 'quiet' | 'dead';
+
+// What a session needs from its room: the inbound frame and the socket's end.
 export interface SessionHost {
   handleFrame(session: Session, frame: unknown): void;
   handleDisconnected(session: Session): void;
 }
 
-// One client connection. `receive` and `disconnected` are the whole inbound API; everything the
-// server says goes through the outbox and leaves as one frame per room operation.
+// One client connection. `receive` and `disconnected` are the whole inbound API. Everything the
+// server says goes through the outbox; the room changes its state first and calls the sink last,
+// from `deliver`. A closed session is terminal: it queues and sends nothing more.
 export class Session {
   state: SessionState = 'awaiting';
   character: AwakeCharacter | undefined;
+  exit: SessionExit | undefined;
   readonly moveBucket: TokenBucket;
   readonly profileBucket: TokenBucket;
   private outbox: ServerMessage[] = [];
+  private finished = false;
 
   constructor(
     private readonly host: SessionHost,
@@ -40,8 +44,8 @@ export class Session {
     readonly connectedMono: number,
     clock: Clock,
   ) {
-    this.moveBucket = new TokenBucket(RATE_LIMITS.move, clock, 'monotonic');
-    this.profileBucket = new TokenBucket(RATE_LIMITS.profileReq, clock, 'monotonic');
+    this.moveBucket = new TokenBucket(RATE_LIMITS.move, clock, 'monotonic', connectedMono);
+    this.profileBucket = new TokenBucket(RATE_LIMITS.profileReq, clock, 'monotonic', connectedMono);
   }
 
   // One client WebSocket frame: a whole number of messages, 1 to 256 bytes.
@@ -63,25 +67,47 @@ export class Session {
     if (this.state !== 'closed') this.outbox.push(message);
   }
 
-  // Sends everything queued as one frame. Returns false when the sink failed.
-  flush(): boolean {
-    if (this.outbox.length === 0) return true;
-    const messages = this.outbox;
-    this.outbox = [];
-    try {
-      this.sink.send(encodeServerFrame(messages));
-      return true;
-    } catch (error) {
-      if (error instanceof ProtocolError) throw error;
-      return false;
-    }
+  // Something is waiting to leave, or the sink still has to be closed.
+  get pending(): boolean {
+    return (
+      !this.finished && (this.outbox.length > 0 || this.exit === 'deliver' || this.exit === 'quiet')
+    );
   }
 
-  closeSink(): void {
-    try {
-      this.sink.close();
-    } catch {
-      // The socket is already gone; there is nothing left to close.
+  // Makes the session terminal. State only: the sink is not touched until `deliver`.
+  terminate(exit: SessionExit, farewell?: ServerMessage): void {
+    if (this.state === 'closed') return;
+    if (farewell) this.outbox.push(farewell);
+    this.state = 'closed';
+    this.exit = exit;
+    if (exit !== 'deliver') this.outbox = [];
+    if (exit === 'dead') this.finished = true;
+  }
+
+  // The only place the sink is called: sends the outbox as one frame, then closes the sink of a
+  // terminal session. Returns false when the sink threw while the session was still open. Encoding
+  // happens before the sink call, so an encoder bug is a programming error and propagates.
+  deliver(): boolean {
+    if (this.finished) return true;
+    let ok = true;
+    if (this.outbox.length > 0) {
+      const messages = this.outbox;
+      this.outbox = [];
+      const bytes = encodeServerFrame(messages);
+      try {
+        this.sink.send(bytes);
+      } catch {
+        ok = false;
+      }
     }
+    if (this.exit === 'deliver' || this.exit === 'quiet') {
+      this.finished = true;
+      try {
+        this.sink.close();
+      } catch {
+        // The socket is already gone; there is nothing left to close.
+      }
+    }
+    return ok;
   }
 }

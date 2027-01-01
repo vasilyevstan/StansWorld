@@ -35,10 +35,12 @@ export class RecordingSink implements Sink {
   // Runs inside `send`, before the message is recorded: lets a test look at the database at the
   // moment a frame leaves.
   onSend: ((messages: ServerMessage[]) => void) | undefined;
-  throwOnSend = false;
+  throwOnSend: boolean | Error = false;
+  throwOnClose: boolean | Error = false;
 
   send(frame: Uint8Array): void {
-    if (this.throwOnSend) throw new Error('socket is gone');
+    if (this.throwOnSend)
+      throw this.throwOnSend instanceof Error ? this.throwOnSend : new Error('socket is gone');
     const decoded = decodeServerFrame(frame);
     this.onSend?.(decoded);
     this.frames.push(frame.length);
@@ -49,6 +51,8 @@ export class RecordingSink implements Sink {
   close(): void {
     this.closed += 1;
     this.events.push('close');
+    if (this.throwOnClose)
+      throw this.throwOnClose instanceof Error ? this.throwOnClose : new Error('already closed');
   }
 
   types(): string[] {

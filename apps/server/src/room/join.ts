@@ -54,6 +54,7 @@ export function join(
   kind: JoinKind,
 ): void {
   const mono = core.mono();
+  const wall = core.wall();
   if (message.version !== PROTOCOL_VERSION) {
     core.bye(session, ByeReason.version);
     return;
@@ -68,12 +69,13 @@ export function join(
 
   // A grace or idle period that ran out before this request arrived has already ended it.
   const held = core.awakeById.get(first.id);
-  if (held) core.sleepIfDue(held, mono);
+  if (held) core.sleepIfDue(held);
+  const other0 = core.awakeByPlayer.get(session.playerKey);
+  if (other0) core.sleepIfDue(other0);
   const other = core.awakeByPlayer.get(session.playerKey);
-  if (other) core.sleepIfDue(other, mono);
 
   const row = core.store.getCharacter(first.id);
-  if (!row || isGone(row, core.wall(), core.config.ttlMs)) {
+  if (!row || isGone(row, wall, core.config.ttlMs)) {
     unavailable();
     return;
   }
@@ -95,7 +97,7 @@ export function join(
     core.bye(session, ByeReason.asleep);
     return;
   }
-  wake(core, session, row, other, mono);
+  wake(core, session, row, other, mono, wall);
 }
 
 function takeover(core: RoomCore, session: Session, character: AwakeCharacter, mono: number): void {
@@ -116,6 +118,7 @@ function wake(
   row: CharacterRow,
   other: AwakeCharacter | undefined,
   mono: number,
+  wall: number,
 ): void {
   // `other` is this player's other awake character: only reachable here in its grace (a live
   // socket made the whole request busy), and it is put to sleep first, freeing its slot.
@@ -138,11 +141,36 @@ function wake(
     return;
   }
 
-  if (other) core.sleep(other, undefined);
-  const woken = core.store.wakeCharacter(session.playerId, row.id);
+  // One transaction: the grace character (if any) falls asleep, the target wakes at its final
+  // position. Nothing is published to the room until it has committed; any failure rolls back.
+  const retireAt = other ? Math.max(other.lastActiveAt, wall) : 0;
+  let woken;
+  try {
+    woken = core.store.wakeAtomic({
+      playerId: session.playerId,
+      id: row.id,
+      now: wall,
+      position: { x: dequantise(target.x), z: dequantise(target.z), heading: row.heading },
+      retire: other && {
+        id: other.id,
+        x: dequantise(other.validator.authority.x),
+        z: dequantise(other.validator.authority.z),
+        heading: other.validator.authority.heading,
+        lastActiveAt: retireAt,
+      },
+    });
+  } catch (error) {
+    core.log(`room: the wake of character ${row.id} was rolled back: ${String(error)}`);
+    core.bye(session, ByeReason.unavailable);
+    return;
+  }
   if (!woken.ok) {
     core.bye(session, woken.reason === 'awake' ? ByeReason.busy : ByeReason.unavailable);
     return;
+  }
+  if (other) {
+    other.lastActiveAt = retireAt;
+    core.sleep(other, undefined, false);
   }
   const authority = { x: target.x, z: target.z, heading: woken.character.heading };
   const character = core.addAwake({
@@ -157,20 +185,6 @@ function wake(
     lastActiveAt: woken.character.lastActiveAt,
     dirty: false,
   });
-  // The wake position is saved before WELCOME is queued, so a crash right after cannot resurrect
-  // the blocked spot.
-  if (dequantise(target.x) !== woken.character.x || dequantise(target.z) !== woken.character.z) {
-    core.store.checkpointAwake([
-      {
-        id: row.id,
-        x: dequantise(target.x),
-        z: dequantise(target.z),
-        heading: authority.heading,
-        lastActiveAt: woken.character.lastActiveAt,
-      },
-    ]);
-  }
-  core.store.touchPlayer(session.playerId);
   attach(core, session, character, 'wake');
 }
 

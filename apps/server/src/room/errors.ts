@@ -11,3 +11,13 @@ export class RoomError extends Error {
     this.code = code;
   }
 }
+
+// A clock reading no clock may produce (NaN, infinite, negative, fractional wall time, beyond u48).
+// Thrown by connect, receive and advance before anything was changed, so the room works again once
+// the clock recovers.
+export class ClockError extends RangeError {
+  constructor(detail: string) {
+    super(`bad clock: ${detail}`);
+    this.name = 'ClockError';
+  }
+}

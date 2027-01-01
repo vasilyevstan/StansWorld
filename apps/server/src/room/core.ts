@@ -22,19 +22,20 @@ export interface RoomCore {
   readonly awakeById: ReadonlyMap<number, AwakeCharacter>;
   readonly awakeByPlayer: ReadonlyMap<string, AwakeCharacter>;
 
-  // Monotonic reading (a high-water mark) and validated wall clock.
+  // The current operation's one clock sample: monotonic (clamped to a high-water mark) and wall.
   mono(): number;
   wall(): number;
 
-  // Queues BYE(reason), flushes, closes the sink and ends the session.
+  // Ends the session with BYE(reason): queued now, delivered, then the sink is closed.
   bye(session: Session, reason: number): void;
   // Registers a new awake character holding the lowest free slot.
   addAwake(character: Omit<AwakeCharacter, 'slot'>): AwakeCharacter;
-  // Saves position and time, queues SLEEP to viewers, sends `farewell` (when a socket is live),
-  // closes it, then frees the slot.
-  sleep(character: AwakeCharacter, farewell: number | undefined): void;
+  // Saves position and time, queues SLEEP to viewers, ends the live session with `farewell`, then
+  // frees the slot. The sinks are called later, after the whole operation.
+  sleep(character: AwakeCharacter, farewell: number | undefined, persist?: boolean): void;
   // Counts the current event as activity (idle clock and last_active_at).
   markActive(character: AwakeCharacter, mono: number): void;
-  // Puts a character to sleep when its grace or its idle time ran out at `mono`.
-  sleepIfDue(character: AwakeCharacter, mono: number): void;
+  // Puts a character to sleep when its one applicable deadline (grace without a socket, else idle)
+  // has passed at the current sample.
+  sleepIfDue(character: AwakeCharacter): void;
 }

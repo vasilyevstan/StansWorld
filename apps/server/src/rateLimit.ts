@@ -12,30 +12,38 @@ export class TokenBucket {
     private readonly limit: RateLimit,
     private readonly clock: Clock,
     private readonly source: 'wall' | 'monotonic' = 'wall',
+    start?: number,
   ) {
     this.tokens = limit.burst;
-    this.last = this.read();
+    this.last = this.read(start);
   }
 
-  private read(): number {
-    return this.source === 'wall' ? this.clock.now() : this.clock.monotonic();
+  // A reading no clock may produce is refused before any state changes, so one bad sample cannot
+  // poison the bucket: it keeps working once the clock recovers.
+  private read(at?: number): number {
+    const value = at ?? (this.source === 'wall' ? this.clock.now() : this.clock.monotonic());
+    if (!Number.isFinite(value) || value < 0) {
+      throw new RangeError(`rate limiter clock reading ${value} is not a finite time >= 0`);
+    }
+    return value;
   }
 
-  private refill(): void {
-    const now = this.read();
+  private refill(at?: number): void {
+    const now = this.read(at);
     const elapsed = Math.max(0, now - this.last);
     // A backward clock step never moves the baseline back, so time is never credited twice.
     this.last = Math.max(this.last, now);
     this.tokens = Math.min(this.limit.burst, this.tokens + (elapsed * this.limit.perSecond) / 1000);
   }
 
-  canTake(count = 1): boolean {
-    this.refill();
+  // `at` is the caller's own reading of this bucket's clock (the room passes its one sample).
+  canTake(count = 1, at?: number): boolean {
+    this.refill(at);
     return this.tokens >= count - 1e-9;
   }
 
-  tryTake(count = 1): boolean {
-    if (!this.canTake(count)) return false;
+  tryTake(count = 1, at?: number): boolean {
+    if (!this.canTake(count, at)) return false;
     this.tokens = Math.max(0, this.tokens - count);
     return true;
   }
@@ -61,6 +69,7 @@ export class BucketMap {
   constructor(
     private readonly limit: RateLimit,
     private readonly clock: Clock,
+    private readonly source: 'wall' | 'monotonic' = 'wall',
   ) {}
 
   bucket(key: string): TokenBucket {
@@ -69,7 +78,7 @@ export class BucketMap {
       if (this.buckets.size >= MAX_IDLE_KEYS) {
         for (const [k, b] of this.buckets) if (b.full) this.buckets.delete(k);
       }
-      bucket = new TokenBucket(this.limit, this.clock);
+      bucket = new TokenBucket(this.limit, this.clock, this.source);
       this.buckets.set(key, bucket);
     }
     return bucket;
@@ -91,7 +100,9 @@ export interface Limiters {
 export function createLimiters(clock: Clock): Limiters {
   return {
     create: new BucketMap(CREATE_LIMIT, clock),
-    appearance: new BucketMap(RATE_LIMITS.appearance, clock),
-    rename: new BucketMap(RENAME_LIMIT, clock),
+    // Edits are short-window limits: they follow the monotonic clock, so a wall-clock step neither
+    // refills nor drains them. Creation is a long throttle and keeps the wall clock.
+    appearance: new BucketMap(RATE_LIMITS.appearance, clock, 'monotonic'),
+    rename: new BucketMap(RENAME_LIMIT, clock, 'monotonic'),
   };
 }

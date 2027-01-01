@@ -55,7 +55,7 @@ describe('limiters', () => {
 
   it('never credits time before the high-water mark after a clock rollback', () => {
     const clock = new TestClock();
-    const r = createLimiters(clock).rename.bucket('a');
+    const r = new BucketMap(RENAME_LIMIT, clock).bucket('a');
     clock.set(clock.now() + 20_000);
     expect(r.tryTake()).toBe(true);
     const high = clock.now();
@@ -67,6 +67,44 @@ describe('limiters', () => {
     expect(r.tryTake()).toBe(false);
     clock.set(high + 10_000);
     expect(r.tryTake()).toBe(true);
+  });
+
+  it('the edit buckets follow the monotonic clock: a wall-only step refills nothing, a monotonic step does', () => {
+    const clock = new TestClock();
+    const wallStep = createLimiters(clock).rename.bucket('a');
+    expect(wallStep.tryTake()).toBe(true);
+    clock.set(clock.now() + 10_000);
+    expect(wallStep.tryTake()).toBe(false);
+    const appearance = createLimiters(clock).appearance.bucket('a');
+    for (let i = 0; i < 4; i++) expect(appearance.tryTake()).toBe(true);
+    clock.set(clock.now() + 10_000);
+    expect(appearance.tryTake()).toBe(false);
+    clock.advance(10_000);
+    expect(wallStep.tryTake()).toBe(true);
+    expect(appearance.tryTake()).toBe(true);
+    const create = createLimiters(clock).create.bucket('a');
+    for (let i = 0; i < 5; i++) expect(create.tryTake()).toBe(true);
+    clock.set(clock.now() + 60_000);
+    expect(create.tryTake()).toBe(true);
+  });
+
+  it('BucketMap keeps a separate bucket for inherited property names', () => {
+    const map = new BucketMap(RENAME_LIMIT, new TestClock());
+    for (const key of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      expect(() => map.bucket(key)).not.toThrow();
+      expect(map.bucket(key).tryTake()).toBe(true);
+      expect(map.bucket(key).tryTake()).toBe(false);
+    }
+    expect(map.bucket('other').tryTake()).toBe(true);
+  });
+
+  it('a NaN reading is refused without changing the bucket', () => {
+    const clock = new TestClock();
+    const bucket = new TokenBucket(RENAME_LIMIT, clock, 'monotonic');
+    expect(() => bucket.tryTake(1, Number.NaN)).toThrow(RangeError);
+    expect(() => bucket.tryTake(1, -1)).toThrow(RangeError);
+    expect(bucket.tryTake()).toBe(true);
+    expect(bucket.tryTake()).toBe(false);
   });
 
   it('BucketMap keeps one bucket per key', () => {

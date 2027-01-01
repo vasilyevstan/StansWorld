@@ -370,8 +370,8 @@ describe('boot and purge at room level', () => {
     fx.room.forget([c.id, 999]);
     expect(seen).toEqual([[999]]);
     expect(fx.logs.some((l) => l.includes('ignored awake ids'))).toBe(true);
-    expect(() => fx.room.forget([0])).toThrow(/character ids/);
-    expect(() => fx.room.forget([1.5])).toThrow(/character ids/);
+    expect(() => fx.room.forget([0])).toThrow(/is not an integer/);
+    expect(() => fx.room.forget([1.5])).toThrow(/is not an integer/);
     expect(() => fx.room.forget('5' as unknown as number[])).toThrow(/character ids/);
   });
 });
