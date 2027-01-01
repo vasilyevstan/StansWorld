@@ -352,7 +352,8 @@ async function stagedManifestProblems(next: string, manifest: Manifest): Promise
     return [cannotReadManifest(error)];
   }
   if (bytes === null) return [`${MANIFEST_NAME} is missing`];
-  return new TextDecoder().decode(bytes) === serialiseManifest(manifest)
+  // Byte for byte, as the manifest is written: a text comparison would forgive a byte order mark.
+  return Buffer.from(serialiseManifest(manifest)).equals(bytes)
     ? []
     : [`${MANIFEST_NAME} is not the manifest the tree was checked with`];
 }
