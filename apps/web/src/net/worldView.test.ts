@@ -175,6 +175,52 @@ describe('WorldView.apply PROFILE', () => {
   });
 });
 
+describe('WorldView ENTER snapshot is provisional', () => {
+  it('the first UPDATE of the slot replaces it, whatever its stamp', () => {
+    const view = new WorldView();
+    // ENTER is stamped with the arrival time (tick 102); the UPDATE that follows carries tick 101
+    view.apply(enter(1, 10, 10, 10), 10_250);
+    view.apply(update(101, 1, 20), 10_260);
+    const track = view.players.get(1)?.snapshots ?? [];
+    expect(track.map((s) => [s.t, s.x])).toEqual([[10_100, 20]]);
+  });
+
+  it('later snapshots are ordered as before: a newer one is added, an older one dropped', () => {
+    const view = new WorldView();
+    view.apply(enter(1, 10, 10, 10), 10_250);
+    view.apply(update(101, 1, 20), 10_260);
+    view.apply(update(102, 1, 21), 10_260);
+    view.apply(update(101, 1, 99), 10_270);
+    const track = view.players.get(1)?.snapshots ?? [];
+    expect(track.map((s) => [s.t, s.x])).toEqual([
+      [10_100, 20],
+      [10_200, 21],
+    ]);
+  });
+
+  it('an UPDATE that mentions another slot leaves this ENTER snapshot in place', () => {
+    const view = new WorldView();
+    view.apply(enter(1, 10, 10, 10), 10_250);
+    view.apply(enter(2, 11, 30, 10), 10_250);
+    view.apply(update(102, 2, 31), 10_260);
+    expect(view.players.get(1)?.snapshots.map((s) => s.x)).toEqual([10]);
+  });
+});
+
+describe('WorldView SLEEP orders the cell it writes', () => {
+  // Defensive: a consistent server never lists an awake id in a cell, but a record written by SLEEP
+  // must win over any older record of the same id.
+  it('the position of a SLEEP wins over an older record of the same sleeper in another cell', () => {
+    const view = new WorldView();
+    view.apply(cell(0, []), NOW);
+    view.apply(enter(3, 1, 5, 5), NOW);
+    view.apply(cell(1, [sleeper(1, 70, 5)]), NOW);
+    view.apply({ type: 'SLEEP', slot: 3, x: q(6), z: q(6), heading: 0 }, NOW);
+    expect(view.sleepers()).toHaveLength(1);
+    expect(view.sleepers()[0].mx).toBe(6);
+  });
+});
+
 describe('WorldView.drawRemotes', () => {
   it('draws each player at the render time and snaps a far one', () => {
     const view = new WorldView();

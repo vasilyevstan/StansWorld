@@ -5,6 +5,7 @@ import {
   Nav,
   createTestWorld,
   groundY,
+  isWalkable,
   loadWorld,
   navAt,
   type World,
@@ -129,5 +130,72 @@ describe('LocalPlayer', () => {
     p.step(0, go(1, 0));
     p.step(-1, go(1, 0));
     expect([p.x, p.state]).toEqual([100, Motion.idle]);
+  });
+});
+
+describe('LocalPlayer over a long frame', () => {
+  it('a 1.5 s run at the wall stops at it instead of landing behind it', () => {
+    const p = new LocalPlayer(world);
+    p.reset(197.5, 250, 64);
+    p.step(1.5, go(1, 0, true));
+    expect(p.x).toBeGreaterThan(197.5);
+    expect(p.x).toBeLessThan(200);
+    expect(isWalkable(world, p.x, p.z)).toBe(true);
+  });
+
+  it('a 1.5 s frame along a wall slides along it and never enters it', () => {
+    const p = new LocalPlayer(world);
+    p.reset(198, 250, 64);
+    p.step(1.5, go(1, -0.3, true));
+    expect(p.x).toBeLessThan(200);
+    expect(p.z).toBeLessThan(250);
+    expect(isWalkable(world, p.x, p.z)).toBe(true);
+  });
+
+  it('a 1.5 s frame in the open covers the whole distance', () => {
+    const p = new LocalPlayer(world);
+    p.reset(100, 100, 0);
+    p.step(1.5, go(0, 1, true));
+    expect(p.z).toBeCloseTo(107.5, 9);
+  });
+
+  // The per-frame algorithm before the split, for frames of at most 0.2 s.
+  function oldAdvance(
+    pos: { x: number; z: number },
+    dir: [number, number],
+    run: boolean,
+    dt: number,
+  ) {
+    const len = Math.hypot(dir[0], dir[1]);
+    const ux = dir[0] / len;
+    const uz = dir[1] / len;
+    const state =
+      navAt(world.nav, pos.x, pos.z) === Nav.wade ? Motion.wade : run ? Motion.run : Motion.walk;
+    const dx = ux * MOTION_SPEED_MPS[state] * dt;
+    const dz = uz * MOTION_SPEED_MPS[state] * dt;
+    if (isWalkable(world, pos.x + dx, pos.z + dz)) {
+      pos.x += dx;
+      pos.z += dz;
+    } else if (dx !== 0 && isWalkable(world, pos.x + dx, pos.z)) {
+      pos.x += dx;
+    } else if (dz !== 0 && isWalkable(world, pos.x, pos.z + dz)) {
+      pos.z += dz;
+    }
+  }
+
+  it.each([
+    ['into the wall and along it', 190, 250, [1, 0.4], true, 60, 1 / 60],
+    ['from the shore into the water', 100, 470, [0, 1], false, 20, 1 / 60],
+    ['a 0.2 s frame at the wall', 195, 250, [1, 0], true, 3, 0.2],
+  ] as const)('%s: one frame is exactly what it was', (_name, x, z, dir, run, seconds, dt) => {
+    const p = new LocalPlayer(world);
+    p.reset(x, z, 0);
+    const ref = { x, z };
+    for (let t = 0; t < seconds - 1e-9; t += dt) {
+      p.step(dt, go(dir[0], dir[1], run));
+      oldAdvance(ref, [dir[0], dir[1]], run, dt);
+      expect(p.x).toBeCloseTo(ref.x, 9);
+      expect(p.z).toBeCloseTo(ref.z, 9);
+    }
   });
 });

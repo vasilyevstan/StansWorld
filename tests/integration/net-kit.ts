@@ -46,8 +46,16 @@ interface TimerEntry {
 
 export class ManualTimers implements Timers {
   now = 0;
+  // Timers due at the same instant run newest first (a tie the real event loop may break either way).
+  newestFirst = false;
   private entries: TimerEntry[] = [];
   private seq = 0;
+
+  // Moves the clock without running any timer: the instant a callback that is already queued
+  // (a socket's open event) can observe while a timer is due but not yet dispatched.
+  setNow(ms: number): void {
+    this.now = ms;
+  }
 
   after(ms: number, task: () => void): Cancel {
     const entry: TimerEntry = { at: this.now + ms, seq: this.seq++, task, cancelled: false };
@@ -69,7 +77,7 @@ export class ManualTimers implements Timers {
       this.entries = this.entries.filter((e) => !e.cancelled);
       const due = this.entries
         .filter((e) => e.at <= target)
-        .sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
+        .sort((a, b) => a.at - b.at || (this.newestFirst ? b.seq - a.seq : a.seq - b.seq))[0];
       if (!due) break;
       this.entries.splice(this.entries.indexOf(due), 1);
       this.now = Math.max(this.now, due.at);
@@ -99,6 +107,9 @@ export interface RigIo {
   sent: number;
   received: number;
   connecting: number;
+  // While set, a socket's open event is parked in heldOpens instead of delivered.
+  holdOpen: boolean;
+  heldOpens: (() => void)[];
   sentLog: ClientMessage[];
   // Virtual client time (ms) of each entry of sentLog and receivedLog.
   sentAt: number[];
@@ -133,7 +144,8 @@ export class RealSocket implements WebSocketLike {
     };
     ws.on('open', () => {
       settle();
-      io.enqueue(() => this.onopen?.({}));
+      if (io.holdOpen) io.heldOpens.push(() => this.onopen?.({}));
+      else io.enqueue(() => this.onopen?.({}));
     });
     ws.on('message', (data: Buffer, isBinary: boolean) => {
       io.received++;
@@ -173,8 +185,16 @@ export class RealSocket implements WebSocketLike {
     this.ws.send(data);
   }
 
+  // Called right after the socket was really asked to close (the client's own close call).
+  onCloseCalled: (() => void) | undefined;
+
+  // A browser's WebSocket.close(code) accepts only 1000 or 3000-4999 and throws otherwise.
   close(code?: number): void {
+    if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) {
+      throw new Error(`InvalidAccessError: close code ${code} is not allowed in a browser`);
+    }
     this.ws.close(code);
+    this.onCloseCalled?.();
   }
 }
 
@@ -199,6 +219,8 @@ export interface Rig {
   events: NetEvent[];
   states: NetState[];
   reloads: number;
+  // Virtual client time of each connect() call (an attempt, whether or not it got through).
+  connectAt: number[];
   // While set, new sockets never connect (a network that is down).
   blockConnect: boolean;
   // Local clock minus server wall clock is constant plus this rig's own offset.
@@ -223,6 +245,15 @@ export interface RigOptions {
 }
 
 let rigs = 0;
+
+// Waits for `done()` by event-loop turns, never by a clock: a condition that never comes fails by
+// assertion after a bounded number of turns.
+export async function waitTurns(done: () => boolean, what: string): Promise<void> {
+  for (let turns = 0; !done(); turns++) {
+    if (turns > 300_000) throw new Error(`gave up waiting for ${what}`);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
 
 export function seeded(seed: number): () => number {
   let s = seed >>> 0;
@@ -290,6 +321,8 @@ export class Sim {
       sent: 0,
       received: 0,
       connecting: 0,
+      holdOpen: false,
+      heldOpens: [],
       sentLog: [],
       sentAt: [],
       receivedLog: [],
@@ -314,6 +347,7 @@ export class Sim {
       events: [],
       states: [],
       reloads: 0,
+      connectAt: [],
       blockConnect: false,
       now: () => base + timers.now,
       count: (type) => io.sentLog.filter((m) => m.type === type).length,
@@ -325,6 +359,7 @@ export class Sim {
     };
     rig.client = new NetClient({
       connect: () => {
+        rig.connectAt.push(timers.now);
         if (rig.blockConnect) return new DeadSocket();
         const socket = new RealSocket(
           options.url ?? this.fx.url('/ws'),
@@ -365,11 +400,11 @@ export class Sim {
 
   // Waits (by counters, not by time) until everything sent has arrived.
   async settle(): Promise<void> {
-    const limit = Date.now() + 30_000;
-    for (;;) {
+    // Bounded by event-loop turns, never by a clock: a lost frame fails by assertion, not by a timer.
+    for (let turns = 0; ; turns++) {
       await new Promise<void>((resolve) => setImmediate(resolve));
       if (this.quiet()) return;
-      if (Date.now() > limit) {
+      if (turns > 300_000) {
         throw new Error(
           `never quiet: server got ${this.serverReceived}, clients sent ${this.rigs
             .map((r) => r.io.sent)

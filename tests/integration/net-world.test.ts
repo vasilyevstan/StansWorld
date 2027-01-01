@@ -146,7 +146,7 @@ describe('RESUME inside the grace', () => {
   it('a lost socket goes Disconnected, RESUMEs at once and is back in the world', async () => {
     const { rig } = await dropped();
     rig.sockets[0].ws.terminate();
-    await sim.until(() => rig.client.state.kind === 'world', 'the world again');
+    await sim.until(() => rig.count('RESUME') === 1 && rig.client.state.kind === 'world', 'RESUME');
     expect(kinds(rig.states)).toEqual(['loading', 'world', 'disconnected', 'world']);
     expect(rig.count('HELLO')).toBe(1);
     expect(rig.count('RESUME')).toBe(1);
@@ -158,7 +158,7 @@ describe('RESUME inside the grace', () => {
   it('into a full world it succeeds (the character still counts as awake)', async () => {
     const { rig } = await dropped({ maxAwake: 1 });
     rig.sockets[0].ws.terminate();
-    await sim.until(() => rig.client.state.kind === 'world', 'the world again');
+    await sim.until(() => rig.count('RESUME') === 1 && rig.client.state.kind === 'world', 'RESUME');
     expect(rig.count('RESUME')).toBe(1);
     expect(fx.app.room.awakeById.size).toBe(1);
   });
