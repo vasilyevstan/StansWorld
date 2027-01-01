@@ -174,6 +174,8 @@ export async function startWs(
   options: {
     maxAwake?: number;
     ttlMs?: number;
+    idleSleepMs?: number;
+    graceMs?: number;
     dbPath?: string;
     // The world pack the server runs on (default: the test world A).
     world?: WorldFiles & { capsule: Point };
@@ -188,6 +190,8 @@ export async function startWs(
     config: {
       inactiveTtlMs: options.ttlMs ?? INACTIVE_TTL_MS,
       maxAwake: options.maxAwake ?? 32,
+      idleSleepMs: options.idleSleepMs,
+      graceMs: options.graceMs,
       allowedOrigins: [ORIGIN],
     },
     clock,

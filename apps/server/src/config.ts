@@ -7,12 +7,16 @@ export interface ServerConfig {
   webPort: number;
   inactiveTtlMs: number;
   maxAwake: number;
+  idleSleepMs: number;
+  graceMs: number;
   allowedOrigins: string[];
 }
 
 export interface ConfigOptions {
   // Lets a test use a TTL shorter than the one-hour floor; NODE_ENV=test does the same.
   allowShortTtl?: boolean;
+  // Lets IDLE_SLEEP_MS and GRACE_MS shorten the room's timers; NODE_ENV=test does the same.
+  allowTestTimers?: boolean;
 }
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -27,12 +31,20 @@ export function readConfig(
   const port = readPort('PORT', env.PORT, DEFAULT_PORT);
   const webPort = readPort('WEB_PORT', env.WEB_PORT, DEFAULT_WEB_PORT);
   const allowShort = options.allowShortTtl === true || env.NODE_ENV === 'test';
+  const allowTimers = options.allowTestTimers === true || env.NODE_ENV === 'test';
   return {
     host,
     port,
     webPort,
     inactiveTtlMs: readTtl(env.INACTIVE_TTL_MS, allowShort),
     maxAwake: readMaxAwake(env.MAX_AWAKE),
+    idleSleepMs: readTestTimer(
+      'IDLE_SLEEP_MS',
+      env.IDLE_SLEEP_MS,
+      ROOM_DEFAULTS.idleSleepMs,
+      allowTimers,
+    ),
+    graceMs: readTestTimer('GRACE_MS', env.GRACE_MS, ROOM_DEFAULTS.graceMs, allowTimers),
     allowedOrigins: readOrigins(host, port, webPort, env.PUBLIC_APP_URL),
   };
 }
@@ -46,6 +58,28 @@ function readMaxAwake(value: string | undefined): number {
     throw new Error(`MAX_AWAKE must be an integer from 1 to ${MAX_AWAKE_LIMIT}, got "${text}"`);
   }
   return n;
+}
+
+// A test-only shortening of a room timer: unset means the default; outside tests any value stops
+// startup, and so does a blank, non-numeric, zero, unsafe or longer-than-default one.
+function readTestTimer(
+  name: string,
+  value: string | undefined,
+  defaultMs: number,
+  allowed: boolean,
+): number {
+  if (value === undefined) return defaultMs;
+  if (!allowed) {
+    throw new Error(`${name} is only accepted when NODE_ENV=test; unset it to run for real`);
+  }
+  const text = value.trim();
+  const ms = Number(text);
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(ms) || ms < 1 || ms > defaultMs) {
+    throw new Error(
+      `${name} must be a whole number of milliseconds from 1 to ${defaultMs}, got "${text}"`,
+    );
+  }
+  return ms;
 }
 
 function readPort(name: string, value: string | undefined, fallback: number): number {

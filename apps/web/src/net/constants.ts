@@ -8,6 +8,22 @@ export const HIDDEN_SLEEP_MS = 60_000;
 
 // The server keeps a dropped character awake for 15 s; RESUME is tried only inside that window.
 export const GRACE_MS = 15_000;
+
+// The four timings a build for tests may shorten (see NetDeps.timings); the defaults are the
+// constants above.
+export interface NetTimings {
+  activityMs: number;
+  pingMs: number;
+  hiddenSleepMs: number;
+  graceMs: number;
+}
+
+export const DEFAULT_TIMINGS: Readonly<NetTimings> = {
+  activityMs: ACTIVITY_INTERVAL_MS,
+  pingMs: PING_INTERVAL_MS,
+  hiddenSleepMs: HIDDEN_SLEEP_MS,
+  graceMs: GRACE_MS,
+};
 export const RESUME_RETRY_MS = 1_000;
 // A socket that has not produced WELCOME (or a BYE) by then is abandoned.
 export const LOADING_TIMEOUT_MS = 10_000;

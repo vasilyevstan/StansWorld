@@ -9,17 +9,15 @@ import {
   type ServerMessage,
 } from '@stansworld/protocol';
 import {
-  ACTIVITY_INTERVAL_MS,
   AWAKE_DRAW_RANGE_M,
   CLOSE_FAULT,
   CLOSE_LOAD_TIMEOUT,
   CLOSE_NORMAL,
-  GRACE_MS,
-  HIDDEN_SLEEP_MS,
+  DEFAULT_TIMINGS,
   LOADING_TIMEOUT_MS,
-  PING_INTERVAL_MS,
   PROFILE_WINDOW_MS,
   RESUME_RETRY_MS,
+  type NetTimings,
 } from './constants';
 import { ClockSync, echoRoundTrip, echoStamp } from './clockSync';
 import { renderTimeMs, type Pose } from './interpolation';
@@ -76,6 +74,8 @@ export interface NetDeps {
   // Called when WELCOME's worldHash is not the loaded pack's: fetch the current pack (a page
   // reload in the app). The client then wakes again with HELLO.
   reload(): LoadedWorld | Promise<LoadedWorld>;
+  // Shortened keep-alive, ping, hidden-tab and grace timings; only a build for tests passes this.
+  timings?: Partial<NetTimings>;
 }
 
 type Phase = 'hello' | 'resume';
@@ -114,9 +114,11 @@ export class NetClient {
   private readonly listeners = new Set<(event: NetEvent) => void>();
   private readonly cancels = new Map<string, Cancel>();
   private readonly unsubscribeVisibility: Cancel;
+  private readonly timings: NetTimings;
   listenerErrors: unknown[] = [];
 
   constructor(private readonly deps: NetDeps) {
+    this.timings = { ...DEFAULT_TIMINGS, ...deps.timings };
     this.loaded = deps.world;
     this.player = new LocalPlayer(deps.world.world);
     this.unsubscribeVisibility = deps.visibility.subscribe((hidden) => this.onVisibility(hidden));
@@ -551,7 +553,7 @@ export class NetClient {
   // grace is over.
   private startGrace(): void {
     this.cancelAll();
-    this.graceEndsAtMs = this.deps.clock.now() + GRACE_MS;
+    this.graceEndsAtMs = this.deps.clock.now() + this.timings.graceMs;
     const epoch = this.epoch;
     this.setState({ kind: 'disconnected' });
     if (epoch !== this.epoch) return;
@@ -575,7 +577,7 @@ export class NetClient {
   // ---- timers
 
   private armActivity(): void {
-    this.arm('activity', ACTIVITY_INTERVAL_MS, () => {
+    this.arm('activity', this.timings.activityMs, () => {
       if (!this.sleepRequested) {
         this.send({ type: this.deps.activity.consumeInput() ? 'ACTIVE' : 'HEARTBEAT' });
       }
@@ -584,7 +586,7 @@ export class NetClient {
   }
 
   private armPing(): void {
-    this.arm('ping', PING_INTERVAL_MS, () => {
+    this.arm('ping', this.timings.pingMs, () => {
       if (!this.sleepRequested) {
         this.send({ type: 'PING', t: echoStamp(this.deps.clock.now()) });
       }
@@ -603,7 +605,7 @@ export class NetClient {
   // SLEEP goes out when the tab has been hidden HIDDEN_SLEEP_MS in all, `hiddenForMs` of it already.
   private armHidden(hiddenForMs: number): void {
     this.cancel('hidden');
-    this.arm('hidden', Math.max(0, HIDDEN_SLEEP_MS - hiddenForMs), () => {
+    this.arm('hidden', Math.max(0, this.timings.hiddenSleepMs - hiddenForMs), () => {
       if (this.current.kind !== 'world' || this.sleepRequested) return;
       this.sleepRequested = 'hidden';
       this.send({ type: 'SLEEP' });

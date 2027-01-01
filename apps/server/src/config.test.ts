@@ -69,6 +69,55 @@ describe('INACTIVE_TTL_MS', () => {
     }
   });
 
+  it('reads IDLE_SLEEP_MS and GRACE_MS: the defaults when unset, shortened only in tests', () => {
+    expect(readConfig({})).toMatchObject({ idleSleepMs: 120_000, graceMs: 15_000 });
+    expect(readConfig({ IDLE_SLEEP_MS: '3000', GRACE_MS: '1500', NODE_ENV: 'test' })).toMatchObject(
+      { idleSleepMs: 3000, graceMs: 1500 },
+    );
+    expect(readConfig({ IDLE_SLEEP_MS: ' 7 ' }, { allowTestTimers: true }).idleSleepMs).toBe(7);
+    expect(readConfig({ GRACE_MS: '1' }, { allowTestTimers: true }).graceMs).toBe(1);
+    // the defaults themselves are the largest accepted values
+    expect(
+      readConfig({ IDLE_SLEEP_MS: '120000', GRACE_MS: '15000', NODE_ENV: 'test' }),
+    ).toMatchObject({ idleSleepMs: 120_000, graceMs: 15_000 });
+  });
+
+  it('stops startup when either timer is set outside tests, naming the variable', () => {
+    for (const env of [{}, { NODE_ENV: 'production' }, { NODE_ENV: 'development' }]) {
+      expect(() => readConfig({ ...env, IDLE_SLEEP_MS: '3000' })).toThrow(/IDLE_SLEEP_MS/);
+      expect(() => readConfig({ ...env, GRACE_MS: '1500' })).toThrow(/GRACE_MS/);
+      expect(() => readConfig({ ...env, IDLE_SLEEP_MS: '' })).toThrow(/IDLE_SLEEP_MS/);
+    }
+  });
+
+  it.each([
+    ['IDLE_SLEEP_MS', 120_000],
+    ['GRACE_MS', 15_000],
+  ] as const)(
+    'stops startup on a blank, non-numeric, zero, negative, unsafe or too long %s',
+    (name, max) => {
+      const bad = [
+        '',
+        '  ',
+        'abc',
+        '1e3',
+        '1.5',
+        '0',
+        '-5',
+        '99999999999999999999',
+        String(max + 1),
+      ];
+      for (const value of bad) {
+        expect(() => readConfig({ [name]: value, NODE_ENV: 'test' })).toThrow(
+          new RegExp(`${name} must be a whole number`),
+        );
+        expect(() => readConfig({ [name]: value }, { allowTestTimers: true })).toThrow(
+          new RegExp(`${name} must be`),
+        );
+      }
+    },
+  );
+
   it('reads MAX_AWAKE: default 32, 1 to 255, anything else stops startup', () => {
     expect(readConfig({}).maxAwake).toBe(32);
     expect(readConfig({ MAX_AWAKE: '1' }).maxAwake).toBe(1);

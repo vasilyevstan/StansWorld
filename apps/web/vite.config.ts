@@ -27,5 +27,11 @@ export default defineConfig(({ mode }) => {
       proxy: { '/api': target, '/ws': { target, ws: true } },
     },
     build: { outDir: '../../dist/web', emptyOutDir: true },
+    // `vite preview` serves the production build for the e2e check; same proxy as the dev server.
+    preview: {
+      host,
+      strictPort: true,
+      proxy: { '/api': target, '/ws': { target, ws: true } },
+    },
   };
 });

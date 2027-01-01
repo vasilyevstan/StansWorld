@@ -7,6 +7,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@stansworld/characters": "*",
     "@stansworld/protocol": "*",
     "@stansworld/world": "*"
   },

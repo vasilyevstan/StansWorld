@@ -13,6 +13,7 @@ import {
   type LoadedWorld,
   type NetEvent,
   type NetState,
+  type NetTimings,
   type Timers,
   type VisibilitySource,
   type WebSocketLike,
@@ -247,6 +248,8 @@ export interface RigOptions {
   delay?: () => number;
   // Another server than the fixture's (for a server that sends what the real one never does).
   url?: string;
+  // Shortened client timings (the test-build override of the app).
+  timings?: Partial<NetTimings>;
 }
 
 let rigs = 0;
@@ -379,6 +382,7 @@ export class Sim {
       visibility,
       activity,
       world: pack(variant).loaded,
+      timings: options.timings,
       reload: () => {
         rig.reloads++;
         if (options.reload) return options.reload();
