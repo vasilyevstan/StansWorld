@@ -498,3 +498,120 @@ describe('H5: survivors Y01-Y03', () => {
     expect(second.take()).toEqual([expiredForget(bob.id)]);
   });
 });
+
+// Review round 4 of PR 8: H8 (a known expired sleeper whose current row cannot be encoded keeps
+// its last-sent record), H9 (a stale record keeps its owner for the wire order).
+
+describe('H8: a known expired sleeper with an unencodable row keeps its last-sent record', () => {
+  const setRevision = (id: number, revision: number) =>
+    poison(`UPDATE characters SET revision = ${revision} WHERE id = ${id}`);
+
+  it('(a) the resent CELL lists Bob at the last-sent revision; the purge sends one FORGET, a second none', () => {
+    const bob = fx.character(2, 'Bob', OLD, centre.z);
+    setRevision(bob.id, VARINT_MAX);
+    start();
+    const w = joinAt(1, 901);
+    expect(sleepersOf(w.take())).toEqual([
+      expect.objectContaining({ id: bob.id, revision: VARINT_MAX }),
+    ]);
+    setRevision(bob.id, VARINT_MAX + 1);
+    interest.changed(bob.id);
+    fx.clock.advance(fx.room.config.ttlMs);
+    const fresh = fx.character(3, 'Fresh', OLD + 1, centre.z);
+    interest.changed(fresh.id);
+    mono += 10_000;
+    interest.tick();
+    const seen = w.take();
+    expect(sleepersOf(seen)).toEqual([
+      expect.objectContaining({ id: bob.id, revision: VARINT_MAX }),
+      expect.objectContaining({ id: fresh.id }),
+    ]);
+    expect(forgets(seen)).toEqual([]);
+    interest.forgotten([bob.id], ForgetReason.expired);
+    expect(w.take()).toEqual([expiredForget(bob.id)]);
+    interest.forgotten([bob.id], ForgetReason.expired);
+    expect(w.take()).toEqual([]);
+  });
+
+  it('(b) two viewers with different last-sent revisions each keep their own record and get one FORGET', () => {
+    const bob = fx.character(2, 'Bob', OLD, centre.z);
+    setRevision(bob.id, VARINT_MAX - 5);
+    start();
+    const first = joinAt(1, 901);
+    first.take();
+    setRevision(bob.id, VARINT_MAX);
+    interest.changed(bob.id);
+    const second = joinAt(3, 902);
+    expect(sleepersOf(second.take())).toEqual([
+      expect.objectContaining({ id: bob.id, revision: VARINT_MAX }),
+    ]);
+    setRevision(bob.id, VARINT_MAX + 1);
+    interest.changed(bob.id);
+    fx.clock.advance(fx.room.config.ttlMs);
+    const fresh = fx.character(4, 'Fresh', OLD + 1, centre.z);
+    interest.changed(fresh.id);
+    mono += 10_000;
+    interest.tick();
+    const one = first.take();
+    const two = second.take();
+    expect(sleepersOf(one)[0]).toEqual(
+      expect.objectContaining({ id: bob.id, revision: VARINT_MAX - 5 }),
+    );
+    expect(sleepersOf(two)[0]).toEqual(
+      expect.objectContaining({ id: bob.id, revision: VARINT_MAX }),
+    );
+    interest.forgotten([bob.id], ForgetReason.expired);
+    expect(first.take()).toEqual([expiredForget(bob.id)]);
+    expect(second.take()).toEqual([expiredForget(bob.id)]);
+    interest.forgotten([bob.id], ForgetReason.expired);
+    expect(first.take()).toEqual([]);
+    expect(second.take()).toEqual([]);
+  });
+
+  it('(c) an expired unencodable row never sent to this session is neither listed nor forgotten', () => {
+    const bob = fx.character(2, 'Bob', OLD, centre.z);
+    setRevision(bob.id, VARINT_MAX + 1);
+    start();
+    fx.clock.advance(fx.room.config.ttlMs);
+    const w = joinAt(1, 901);
+    expect(sleepersOf(w.take())).toEqual([]);
+    interest.forgotten([bob.id], ForgetReason.expired);
+    expect(w.take()).toEqual([]);
+  });
+
+  it('(d) a live unencodable row is still dropped from the CELL', () => {
+    const bob = fx.character(2, 'Bob', OLD, centre.z);
+    setRevision(bob.id, VARINT_MAX);
+    start();
+    const w = joinAt(1, 901);
+    w.take();
+    setRevision(bob.id, VARINT_MAX + 1);
+    interest.changed(bob.id);
+    const fresh = fx.character(3, 'Fresh', OLD + 1, centre.z);
+    interest.changed(fresh.id);
+    mono += 10_000;
+    interest.tick();
+    expect(sleepersOf(w.take()).map((s) => s.id)).toEqual([fresh.id]);
+  });
+});
+
+describe('H9: a stale record keeps its owner for the wire order', () => {
+  it('an owned stale sleeper with a higher id than a foreign one is listed first', () => {
+    const foreign = fx.character(2, 'Foreign', OLD + 1, centre.z);
+    const own = fx.character(1, 'Own', OLD, centre.z);
+    start();
+    const w = joinAt(1, 901);
+    w.take();
+    poison(`UPDATE characters SET x = ${NEW} WHERE id = ${own.id}`);
+    interest.changed(own.id);
+    fx.clock.advance(fx.room.config.ttlMs);
+    poison(`UPDATE characters SET last_active_at = ${fx.clock.now()} WHERE id = ${foreign.id}`);
+    interest.changed(foreign.id);
+    const fresh = fx.character(3, 'Fresh', OLD + 2, centre.z);
+    interest.changed(fresh.id);
+    mono += 10_000;
+    interest.tick();
+    const listed = cellsOf(w.take()).find((c) => c.cell === cellA);
+    expect(listed?.sleepers.map((s) => s.id)).toEqual([own.id, foreign.id, fresh.id]);
+  });
+});
