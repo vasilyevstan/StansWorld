@@ -252,3 +252,9 @@ def tip_controls():
     must_fail(enforce_tips, 'control', on, expected=2)  # a card fell out of the judged rung
     must_fail(enforce_tips, 'control', on + on, expected=1)  # or one joined it
     enforce_tips('control', on + on, expected=2)
+    must_fail(lambda: enforce_tips('lod0', [0.0, 0.0]))  # the pinned count of the band is enforced by default
+    must_fail(lambda: enforce_tips('lodH', [0.0] * 3))
+    enforce_tips('lod0', [0.0] * EXPECTED_LOWER['lod0'])
+    half = np.array([(0.02, 0.02, 0.0), (0.03, 0.02, 0.0), (0.02, 0.02, 0.0), (0.03, 0.02, MAX_TIP * 1.3)], float)
+    must_fail(enforce_tips, 'control', tip_distances(half, cards, surf_p, surf_f, 0.1))  # one tip vertex free, one on the head: the farthest decides
+    assert 0.0184 * 1.19 <= MAX_TIP <= 0.02633 / 1.19, 'MAX_TIP must keep 19 % of margin from lodH (18.4 mm) and the d2872cb lod0 cards (26.3 mm)'

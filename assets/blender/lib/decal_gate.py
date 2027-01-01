@@ -128,6 +128,8 @@ def negative_controls():
     must_fail(enforce, 'control', run({'patch': patch}))  # the flag omitted
     must_fail(enforce, 'control', run({'flag': flag}))  # the patch omitted
     must_fail(enforce, 'control', run({'flag': flag[:1], 'patch': patch}))  # one disc missing
+    must_fail(enforce, 'control', run({'flag': flag[:1], 'patch': patch}, fs=faces[:1] + faces[2:]))  # ... and its faces removed too
+    must_fail(enforce, 'control', run({'flag': flag, 'patch': patch[:2]}, fs=faces[:4]))  # a stripe removed with its faces
     must_fail(enforce, 'control', run({'flag': flag, 'patch': patch[:2]}))  # one stripe missing
     must_fail(enforce, 'control', run({'patch': patch[:2]}, fs=faces[2:4]))  # badge and middle stripe removed: two stripes remain
     must_fail(enforce, 'control', run({'patch': patch[:1] + patch[2:]}, fs=faces[2:3] + faces[4:]))  # badge and one stripe removed
