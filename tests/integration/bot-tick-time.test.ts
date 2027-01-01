@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   describeTicks,
   gcInside,
+  judgeAttempts,
   MEASURED_TICKS,
   measureTicks,
   p50,
@@ -71,14 +72,8 @@ describe('tick time gate', () => {
     if (load >= 4) {
       throw new Error(`the machine is busy (load ${load}); rerun the tick gate when it is quiet`);
     }
-    const results: string[] = [];
-    let failures: string[] = [];
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    const verdict = await judgeAttempts(async (attempt) => {
       const { samples, load: at, advance, gc, starved } = await measureSwarm();
-      failures = [...tickTimeFailures(samples, MEASURED_TICKS), ...starved];
-      results.push(
-        `run ${attempt}: p99 ${p99(samples).toFixed(3)} ms, load ${at.toFixed(2)}, ${describeTicks(samples, advance, gc)}`,
-      );
       if (process.env.TICKGATE_JSON) {
         const flush = samples.map((total, i) => total - (advance[i] ?? 0));
         console.log(
@@ -89,17 +84,21 @@ describe('tick time gate', () => {
             whole: { p50: p50(samples), p99: p99(samples) },
             advance: { p50: p50(advance), p99: p99(advance) },
             flush: { p50: p50(flush), p99: p99(flush) },
-            passed: failures.length === 0,
+            passed: tickTimeFailures(samples, MEASURED_TICKS).length === 0 && starved.length === 0,
             slowest: slowestTicks(samples),
           })}`,
         );
       }
-      if (failures.length === 0) break;
-    }
+      return {
+        samples,
+        starved,
+        text: `p99 ${p99(samples).toFixed(3)} ms, load ${at.toFixed(2)}, ${describeTicks(samples, advance, gc)}`,
+      };
+    }, MEASURED_TICKS);
     console.log(
-      `tick p99 (${WARMUP_TICKS} warm-up, ${MEASURED_TICKS} measured): ${results.join(' | ')}`,
+      `tick p99 (${WARMUP_TICKS} warm-up, ${MEASURED_TICKS} measured): ${verdict.message}`,
     );
-    expect(failures).toEqual([]);
+    expect(verdict.ok, verdict.message).toBe(true);
   }, 600_000);
 
   it('NEGATIVE: a 6 ms tick fails the gate', async () => {

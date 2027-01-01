@@ -310,7 +310,9 @@ The tick gate times only the real tick work (`advance` and `flush`) for 600 tick
 ticks with 100 bots (the join, then the 100 warm-up ticks, then the 600 measured ones; the join
 transient is over within 6 ticks of the WELCOME, so nothing else is run in between), on a machine
 whose one-minute load average is below 4 (the test waits for it
-and records the load); one timing-only rerun is allowed and both results are printed. Every step
+and records the load); one timing-only rerun is allowed and both results are printed. A first
+attempt that is starved or has the wrong number of ticks fails at once, with no rerun: it measured
+nothing. Every step
 must be exactly one real `room.advance` (the child counts them), and in each attempt every bot must
 have read at least 85 % of the calculated 99-mover downstream (700 B per tick) in the measured
 window, so a gate over an idle or stopped server fails. A fixture

@@ -21,11 +21,22 @@ export function splitProblems(scripts: Record<string, string>): string[] {
   if (alone !== `vitest run ${GATE}`)
     problems.push('test:tickgate is not the tick gate file alone');
   const steps = (scripts.check ?? '').split('&&').map((step) => step.trim());
+  const count = (name: string): number => steps.filter((s) => s === `npm run ${name}`).length;
   const at = (name: string): number => steps.indexOf(`npm run ${name}`);
-  if (at('test:integration') < 0) problems.push('check does not run test:integration');
-  if (at('test:tickgate') < 0) problems.push('check does not run test:tickgate');
-  if (at('test:tickgate') >= 0 && at('test:tickgate') !== at('test:integration') + 1) {
-    problems.push('the tick gate does not directly follow test:integration');
+  for (const name of ['test:integration', 'test:tickgate']) {
+    if (count(name) === 0) problems.push(`check does not run ${name}`);
+    else if (count(name) > 1)
+      problems.push(`check runs npm run ${name} ${count(name)} times, not exactly once`);
+  }
+  if (count('test:tickgate') === 1 && count('test:integration') === 1) {
+    if (at('test:tickgate') !== at('test:integration') + 1) {
+      problems.push('the tick gate does not directly follow test:integration');
+    }
+  }
+  for (const [name, body] of Object.entries(scripts)) {
+    if (name !== 'check' && body.includes('npm run test:tickgate')) {
+      problems.push(`script ${name} also runs npm run test:tickgate`);
+    }
   }
   return problems;
 }
@@ -133,7 +144,14 @@ describe('the tick gate runs alone', () => {
 
 // The CI job that calls `npm run check` must be the only place the integration suite runs; a step
 // that runs the folder beside it would run the tick gate next to other files.
+const DRAFT_SKIP =
+  "github.event_name != 'pull_request' || github.event.pull_request.draft == false";
+
+const canFail = (key: string): boolean =>
+  key.startsWith('continue-on-error:') && !/^continue-on-error:\s*false\s*$/.test(key);
+
 export function ciProblems(workflow: string): string[] {
+  const lines = workflow.split('\n');
   const runs = [...workflow.matchAll(/^\s*-?\s*run:\s*(.+?)\s*$/gm)].map((m) => m[1]);
   const problems: string[] = [];
   if (runs.filter((r) => r === 'npm run check').length !== 1) {
@@ -143,6 +161,53 @@ export function ciProblems(workflow: string): string[] {
     if (/tests\/integration|test:integration|test:tickgate|vitest/.test(r)) {
       problems.push(`a CI step runs tests on its own: ${r}`);
     }
+  }
+  const indent = (line: string): number => line.length - line.trimStart().length;
+  const run = lines.findIndex((l) => /^\s*(-\s*)?run:\s*npm run check\s*$/.test(l));
+  if (run < 0) return problems;
+  // The step starts at its dash line (the run key may follow an `if:` key) and ends at the next
+  // line at the dash indentation or lower.
+  let at = run;
+  while (at > 0 && !/^\s*-\s/.test(lines[at])) at--;
+  const dash = indent(lines[at]);
+  const stepKeys: string[] = [lines[at].trim().replace(/^-\s*/, '')];
+  for (
+    let i = at + 1;
+    i < lines.length && (lines[i].trim() === '' || indent(lines[i]) > dash);
+    i++
+  ) {
+    if (indent(lines[i]) === dash + 2) stepKeys.push(lines[i].trim());
+  }
+  if (stepKeys.some((k) => k.startsWith('if:'))) {
+    problems.push('the `npm run check` step has an if condition');
+  }
+  if (stepKeys.some(canFail)) {
+    problems.push('the `npm run check` step has continue-on-error');
+  }
+  // The job: the keys at the indentation of `steps:`, in the block that holds this step.
+  let steps = at;
+  while (steps >= 0 && !(/^\s*steps:\s*$/.test(lines[steps]) && indent(lines[steps]) < dash))
+    steps--;
+  if (steps < 0) return problems;
+  const keyIndent = indent(lines[steps]);
+  let start = steps;
+  while (start > 0 && indent(lines[start - 1]) >= keyIndent) start--;
+  const jobKeys: string[] = [];
+  for (
+    let i = start;
+    i < lines.length && (lines[i].trim() === '' || indent(lines[i]) >= keyIndent);
+    i++
+  ) {
+    if (indent(lines[i]) === keyIndent) jobKeys.push(lines[i].trim());
+  }
+  const jobIf = jobKeys.find((k) => k.startsWith('if:'));
+  if (jobIf !== undefined && jobIf !== `if: ${DRAFT_SKIP}`) {
+    problems.push(
+      'the job of the `npm run check` step has an if condition other than the draft skip',
+    );
+  }
+  if (jobKeys.some(canFail)) {
+    problems.push('the job of the `npm run check` step has continue-on-error');
   }
   return problems;
 }
@@ -203,5 +268,11 @@ describe('the CI workflow runs the split through npm run check', () => {
     expect(ciProblems(workflow(['continue-on-error: true'], []))).toEqual([
       'the job of the `npm run check` step has continue-on-error',
     ]);
+    // The condition written before the run key is the same step.
+    const ifFirst = workflow([], []).replace(
+      '      - run: npm run check',
+      '      - if: ${{ false }}\n        run: npm run check',
+    );
+    expect(ciProblems(ifFirst)).toEqual(['the `npm run check` step has an if condition']);
   });
 });

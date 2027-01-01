@@ -165,6 +165,21 @@ export async function judgeAttempts(
   run: (attempt: number) => Promise<Attempt>,
   expected = 600,
 ): Promise<Verdict> {
-  await run(1);
-  return { ok: true, attempts: 1, message: String(expected) };
+  const texts: string[] = [];
+  let failures: string[] = [];
+  let attempts: number;
+  for (attempts = 1; attempts <= 2; attempts++) {
+    const attempt = await run(attempts);
+    texts.push(`run ${attempts}: ${attempt.text}`);
+    const timing = tickTimeFailures(attempt.samples, expected);
+    const wrongCount = attempt.samples.length !== expected;
+    failures = [...timing, ...attempt.starved];
+    // Only a pure timing miss is worth a second measurement; a starved or short run measured
+    // nothing, and a second run would hide that.
+    const timingOnly = !wrongCount && attempt.starved.length === 0;
+    if (failures.length === 0 || !timingOnly) break;
+  }
+  const used = Math.min(attempts, 2);
+  const message = [...texts, ...failures.map((f) => `run ${used}: ${f}`)].join(' | ');
+  return { ok: failures.length === 0, attempts: used, message };
 }
