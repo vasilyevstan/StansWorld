@@ -9,7 +9,7 @@ rules.
 | Path                  | Role                                                                                                           |
 | --------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `apps/web`            | Browser client. Three.js from M1, React only for UI overlays from M3. The dev server proxies `/api` and `/ws`. |
-| `apps/server`         | Local Node server: `node:http` JSON API today; `ws` rooms and `node:sqlite` persistence from M2.               |
+| `apps/server`         | Local Node server: `node:http` JSON API and `node:sqlite` persistence; `ws` rooms come next in M2.             |
 | `packages/protocol`   | Binary wire format, opcodes and constants. No dependencies.                                                    |
 | `packages/world`      | Deterministic shared rules: clock, seasons, weather, terrain height, navigation, movement validation.          |
 | `packages/characters` | Name rules today; catalogue, appearance code and validator from M2.                                            |
@@ -40,6 +40,33 @@ can stay on loopback. `HOST=0.0.0.0` opens both to the LAN.
   in plain modules separate from `ws` and SQLite, so a later deployment adds an adapter instead of
   a redesign. Tests use the real `ws` and a temporary SQLite file, not fakes.
 - **Local first.** Nothing here deploys anywhere. Hosting is a later decision.
+
+## Server modules (`apps/server/src`)
+
+| Module               | Role                                                                                                                                                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clock.ts`           | `Clock { now() }` (wall-clock ms), the system clock and a controllable `TestClock`. The only seam.                                                                                    |
+| `config.ts`          | Environment: `HOST`, `PORT`, `WEB_PORT`, `PUBLIC_APP_URL`, `INACTIVE_TTL_MS`. Bad values stop startup.                                                                                |
+| `store/`             | `node:sqlite` (`DatabaseSync`, WAL). Migrations by `PRAGMA user_version` with a file copy before each. Players, characters, thumbs, meta; sleep, wake, checkpoint and crash recovery. |
+| `expiry.ts`          | `isExpired(now, lastActiveAt, ttlMs)` and the purge (boot and hourly, injectable scheduler).                                                                                          |
+| `identity.ts`        | Anonymous identity cookie (hash-only storage) and the shared Origin allow-list check.                                                                                                 |
+| `rateLimit.ts`       | Token buckets on the `Clock`: character creation, appearance and rename, shared per player.                                                                                           |
+| `api/`               | Plain `node:http` routes: `/api/me`, `/api/characters`, `/api/characters/:id`, `/thumb`.                                                                                              |
+| `app.ts`, `index.ts` | `createApp(deps)` takes every dependency; `index.ts` composes the real ones.                                                                                                          |
+
+Rules the modules enforce:
+
+- **One expiry rule.** `isExpired` is the only place that compares `now - last_active_at` with the
+  TTL; the purge, the roster and the wake path all call it. Asleep characters only: an awake one is
+  never expired. The TTL counts wall-clock time, including time the server was off.
+- **Every HTTP write** checks Origin, then identity, then ownership (a foreign or expired id answers
+  404, so existence is not leaked), then the shared appearance validator and name rules, then the
+  rate limits. A refused write saves nothing and does not bump `revision`.
+- **`revision`** grows in the same transaction as an accepted name or look change, and only when the
+  value actually changes. A new look drops the stored thumbnail, which shows the look only.
+- The WebSocket layer (M2a-3) reuses `Clock`, `Limiters`, the Origin check, and the store's
+  `wakeCharacter`, `sleepCharacter` and `checkpointAwake`; the in-memory sleeper cell index lives
+  there, not in the store.
 
 ## Toolchain
 
