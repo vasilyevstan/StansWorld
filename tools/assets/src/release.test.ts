@@ -695,6 +695,25 @@ describe('a file that is replaced after its folder was listed', () => {
     await symlink(target, file);
   }
 
+  async function becomesFolder(file: string) {
+    await rm(file);
+    await mkdir(file);
+  }
+
+  /** Opening `file` and looking at it work, but reading it through the open file fails with `failure`; the file itself is untouched. */
+  async function readFails(file: string, failure: Error) {
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(open).mockImplementation((async (target: string, ...rest: [number]) => {
+      const handle = await actual.open(target, ...rest);
+      if (target === file) {
+        handle.readFile = (async () => {
+          throw failure;
+        }) as never;
+      }
+      return handle;
+    }) as never);
+  }
+
   /** What opening `file` failed with, as the code under test received it. */
   function openRejection(file: string): unknown {
     const { calls, settledResults } = vi.mocked(open).mock;
@@ -770,6 +789,43 @@ describe('a file that is replaced after its folder was listed', () => {
     await expect(refused).rejects.toMatchObject({ cause: { code: 'ENOENT' } });
     expect(await causeOf(refused)).toBe(openRejection(at('base', binOf(old.pack))));
   });
+
+  // A folder in the place of a listed file is no file to copy: it is refused with what reading it
+  // failed with, and never copied as an empty file.
+  it('is refused by name, with the reason and the error it came from, when a folder has taken its place', async () => {
+    const old = await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const victim = binOf(old.pack);
+    await onceListed(at('base', 'characters'), () => becomesFolder(at('base', victim)));
+
+    const refused = assemble(built, at('out'), at('tree'), at('base'));
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(EISDIR/);
+    await expect(refused).rejects.toMatchObject({ cause: { code: 'EISDIR' } });
+    expect(await exists(at('tree', victim))).toBe(false);
+  });
+
+  // What the read through the open file fails with is what the copy is refused with: the name is
+  // not read instead (it still names a file here), nothing is copied for it, and a file that cannot
+  // be read is never copied as an empty one.
+  it.each(['ENOENT', 'EACCES'])(
+    'is refused by name, with the reason and the error it came from, when it cannot be read once it is open (%s)',
+    async (code) => {
+      const old = await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
+      const built = await build(at('out'));
+      const victim = binOf(old.pack);
+      const failure = Object.assign(new Error(`${code}: the read failed`), { code });
+      await readFails(at('base', victim), failure);
+
+      const refused = assemble(built, at('out'), at('tree'), at('base'));
+      await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+      await expect(refused).rejects.toThrow(
+        new RegExp(`^characters/other\\.bin cannot be copied \\(${code}`),
+      );
+      expect(await causeOf(refused)).toBe(failure);
+      expect(await exists(at('tree', victim))).toBe(false);
+    },
+  );
 
   // A link that took the place of a listed file is refused whatever it points at: what the copy
   // would read is not the file that was listed, and the bytes at the end of a link are not looked at.

@@ -12,7 +12,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { diskReader, listFiles, readInside, replaceFile } from './files';
+import { diskReader, listFiles, readInside, readRegular, replaceFile } from './files';
 import { MaterialsError } from './materials';
 import { makePipe, runWatched } from './pipeTesting';
 
@@ -219,6 +219,30 @@ describe('diskReader and the file it looked at', () => {
     await expect(diskReader(root)('a/z.bin')).rejects.toThrow('stat failed');
     expect(closed).toBe(1);
   });
+
+  // Whatever the read through the open file fails with is what the caller gets, even ENOENT: the
+  // name is not read instead (here it still names a file) and a file that cannot be read is not
+  // taken for an empty one.
+  it.each(['ENOENT', 'EACCES', 'EIO'])(
+    'fails with the very error the read through the open file failed with (%s), closes the file once and reads nothing by name',
+    async (code) => {
+      const failure = Object.assign(new Error(`${code}: the read failed`), { code });
+      let closed = 0;
+      await opening((handle) => {
+        const close = handle.close;
+        handle.readFile = (async () => {
+          throw failure;
+        }) as never;
+        handle.close = () => {
+          closed += 1;
+          return close();
+        };
+      });
+      await expect(readRegular(path.join(root, 'a/z.bin'))).rejects.toBe(failure);
+      expect(vi.mocked(open)).toHaveBeenCalledTimes(1);
+      expect(closed).toBe(1);
+    },
+  );
 
   it('reports a file that cannot be closed instead of hiding it', async () => {
     await opening((handle) => {

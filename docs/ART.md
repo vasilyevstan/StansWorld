@@ -252,9 +252,12 @@ in the M1b pull request: a deliberate change to it must make a test fail.
   a fresh folder with exclusive writes, so no existing file, and no link, is ever written through.
   Every copy reads its source through the open file, without waiting and without following a link
   at the file itself (`readRegular` with `followLinks: false`): a named pipe or a link that takes
-  the place of a listed file is refused by name, not waited for and not read through. The reader of
-  the runtime folder for checks (`diskReader`) still follows links, and its findings about them are
-  unchanged. Only the last part of a path is looked at (see the limits below).
+  the place of a listed file is refused by name, not waited for and not read through. A folder
+  in its place, or a read through the open file that fails (EISDIR, EACCES, EIO, even ENOENT), is
+  refused with the error it failed with: the name is never read again and nothing is copied for
+  it. The reader of the runtime folder for checks (`diskReader`) still follows links, and its
+  findings about them are unchanged. Only the last part of a path is looked at (see the limits
+  below).
   The boundary is deliberately narrow: the tools trust the run folder they create and the
   repository's Blender scripts, and the folders above a root may be links. A root is resolved to a
   plain path before it is judged, because the file system follows a link that is spelled with a
