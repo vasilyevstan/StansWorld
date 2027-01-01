@@ -125,6 +125,120 @@ describe('G5 rig structure (glTF JSON)', () => {
     ]);
   });
 
+  describe('the accessors that carry the joints and the weights', () => {
+    type Data = Float32Array | Uint8Array | Uint16Array | Uint32Array;
+    const JOINTS = '"body_lod0": JOINTS_0 must be VEC4 of unsigned bytes or shorts, not normalised';
+    const WEIGHTS =
+      '"body_lod0": WEIGHTS_0 must be VEC4 of floats or normalised unsigned bytes or shorts';
+
+    /** Replace one attribute of `body_lod0` with an accessor of another kind and check the rig. */
+    async function withAttribute(
+      attribute: 'JOINTS_0' | 'WEIGHTS_0',
+      type: 'VEC3' | 'VEC4' | 'SCALAR',
+      array: Data,
+      normalized = false,
+    ) {
+      const doc = rigDocument();
+      remapSkins(doc, testContract);
+      const replacement = doc
+        .createAccessor()
+        .setType(type)
+        .setArray(array as never)
+        .setNormalized(normalized)
+        .setBuffer(doc.getRoot().listBuffers()[0]);
+      primitiveOf(doc, 'body_lod0').setAttribute(attribute, replacement);
+      return checkRigStructure(await toJson(doc), testContract);
+    }
+
+    it('passes the accessors a pipeline writes (false-positive control)', async () => {
+      const doc = rigDocument();
+      remapSkins(doc, testContract);
+      expect(checkRigStructure(await toJson(doc), testContract)).toEqual([]);
+    });
+
+    it.each<[string, 'VEC3' | 'VEC4', Data, boolean]>([
+      ['unsigned shorts', 'VEC4', new Uint16Array(16), false],
+      ['unsigned bytes', 'VEC4', new Uint8Array(16), false],
+    ])('accepts joints as VEC4 of %s', async (_name, type, array, normalized) => {
+      expect(await withAttribute('JOINTS_0', type, array, normalized)).toEqual([]);
+    });
+
+    it.each<[string, 'VEC3' | 'VEC4' | 'SCALAR', Data, boolean]>([
+      ['floats', 'VEC4', new Float32Array(16), false],
+      ['unsigned ints', 'VEC4', new Uint32Array(16), false],
+      ['normalised bytes', 'VEC4', new Uint8Array(16), true],
+      ['three components', 'VEC3', new Uint8Array(12), false],
+      ['one component', 'SCALAR', new Uint8Array(4), false],
+    ])('fails joints that are %s', async (_name, type, array, normalized) => {
+      const findings = await withAttribute('JOINTS_0', type, array, normalized);
+      expect(findings).toContain(JOINTS);
+    });
+
+    it('fails joints that are the position data', async () => {
+      const doc = rigDocument();
+      remapSkins(doc, testContract);
+      const primitive = primitiveOf(doc, 'body_lod0');
+      primitive.setAttribute('JOINTS_0', primitive.getAttribute('POSITION'));
+      expect(checkRigStructure(await toJson(doc), testContract)).toEqual([JOINTS]);
+    });
+
+    it.each<[string, Data, boolean]>([
+      ['floats', new Float32Array(16), false],
+      ['normalised unsigned bytes', new Uint8Array(16), true],
+      ['normalised unsigned shorts', new Uint16Array(16), true],
+    ])('accepts weights as VEC4 of %s', async (_name, array, normalized) => {
+      expect(await withAttribute('WEIGHTS_0', 'VEC4', array, normalized)).toEqual([]);
+    });
+
+    it.each<[string, 'VEC3' | 'VEC4' | 'SCALAR', Data, boolean]>([
+      ['bytes that are not normalised', 'VEC4', new Uint8Array(16), false],
+      ['shorts that are not normalised', 'VEC4', new Uint16Array(16), false],
+      ['floats in three components', 'VEC3', new Float32Array(12), false],
+      ['one float', 'SCALAR', new Float32Array(4), false],
+    ])('fails weights that are %s', async (_name, type, array, normalized) => {
+      const findings = await withAttribute('WEIGHTS_0', type, array, normalized);
+      expect(findings).toContain(WEIGHTS);
+    });
+
+    it('fails weights that are the position data', async () => {
+      const doc = rigDocument();
+      remapSkins(doc, testContract);
+      const primitive = primitiveOf(doc, 'body_lod0');
+      primitive.setAttribute('WEIGHTS_0', primitive.getAttribute('POSITION'));
+      expect(checkRigStructure(await toJson(doc), testContract)).toEqual([WEIGHTS]);
+    });
+
+    it.each<['JOINTS_0' | 'WEIGHTS_0', number]>([
+      ['JOINTS_0', 3],
+      ['JOINTS_0', 5],
+      ['WEIGHTS_0', 3],
+      ['WEIGHTS_0', 5],
+    ])('fails %s with %i elements when the primitive has 4 positions', async (attribute, count) => {
+      const array =
+        attribute === 'JOINTS_0' ? new Uint8Array(count * 4) : new Float32Array(count * 4);
+      expect(await withAttribute(attribute, 'VEC4', array)).toEqual([
+        `"body_lod0": ${attribute} has ${count} elements for 4 positions`,
+      ]);
+    });
+
+    it('reports a wrong type and a wrong count together, once each', async () => {
+      expect(await withAttribute('JOINTS_0', 'VEC4', new Float32Array(12))).toEqual([
+        JOINTS,
+        '"body_lod0": JOINTS_0 has 3 elements for 4 positions',
+      ]);
+    });
+
+    it('does not judge an accessor that does not exist: the shape gate reports that', async () => {
+      const doc = rigDocument();
+      remapSkins(doc, testContract);
+      const json = await toJson(doc);
+      const mesh = json.meshes!.find((candidate) => candidate.name === 'body_lod0')!;
+      mesh.primitives[0].attributes.JOINTS_0 = 99;
+      mesh.primitives[0].attributes.WEIGHTS_0 = 98;
+      expect(checkRigStructure(json, testContract)).toEqual([]);
+    });
+  });
+
   it.each(['JOINTS_1', 'WEIGHTS_1', 'JOINTS_2'])(
     'fails on a primitive with a %s attribute: more than four influences per vertex',
     async (attribute) => {

@@ -1,4 +1,5 @@
 import {
+  cp,
   link,
   lstat,
   mkdir,
@@ -404,19 +405,85 @@ describe('assembleTree', () => {
     expect((await assemble(built, at('out'), at('t4'), at('not-there'))).baseSha256).toBeNull();
   });
 
-  it('never writes through a link that is already in the folder it assembles into', async () => {
-    await commitTo(at('base'), 'characters/other.gltf');
-    await mkdir(at('outside'));
-    await writeFile(at('outside', 'other.bin'), 'sentinel');
-    await mkdir(at('tree', 'characters'), { recursive: true });
-    await symlink(at('outside', 'other.bin'), at('tree', 'characters/other.bin'));
+  it('records the files of the base as it read them: none for a base that was not there, an empty list for an empty folder', async () => {
+    const other = await commitTo(at('base'), 'characters/other.gltf');
+    await mkdir(at('bare'));
     const built = await build(at('out'));
 
-    await expect(assemble(built, at('out'), at('tree'), at('base'))).rejects.toMatchObject({
-      code: 'EEXIST',
+    expect((await assemble(built, at('out'), at('t1'), at('base'))).baseFiles).toEqual(
+      namesOf(other.pack),
+    );
+    expect((await assemble(built, at('out'), at('t2'), at('bare'))).baseFiles).toEqual([]);
+    expect((await assemble(built, at('out'), at('t3'), null)).baseFiles).toBeNull();
+    expect((await assemble(built, at('out'), at('t4'), at('not-there'))).baseFiles).toBeNull();
+  });
+
+  describe('writes only into a folder it creates or one that is empty', () => {
+    async function refusal(tree: string) {
+      await commitTo(at('base'), 'characters/other.gltf');
+      const built = await build(at('out'));
+      const refused = assemble(built, at('out'), tree, at('base'));
+      await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+      return refused.catch((error: Error) => error.message);
+    }
+
+    it('a tree folder that already holds a link to a file: nothing is written through it', async () => {
+      await mkdir(at('outside'));
+      await writeFile(at('outside', 'other.bin'), 'sentinel');
+      await mkdir(at('tree', 'characters'), { recursive: true });
+      await symlink(at('outside', 'other.bin'), at('tree', 'characters/other.bin'));
+
+      expect(await refusal(at('tree'))).toBe(
+        `${at('tree')} is not empty (characters); the tree must be a new, empty folder`,
+      );
+
+      expect(await readFile(at('outside', 'other.bin'), 'utf8')).toBe('sentinel');
     });
 
-    expect(await readFile(at('outside', 'other.bin'), 'utf8')).toBe('sentinel');
+    it('a tree folder that already holds a link to a folder: the pack is not written through it', async () => {
+      await mkdir(at('outside'));
+      await mkdir(at('tree'));
+      await symlink(at('outside'), at('tree', 'characters'));
+
+      expect(await refusal(at('tree'))).toBe(
+        `${at('tree')} is not empty (characters); the tree must be a new, empty folder`,
+      );
+
+      expect(await readdir(at('outside'))).toEqual([]);
+    });
+
+    it('a tree that is itself a link: nothing is written through it', async () => {
+      await mkdir(at('outside'));
+      await symlink(at('outside'), at('tree'));
+
+      expect(await refusal(at('tree'))).toBe(
+        `${at('tree')} is a link; the tree must be a new, empty folder`,
+      );
+
+      expect(await readdir(at('outside'))).toEqual([]);
+    });
+
+    it('a tree that is a file', async () => {
+      await writeFile(at('tree'), 'not a folder');
+
+      expect(await refusal(at('tree'))).toBe(
+        `${at('tree')} is not a folder; the tree must be a new, empty folder`,
+      );
+
+      expect(await readFile(at('tree'), 'utf8')).toBe('not a folder');
+    });
+
+    it('an empty folder is fine (false-positive control)', async () => {
+      await commitTo(at('base'), 'characters/other.gltf');
+      await mkdir(at('tree'));
+      const built = await build(at('out'));
+
+      const assembly = await assemble(built, at('out'), at('tree'), at('base'));
+
+      expect(Object.keys(await snapshot(at('tree')))).toEqual(
+        [...Object.keys(assembly.manifest.files), 'manifest.json'].sort(),
+      );
+    });
   });
 
   describe('refuses what is not plainly a file or a folder, before it writes anything', () => {
@@ -630,34 +697,109 @@ describe('promoteTree', () => {
     expect(renamed()).toEqual([['assets.next-TOKEN', 'assets']]);
   });
 
-  it('refuses to replace a runtime folder that changed since the build read it, and leaves that change alone', async () => {
+  /** Two builds from the same runtime folder, each with its own tree, ready to promote. */
+  async function twoBuilds() {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const first = await build(at('out-a'), 'characters/a.gltf');
+    const second = await build(at('out-b'), 'characters/b.gltf');
+    return {
+      a: await assemble(first, at('out-a'), at('tree-a'), at('runtime')),
+      b: await assemble(second, at('out-b'), at('tree-b'), at('runtime')),
+    };
+  }
+
+  const changedWhile = (detail: string) =>
+    `the runtime folder changed while this build ran (${detail}); build again`;
+
+  it('refuses to replace a runtime folder whose files changed since the build read it, puts it back and says what changed', async () => {
     const old = await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const before = await snapshot(at('runtime'));
     const built = await build(at('out'));
     const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
     await commitTo(at('runtime'), 'characters/other.gltf', {}, old.manifest);
     const after = await snapshot(at('runtime'));
+    const added = Object.keys(after).filter((file) => !(file in before));
 
     const refused = promoteTree(at('tree'), at('runtime'), assembly);
     await expect(refused).rejects.toBeInstanceOf(ReleaseError);
     await expect(refused).rejects.toThrow(
-      'the runtime folder changed while this build ran; build again',
+      changedWhile(`its files changed: added ${added.join(', ')}`),
     );
 
     expect(await snapshot(at('runtime'))).toEqual(after);
     expect(await entries()).toEqual(['out', 'runtime', 'tree']);
-    expect(renamed()).toEqual([]);
+    expect(renamed()).toEqual([
+      ['runtime', 'runtime.previous-TOKEN'],
+      ['runtime.previous-TOKEN', 'runtime'],
+    ]);
   });
 
-  it('refuses the same way when the runtime folder appeared after the build found none', async () => {
+  it('names what was added and what was removed, five names at most of each', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await rm(at('runtime', 'characters/test.bin'));
+    for (const name of ['a', 'b', 'c', 'd', 'e', 'f']) await writeFile(at('runtime', name), 'x');
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      changedWhile('its files changed: added a, b, c, d, e, ...; removed characters/test.bin'),
+    );
+  });
+
+  it('refuses a runtime folder with the same files and another manifest', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await writeFile(at('runtime', 'manifest.json'), serialiseManifest(emptyManifest()));
+    const after = await snapshot(at('runtime'));
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      changedWhile('its manifest changed'),
+    );
+
+    expect(await snapshot(at('runtime'))).toEqual(after);
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+  });
+
+  it('never deletes a file that was added to the runtime folder after the build read it', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await writeFile(at('runtime', 'notes.txt'), 'keep me');
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      changedWhile('its files changed: added notes.txt'),
+    );
+
+    expect(await readFile(at('runtime', 'notes.txt'), 'utf8')).toBe('keep me');
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+  });
+
+  it('refuses the same way when the runtime folder appeared after the build found none, and keeps what is in it', async () => {
     const built = await build(at('out'));
     const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
     const other = await commitTo(at('runtime'), 'characters/other.gltf');
 
     await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
-      'the runtime folder changed while this build ran; build again',
+      changedWhile('it did not exist when the build started'),
     );
 
     expect(Object.keys(await snapshot(at('runtime')))).toEqual(namesOf(other.pack));
+    expect(renamed()).toEqual([]);
+  });
+
+  it('does not delete a lone file in a runtime folder that appeared after the build found none', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await mkdir(at('runtime'));
+    await writeFile(at('runtime', 'notes.txt'), 'keep me');
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      changedWhile('it did not exist when the build started'),
+    );
+
+    expect(await readFile(at('runtime', 'notes.txt'), 'utf8')).toBe('keep me');
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
   });
 
   it('refuses the same way when the runtime folder was removed after the build read it', async () => {
@@ -667,11 +809,168 @@ describe('promoteTree', () => {
     await rm(at('runtime'), { recursive: true });
 
     await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
-      'the runtime folder changed while this build ran; build again',
+      changedWhile('it was removed'),
     );
 
     expect(await exists(at('runtime'))).toBe(false);
     expect(await entries()).toEqual(['out', 'tree']);
+  });
+
+  it('refuses a runtime folder that is removed between the check and the swap', async () => {
+    await commitTo(at('runtime'), 'characters/other.gltf');
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(rename).mockImplementationOnce((async (from: string, to: string) => {
+      await rm(from, { recursive: true });
+      return actual.rename(from, to);
+    }) as never);
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      changedWhile('it was removed'),
+    );
+
+    expect(await entries()).toEqual(['out', 'tree']);
+  });
+
+  it('refuses a runtime folder that is swapped for a link to a copy of it between the check and the swap', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await cp(at('runtime'), at('copy'), { recursive: true });
+    const copied = await snapshot(at('copy'));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(rename).mockImplementationOnce((async (from: string, to: string) => {
+      await rm(from, { recursive: true });
+      await symlink(at('copy'), from);
+      return actual.rename(from, to);
+    }) as never);
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(changedWhile('it is not a real folder now'));
+
+    expect((await lstat(at('runtime'))).isSymbolicLink()).toBe(true);
+    expect(await snapshot(at('copy'))).toEqual(copied);
+    expect(await entries()).toEqual(['copy', 'out', 'runtime', 'tree']);
+  });
+
+  it('refuses to replace a generation that another promotion installed after this one checked the folder', async () => {
+    const { b } = await twoBuilds();
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    // Another promotion finished between this one's check of the folder and its take of it. A second
+    // promotion that started while this one was staging would be stopped by the leftover check, so
+    // the generation a finished promotion of A leaves (A's tree) is put there directly.
+    vi.mocked(rename).mockImplementationOnce((async (from: string, to: string) => {
+      await rm(from, { recursive: true });
+      await cp(at('tree-a'), from, { recursive: true });
+      return actual.rename(from, to);
+    }) as never);
+
+    const refused = promoteTree(at('tree-b'), at('runtime'), b);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(
+      /^the runtime folder changed while this build ran \(its files changed: added characters\/a\.bin, characters\/a\.gltf, tex\/[0-9a-f]{16}\.ktx2\); build again$/,
+    );
+
+    expect(await snapshot(at('runtime'))).toEqual(await snapshot(at('tree-a')));
+    expect(await findLeftovers(at('runtime'))).toEqual([]);
+  });
+
+  it('lets exactly one of two promotions started from the same runtime folder win', async () => {
+    const { a, b } = await twoBuilds();
+
+    const results = await Promise.allSettled([
+      promoteTree(at('tree-a'), at('runtime'), a),
+      promoteTree(at('tree-b'), at('runtime'), b),
+    ]);
+
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const winner = results[0]?.status === 'fulfilled' ? 'tree-a' : 'tree-b';
+    expect(await snapshot(at('runtime'))).toEqual(await snapshot(at(winner)));
+    expect(await findLeftovers(at('runtime'))).toEqual([]);
+    const lost = results.find((result) => result.status === 'rejected');
+    expect(lost?.status === 'rejected' && lost.reason).toBeInstanceOf(ReleaseError);
+  });
+
+  it('fails cleanly when another promotion installed the first runtime folder before this one did', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), null);
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(rename).mockImplementationOnce((async (from: string, to: string) => {
+      await mkdir(to);
+      await writeFile(path.join(to, 'theirs.txt'), 'theirs');
+      return actual.rename(from, to);
+    }) as never);
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(changedWhile('another promotion installed one first'));
+
+    expect(await readFile(at('runtime', 'theirs.txt'), 'utf8')).toBe('theirs');
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
+  });
+
+  it('never follows a manifest that was replaced by a link after the build read the folder', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await writeFile(at('elsewhere.json'), await readFile(at('runtime', 'manifest.json')));
+    await rm(at('runtime', 'manifest.json'));
+    await symlink(at('elsewhere.json'), at('runtime', 'manifest.json'));
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      changedWhile('it now holds entries that are not regular files: manifest.json'),
+    );
+
+    expect((await lstat(at('runtime', 'manifest.json'))).isSymbolicLink()).toBe(true);
+    expect(await entries()).toEqual(['elsewhere.json', 'out', 'runtime', 'tree']);
+  });
+
+  it('says where the old generation is when it changed and cannot be put back either', async () => {
+    await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await writeFile(at('runtime', 'notes.txt'), 'keep me');
+    const before = await snapshot(at('runtime'));
+    await scriptRenames('real', new Error('no space'));
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    const [previous] = await findLeftovers(at('runtime'));
+    expect(previous).toMatch(/^runtime\.previous-[0-9a-f]{8}$/);
+    await expect(refused).rejects.toThrow(
+      'the runtime folder changed while this build ran (its files changed: added notes.txt), and the ' +
+        `old generation could not be put back: it is at ${at(previous ?? '')} (no space); move it back to ${at('runtime')}`,
+    );
+
+    expect(await snapshot(at(previous ?? ''))).toEqual(before);
+    expect(await exists(at('runtime'))).toBe(false);
+  });
+
+  it('refuses a tree that is itself a link, and stages nothing', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('real-tree'), null);
+    await symlink(at('real-tree'), at('tree'));
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(
+      `${at('tree')} is a link; the tree must be a real folder`,
+    );
+
+    expect(await entries()).toEqual(['out', 'real-tree', 'tree']);
+    expect(renamed()).toEqual([]);
+  });
+
+  it('refuses a tree that is not there', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), null);
+    await rm(at('tree'), { recursive: true });
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      `${at('tree')} does not exist; there is nothing to promote`,
+    );
   });
 
   it('never writes into a live file: a hard link to one keeps its old bytes', async () => {
@@ -818,13 +1117,26 @@ describe('promoteTree', () => {
 
   it('is not stopped by an obsolete file that is already gone from the runtime folder', async () => {
     const old = await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    await rm(at('runtime', old.pack.textures.baseColor));
     const built = await build(at('out'));
     const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
-    await rm(at('runtime', old.pack.textures.baseColor));
 
     await promoteTree(at('tree'), at('runtime'), assembly);
 
     expect(await snapshot(at('runtime'))).toEqual(await snapshot(at('tree')));
+  });
+
+  it('refuses a runtime folder that lost a file the new version no longer uses after the build read it', async () => {
+    const old = await commitTo(at('runtime'), 'characters/test.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+    await rm(at('runtime', old.pack.textures.baseColor));
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      changedWhile(`its files changed: removed ${old.pack.textures.baseColor}`),
+    );
+
+    expect(await entries()).toEqual(['out', 'runtime', 'tree']);
   });
 });
 

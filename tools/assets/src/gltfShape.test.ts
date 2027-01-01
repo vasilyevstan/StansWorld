@@ -45,13 +45,23 @@ function valid(): Record<string, unknown> {
         buffer: 0,
         byteOffset: 100,
         byteLength: 100,
-        byteStride: 16,
-        extensions: { EXT_meshopt_compression: { buffer: 0, byteOffset: 0, byteLength: 50 } },
+        byteStride: 20,
+        extensions: {
+          EXT_meshopt_compression: {
+            buffer: 0,
+            byteOffset: 0,
+            byteLength: 50,
+            byteStride: 20,
+            count: 5,
+            mode: 'ATTRIBUTES',
+            filter: 'NONE',
+          },
+        },
       },
     ],
     accessors: [
-      // five strides of 16 bytes and a last element of 12: 92 of the 100 bytes
-      { bufferView: 1, componentType: 5126, type: 'VEC3', count: 6 },
+      // four strides of 20 bytes and a last element of 12: 92 of the 100 bytes
+      { bufferView: 1, componentType: 5126, type: 'VEC3', count: 5 },
       { bufferView: 0, componentType: 5126, type: 'MAT4', count: 1 },
       // 64 + 17 * 2 + 2 = 100 of the 100 bytes: the last element ends exactly at the end
       { bufferView: 0, byteOffset: 64, componentType: 5123, type: 'SCALAR', count: 18 },
@@ -161,8 +171,8 @@ describe('G11 glTF shape', () => {
       ],
       [
         'a view that ends one byte past its buffer',
-        ['bufferViews.1.byteLength', 101],
-        'buffer view 1 ends at byte 201, beyond the 200 bytes of buffer 0',
+        ['bufferViews.0.byteLength', 201],
+        'buffer view 0 ends at byte 201, beyond the 200 bytes of buffer 0',
       ],
       [
         'a view that starts past its buffer',
@@ -213,6 +223,169 @@ describe('G11 glTF shape', () => {
     });
   });
 
+  describe('compressed buffer views (EXT_meshopt_compression)', () => {
+    /** A file with one compressed view: `extension` is what the extension carries and `parent` what the view itself carries. */
+    function compressedFile(
+      extension: Record<string, unknown> = {},
+      parent: Record<string, unknown> = {},
+    ) {
+      return {
+        asset: { version: '2.0' },
+        buffers: [{ uri: 'a.bin', byteLength: 1000 }],
+        bufferViews: [
+          {
+            buffer: 0,
+            byteLength: 64,
+            byteStride: 16,
+            ...parent,
+            extensions: {
+              EXT_meshopt_compression: {
+                buffer: 0,
+                byteLength: 40,
+                byteStride: 16,
+                count: 4,
+                mode: 'ATTRIBUTES',
+                ...extension,
+              },
+            },
+          },
+        ],
+      };
+    }
+    const place = 'buffer view 0 (compressed data)';
+
+    it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+      ['attributes', {}, {}],
+      ['attributes with the filter spelled out', { filter: 'NONE' }, {}],
+      [
+        'a quaternion track',
+        { filter: 'QUATERNION', byteStride: 8 },
+        { byteStride: 8, byteLength: 32 },
+      ],
+      [
+        'normals, 4 bytes each',
+        { filter: 'OCTAHEDRAL', byteStride: 4 },
+        { byteStride: 4, byteLength: 16 },
+      ],
+      [
+        'normals, 8 bytes each',
+        { filter: 'OCTAHEDRAL', byteStride: 8 },
+        { byteStride: 8, byteLength: 32 },
+      ],
+      [
+        'exponent-coded floats',
+        { filter: 'EXPONENTIAL', byteStride: 12 },
+        { byteStride: 12, byteLength: 48 },
+      ],
+      [
+        'triangles with 16-bit indices and no stride on the view',
+        { mode: 'TRIANGLES', byteStride: 2, count: 6 },
+        { byteStride: undefined, byteLength: 12 },
+      ],
+      [
+        'an index sequence with 32-bit indices',
+        { mode: 'INDICES', byteStride: 4, count: 5 },
+        { byteStride: undefined, byteLength: 20 },
+      ],
+    ])('accepts %s (the controls for the rules below)', (_name, extension, parent) => {
+      expect(checkGltfShape(compressedFile(extension, parent))).toEqual([]);
+    });
+
+    it.each<[string, Record<string, unknown>, Record<string, unknown>, string]>([
+      ['no count', { count: undefined }, {}, `${place} needs a count above zero`],
+      ['a count of zero', { count: 0 }, {}, `${place} needs a count above zero`],
+      ['a count with a fraction', { count: 2.5 }, {}, `${place} needs a count above zero`],
+      ['no byteStride', { byteStride: undefined }, {}, `${place} needs a byteStride above zero`],
+      ['a byteStride of zero', { byteStride: 0 }, {}, `${place} needs a byteStride above zero`],
+      [
+        'no mode',
+        { mode: undefined },
+        {},
+        `${place} needs a mode of ATTRIBUTES, TRIANGLES or INDICES`,
+      ],
+      [
+        'an unknown mode',
+        { mode: 'QUADS' },
+        {},
+        `${place} needs a mode of ATTRIBUTES, TRIANGLES or INDICES`,
+      ],
+      [
+        'an unknown filter',
+        { filter: 'BLUR' },
+        {},
+        `${place} has a filter that is not NONE, OCTAHEDRAL, QUATERNION or EXPONENTIAL`,
+      ],
+      [
+        'a filter that is a number',
+        { filter: 0 },
+        {},
+        `${place} has a filter that is not NONE, OCTAHEDRAL, QUATERNION or EXPONENTIAL`,
+      ],
+      [
+        'a view stride that differs from the one of its compressed data',
+        {},
+        { byteStride: 12 },
+        'buffer view 0: byteStride 12 differs from the 16 of its compressed data',
+      ],
+      [
+        'a view length that is not count times stride',
+        {},
+        { byteLength: 60 },
+        'buffer view 0: byteLength 60 must be count 4 times byteStride 16 (64 bytes)',
+      ],
+      [
+        'attributes with a stride that is not a multiple of 4',
+        { byteStride: 18 },
+        { byteStride: 18, byteLength: 72 },
+        `${place}: byteStride 18 must be a multiple of 4 and at most 256 for ATTRIBUTES`,
+      ],
+      [
+        'attributes with a stride above 256',
+        { byteStride: 260, count: 1 },
+        { byteStride: 260, byteLength: 260 },
+        `${place}: byteStride 260 must be a multiple of 4 and at most 256 for ATTRIBUTES`,
+      ],
+      [
+        'triangles with a count that is not a multiple of 3',
+        { mode: 'TRIANGLES', byteStride: 2, count: 4 },
+        { byteStride: undefined, byteLength: 8 },
+        `${place}: count 4 must be a multiple of 3 for TRIANGLES`,
+      ],
+      [
+        'triangles with a stride that is not an index size',
+        { mode: 'TRIANGLES', byteStride: 3, count: 6 },
+        { byteStride: undefined, byteLength: 18 },
+        `${place}: byteStride 3 must be 2 or 4 for TRIANGLES`,
+      ],
+      [
+        'indices with a stride that is not an index size',
+        { mode: 'INDICES', byteStride: 8, count: 3 },
+        { byteStride: undefined, byteLength: 24 },
+        `${place}: byteStride 8 must be 2 or 4 for INDICES`,
+      ],
+      [
+        'a filter on triangles',
+        { mode: 'TRIANGLES', byteStride: 2, count: 3, filter: 'OCTAHEDRAL' },
+        { byteStride: undefined, byteLength: 6 },
+        `${place}: filter OCTAHEDRAL only applies to ATTRIBUTES`,
+      ],
+      [
+        'the normal filter on elements that are not 4 or 8 bytes',
+        { filter: 'OCTAHEDRAL', byteStride: 12 },
+        { byteStride: 12, byteLength: 48 },
+        `${place}: byteStride 12 must be 4 or 8 for the OCTAHEDRAL filter`,
+      ],
+      [
+        'the quaternion filter on elements that are not 8 bytes',
+        { filter: 'QUATERNION', byteStride: 16 },
+        {},
+        `${place}: byteStride 16 must be 8 for the QUATERNION filter`,
+      ],
+    ])('fails %s', (_name, extension, parent, expected) => {
+      expect(checkGltfShape(compressedFile(extension, parent))).toEqual([expected]);
+    });
+  });
+
   describe('accessors', () => {
     it.each<[string, Change, string]>([
       ['a count of zero', ['accessors.0.count', 0], 'accessor 0 needs a count above zero'],
@@ -250,8 +423,28 @@ describe('G11 glTF shape', () => {
       ],
       [
         'one stride more than a strided view holds',
-        ['accessors.0.count', 7],
-        'accessor 0 needs 108 bytes of buffer view 1, which has 100',
+        ['accessors.0.count', 6],
+        'accessor 0 needs 112 bytes of buffer view 1, which has 100',
+      ],
+      [
+        'an offset with a fraction',
+        ['accessors.2.byteOffset', 0.5],
+        'accessor 2 has a byteOffset that is not a whole number',
+      ],
+      [
+        'an offset below zero',
+        ['accessors.2.byteOffset', -4],
+        'accessor 2 has a byteOffset that is not a whole number',
+      ],
+      [
+        'an offset that is text',
+        ['accessors.2.byteOffset', '64'],
+        'accessor 2 has a byteOffset that is not a whole number',
+      ],
+      [
+        'sparse storage, whose own views nothing here would check',
+        ['accessors.0.sparse', { count: 1, indices: { bufferView: 9 }, values: { bufferView: 9 } }],
+        'accessor 0 uses sparse storage, which this pipeline does not support',
       ],
     ])('%s', (_name, [path, value], expected) => {
       const json = valid();
@@ -442,11 +635,57 @@ describe('G11 glTF shape', () => {
         ['animations.0.channels.0.target', 1],
         'animation 0 channel 0: target must be an object',
       ],
+      [
+        'a channel without a target',
+        ['animations.0.channels.0.target', undefined],
+        'animation 0 channel 0: target is missing',
+      ],
+      [
+        'a channel target without a path',
+        ['animations.0.channels.0.target.path', undefined],
+        'animation 0 channel 0: target path must be translation, rotation, scale or weights',
+      ],
+      [
+        'a channel target whose path animates nothing this pipeline knows',
+        ['animations.0.channels.0.target.path', 'pointer'],
+        'animation 0 channel 0: target path must be translation, rotation, scale or weights',
+      ],
+      [
+        'channels that are not a list',
+        ['animations.0.channels', {}],
+        'animation 0: channels must be a list',
+      ],
+      [
+        'no channels at all',
+        ['animations.0.channels', undefined],
+        'animation 0: channels must be a list',
+      ],
     ])('%s', (_name, [path, value], expected) => {
       const json = valid();
       set(json, path, value);
       expect(checkGltfShape(json)).toEqual([expected]);
     });
+
+    it.each([undefined, 'samplers', {}])(
+      'fails samplers that are not a list (%j), next to the channels that then name none',
+      (value) => {
+        const json = valid();
+        set(json, 'animations.0.samplers', value);
+        expect(checkGltfShape(json)).toEqual([
+          'animation 0: samplers must be a list',
+          'animation 0 channel 0: sampler 0 does not exist',
+        ]);
+      },
+    );
+
+    it.each(['translation', 'rotation', 'scale', 'weights'])(
+      'accepts a channel that animates %s (control)',
+      (target) => {
+        const json = valid();
+        set(json, 'animations.0.channels.0.target.path', target);
+        expect(checkGltfShape(json)).toEqual([]);
+      },
+    );
   });
 
   describe('materials, textures and images', () => {

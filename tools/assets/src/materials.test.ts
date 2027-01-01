@@ -5,6 +5,7 @@ import {
   type MaterialsFile,
   checkMaterialBindings,
   checkMaterialSlots,
+  checkMaterialTextures,
   parseMaterials,
   resolveInside,
   specOf,
@@ -212,5 +213,92 @@ describe('G8 checkMaterialBindings', () => {
     expect(checkMaterialBindings(json)).toEqual([
       'mesh "m" primitive 1 uses material 1, which does not exist',
     ]);
+  });
+});
+
+describe('G8 checkMaterialTextures', () => {
+  const primitive = (material?: number) => ({
+    attributes: { POSITION: 0 },
+    ...(material === undefined ? {} : { material }),
+  });
+  const bound = {
+    pbrMetallicRoughness: {
+      baseColorTexture: { index: 0 },
+      metallicRoughnessTexture: { index: 2 },
+    },
+    normalTexture: { index: 1 },
+    occlusionTexture: { index: 2 },
+  };
+  const without = (...slots: ('baseColor' | 'metallicRoughness' | 'normal' | 'occlusion')[]) => {
+    const material = structuredClone(bound) as NonNullable<GltfJson['materials']>[number];
+    if (slots.includes('baseColor')) delete material.pbrMetallicRoughness!.baseColorTexture;
+    if (slots.includes('metallicRoughness')) {
+      delete material.pbrMetallicRoughness!.metallicRoughnessTexture;
+    }
+    if (slots.includes('normal')) delete material.normalTexture;
+    if (slots.includes('occlusion')) delete material.occlusionTexture;
+    return material;
+  };
+  const pack = (...materials: NonNullable<GltfJson['materials']>): GltfJson => ({
+    materials,
+    meshes: [{ primitives: materials.map((_, index) => primitive(index)) }],
+  });
+
+  it('passes materials that bind all four textures (false-positive control)', () => {
+    expect(checkMaterialTextures(pack({ name: 'a', ...bound }, { name: 'b', ...bound }))).toEqual(
+      [],
+    );
+  });
+
+  it.each(['baseColor', 'metallicRoughness', 'normal', 'occlusion'] as const)(
+    'fails a material without its %s texture',
+    (slot) => {
+      expect(checkMaterialTextures(pack({ name: 'mat_body', ...without(slot) }))).toEqual([
+        `material "mat_body" has no ${slot} texture`,
+      ]);
+    },
+  );
+
+  it('lists every missing texture of one material in slot order, in one finding', () => {
+    expect(
+      checkMaterialTextures(pack({ name: 'mat_body', ...without('normal', 'baseColor') })),
+    ).toEqual(['material "mat_body" has no baseColor, normal textures']);
+    expect(checkMaterialTextures(pack({ name: 'mat_flat' }))).toEqual([
+      'material "mat_flat" has no baseColor, metallicRoughness, normal, occlusion textures',
+    ]);
+  });
+
+  it('reports one finding per material, however many primitives use it', () => {
+    const json: GltfJson = {
+      materials: [{ name: 'mat_body', ...without('normal') }],
+      meshes: [{ primitives: [primitive(0), primitive(0)] }, { primitives: [primitive(0)] }],
+    };
+    expect(checkMaterialTextures(json)).toEqual(['material "mat_body" has no normal texture']);
+  });
+
+  it('judges only the materials a primitive uses', () => {
+    const json: GltfJson = {
+      materials: [{ name: 'mat_used', ...bound }, { name: 'mat_spare' }],
+      meshes: [{ primitives: [primitive(0)] }],
+    };
+    expect(checkMaterialTextures(json)).toEqual([]);
+  });
+
+  it('names a material without a name by its index', () => {
+    expect(checkMaterialTextures(pack({ ...without('occlusion') }))).toEqual([
+      'material "0" has no occlusion texture',
+    ]);
+  });
+
+  it('leaves a primitive without a material, or with a material that does not exist, to the binding gate', () => {
+    const json: GltfJson = {
+      materials: [{ name: 'a', ...bound }],
+      meshes: [{ primitives: [primitive(), primitive(5), primitive(0)] }],
+    };
+    expect(checkMaterialTextures(json)).toEqual([]);
+  });
+
+  it('passes a pack without meshes or materials', () => {
+    expect(checkMaterialTextures({})).toEqual([]);
   });
 });

@@ -179,11 +179,13 @@ describe('assets:check on a runtime folder', () => {
       ],
       [
         'G1: a single file over 6 MiB',
-        (pack) =>
-          writeFile(
-            path.join(root, path.posix.dirname(pack.gltf), 'test.bin'),
-            new Uint8Array(6 * 1024 * 1024 + 1),
-          ),
+        async (pack) => {
+          // Padded, not replaced: the buffer still holds the data it declares, so only its size is wrong.
+          const file = path.join(root, path.posix.dirname(pack.gltf), 'test.bin');
+          const padded = new Uint8Array(6 * 1024 * 1024 + 1);
+          padded.set(await readFile(file));
+          await writeFile(file, padded);
+        },
         /characters\/test\.bin is 6\.00 MiB, over the 6\.00 MiB single-file limit/,
       ],
       [
@@ -372,6 +374,57 @@ describe('assets:check on a runtime folder', () => {
       expect(findings).toHaveLength(expected.length);
       for (const pattern of expected)
         expect(findings).toContainEqual(expect.stringMatching(pattern));
+    });
+
+    it('fails closed when a gate cannot evaluate a pack: the pack is named and the error shown', async () => {
+      await rehashed((pack) => {
+        pack.json.meshes![0].primitives[0].mode = 1;
+      });
+      expect((await run()).findings).toEqual([
+        'characters/test.gltf: the checker could not evaluate this pack (Error: mesh 0 is not a triangle list)',
+      ]);
+    });
+  });
+
+  describe('a pack the checker could not evaluate', () => {
+    it('does not stop the packs after it, and reports every one', async () => {
+      const a = await makeCheckablePack(root);
+      const weak = testRecord(a);
+      weak.density[0].pxPerMetre = 10;
+      await commitPack(a, weak);
+      const b = await makeCheckablePack(root, 'characters/b.gltf');
+      await commitPack(
+        b,
+        testRecord(b, 'broken'),
+        parseManifest(await readFile(path.join(root, MANIFEST_NAME), 'utf8')),
+      );
+
+      const { findings } = await checkRuntimeAssets(root, async (target) => {
+        if (target === 'broken') throw new RangeError('the checks of "broken" are unavailable');
+        return tinyChecks;
+      });
+
+      expect(findings).toHaveLength(2);
+      expect(findings).toContainEqual(
+        'characters/b.gltf: the checker could not evaluate this pack (RangeError: the checks of "broken" are unavailable)',
+      );
+      expect(findings).toContainEqual(
+        'characters/test.gltf: "body_lod0" material "mat_body": 10 px/m is below the 50 px/m minimum for lod0',
+      );
+    });
+
+    it.each<[string, unknown, string]>([
+      ['an error', new TypeError('bad table'), 'TypeError: bad table'],
+      ['a string', 'boom', 'boom'],
+      ['nothing', undefined, 'undefined'],
+    ])('names what was thrown when it is %s', async (_name, thrown, shown) => {
+      await built();
+      const { findings } = await checkRuntimeAssets(root, async () => {
+        throw thrown;
+      });
+      expect(findings).toEqual([
+        `characters/test.gltf: the checker could not evaluate this pack (${shown})`,
+      ]);
     });
   });
 

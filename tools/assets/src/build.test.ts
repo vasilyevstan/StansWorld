@@ -1,5 +1,14 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildTarget, rigBaseline, verifyTarget } from './build';
@@ -7,7 +16,7 @@ import { checkRuntimeAssets } from './check';
 import { parseRigContract } from './gates/rigContract';
 import { encodeKtx2 } from './ktx';
 import type { RgbaImage } from './maps';
-import type { MapSlot } from './materials';
+import { type MapSlot, MaterialsError } from './materials';
 import { createIO } from './optimise';
 import { snapshot } from './packTesting';
 import { testContract } from './rigTesting';
@@ -146,6 +155,15 @@ afterEach(async () => {
 });
 
 const options = { promote: true, keep: false };
+
+/** Replace one file of the prepared stage by a link to a good copy of it outside every run folder. */
+async function linkTemplateFile(name: string): Promise<void> {
+  const outside = path.join(sandbox.root, 'outside');
+  await mkdir(outside, { recursive: true });
+  await copyFile(path.join(sandbox.template, name), path.join(outside, name));
+  await rm(path.join(sandbox.template, name));
+  await symlink(path.join(outside, name), path.join(sandbox.template, name));
+}
 
 describe('buildTarget', () => {
   it('promotes a build that passed every gate, and clears its run folder', async () => {
@@ -348,6 +366,33 @@ describe('buildTarget', () => {
     expect(result.findings).toEqual([]);
     expect(existsSync(path.join(result.tree, 'stray.txt'))).toBe(false);
   });
+
+  it.each(['fixture.glb', 'fixture.materials.json'])(
+    'stops when Blender leaves %s as a link, even to a good copy, and leaves the runtime folder as it was',
+    async (name) => {
+      await buildTarget(target, environment(), options);
+      const before = await snapshot(sandbox.runtime);
+      await linkTemplateFile(name);
+
+      await expect(buildTarget(target, environment(), options)).rejects.toThrow(
+        new MaterialsError(`path "${name}" is a link; it must be a regular file`),
+      );
+
+      expect(await snapshot(sandbox.runtime)).toEqual(before);
+    },
+  );
+
+  it('builds and promotes when the scratch folder is reached through a link (false-positive control)', async () => {
+    const via = path.join(sandbox.root, 'scratch-via');
+    await rm(via, { force: true });
+    await symlink(sandbox.scratch, via);
+
+    const result = await buildTarget(target, { ...environment(), scratchDir: via }, options);
+
+    expect(result.findings).toEqual([]);
+    expect(result.promoted).toBe(true);
+    await rm(via, { force: true });
+  });
 });
 
 describe('verifyTarget', () => {
@@ -430,6 +475,19 @@ describe('rigBaseline', () => {
     await rm(path.join(sandbox.template, 'fixture.glb'));
 
     await expect(rigBaseline(target, environment())).rejects.toThrow();
+
+    expect(await readFile(file, 'utf8')).toBe(before);
+    expect(await readdir(sandbox.scratch)).toEqual([]);
+  });
+
+  it('leaves the committed rig alone when the export is a link, even to a good copy', async () => {
+    const file = path.join(sandbox.repo, target.rig);
+    const before = await readFile(file, 'utf8');
+    await linkTemplateFile('fixture.glb');
+
+    await expect(rigBaseline(target, environment())).rejects.toThrow(
+      new MaterialsError('path "fixture.glb" is a link; it must be a regular file'),
+    );
 
     expect(await readFile(file, 'utf8')).toBe(before);
     expect(await readdir(sandbox.scratch)).toEqual([]);

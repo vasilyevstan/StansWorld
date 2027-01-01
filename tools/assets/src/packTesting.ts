@@ -54,6 +54,12 @@ export interface KtxOptions {
   salt?: number;
   /** Mip levels whose stored data is empty. */
   emptyLevels?: number[];
+  /** The byte length a level decompresses to, for files whose levels are not the size their mip needs. */
+  sizes?: Record<number, number>;
+  /** What the header declares as the uncompressed length of a level; the real length by default. */
+  declared?: Record<number, number>;
+  /** Mip levels whose first stored byte is zeroed: a damaged Zstandard frame. */
+  damaged?: number[];
 }
 
 /** The bytes a UASTC mip level needs: one 16-byte block per 4 x 4 texels, edges rounded up. */
@@ -84,14 +90,18 @@ export function syntheticKtx2(options: KtxOptions = {}): Uint8Array {
   container.faceCount = options.faces ?? 1;
   container.levelCount = options.headerLevels ?? levels;
   container.levels = Array.from({ length: levels }, (_, level) => {
-    const raw = new Uint8Array(model === 'uastc' ? uastcLevelBytes(width, height, level) : 16).fill(
-      salt + level,
+    const size =
+      options.sizes?.[level] ?? (model === 'uastc' ? uastcLevelBytes(width, height, level) : 16);
+    const raw = new Uint8Array(size).fill(salt + level);
+    const stored = new Uint8Array(
+      scheme === KHR_SUPERCOMPRESSION_ZSTD ? zstdCompressSync(raw) : raw,
     );
-    const stored = scheme === KHR_SUPERCOMPRESSION_ZSTD ? zstdCompressSync(raw) : raw;
+    if (options.damaged?.includes(level)) stored[0] = 0;
     return {
-      levelData: options.emptyLevels?.includes(level) ? new Uint8Array(0) : new Uint8Array(stored),
+      levelData: options.emptyLevels?.includes(level) ? new Uint8Array(0) : stored,
       uncompressedByteLength:
-        model === 'uastc' || scheme === KHR_SUPERCOMPRESSION_ZSTD ? raw.length : 0,
+        options.declared?.[level] ??
+        (model === 'uastc' || scheme === KHR_SUPERCOMPRESSION_ZSTD ? raw.length : 0),
     };
   });
   const descriptor = container.dataFormatDescriptor[0];
@@ -291,6 +301,60 @@ export const tinyChecks: PackChecks = {
 /** Give the pack `count` vertices: every accessor, its compressed view and the .bin are written again to hold them. */
 export async function setVertexCount(pack: TestPack, count: number): Promise<void> {
   await writeGeometry(pack, count);
+}
+
+/**
+ * Append a compressed view with real data: `count` elements of `stride` bytes in `mode`, whose
+ * compressed bytes are added to the .bin. The view reads the stored buffer unless `over` names
+ * another (a fallback). Returns the index of the view.
+ */
+export async function addCompressedView(
+  pack: TestPack,
+  options: {
+    count?: number;
+    stride?: number;
+    mode?: 'ATTRIBUTES' | 'TRIANGLES' | 'INDICES';
+    over?: number;
+  } = {},
+): Promise<number> {
+  const { count = 4, stride = 16, mode = 'ATTRIBUTES', over = 0 } = options;
+  await MeshoptEncoder.ready;
+  const source = new Uint8Array(count * stride);
+  if (mode !== 'ATTRIBUTES') {
+    const indices = stride === 2 ? new Uint16Array(count) : new Uint32Array(count);
+    indices.forEach((_, index) => {
+      indices[index] = index % 3;
+    });
+    source.set(new Uint8Array(indices.buffer));
+  }
+  const data = MeshoptEncoder.encodeGltfBuffer(source, count, stride, mode);
+  const file = path.join(pack.root, path.posix.dirname(pack.gltf), binName(pack.gltf));
+  const stored = new Uint8Array(await readFile(file));
+  const offset = Math.ceil(stored.length / 4) * 4;
+  const bin = new Uint8Array(Math.max(offset + data.length, count * stride));
+  bin.set(stored);
+  bin.set(data, offset);
+  await writeFile(file, bin);
+  pack.json.buffers![0].byteLength = bin.length;
+  const views = pack.json.bufferViews!;
+  views.push({
+    buffer: over,
+    byteOffset: 0,
+    byteLength: count * stride,
+    ...(mode === 'ATTRIBUTES' && { byteStride: stride }),
+    extensions: {
+      EXT_meshopt_compression: {
+        buffer: 0,
+        byteOffset: offset,
+        byteLength: data.length,
+        byteStride: stride,
+        count,
+        mode,
+        filter: 'NONE',
+      },
+    },
+  });
+  return views.length - 1;
 }
 
 /** A `makePack` pack whose glTF also has the nodes, skin and 100 triangles that {@link tinyChecks} wants. */

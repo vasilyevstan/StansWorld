@@ -1,4 +1,4 @@
-import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -14,6 +14,7 @@ import { checkRuntimePack, inspectKtx2, resolveUri } from './format';
 import {
   SLOT_KTX,
   type TestPack,
+  addCompressedView,
   makePack,
   savePack,
   syntheticKtx2,
@@ -151,6 +152,76 @@ describe('G11 KTX2 files', () => {
       `has no data in mip level ${level}`,
     ]);
   });
+
+  describe('the data of a UASTC file', () => {
+    const zstd = { model: 'uastc', supercompression: KHR_SUPERCOMPRESSION_ZSTD } as const;
+
+    it('accepts every level at the size its mip needs, stored plain or in Zstandard frames (controls)', () => {
+      expect(inspectKtx2(syntheticKtx2({ model: 'uastc' })).findings).toEqual([]);
+      expect(inspectKtx2(syntheticKtx2(zstd)).findings).toEqual([]);
+      expect(inspectKtx2(syntheticKtx2({ ...zstd, width: 100, height: 20 })).findings).toEqual([]);
+    });
+
+    it('fails a plain level that is not the size its mip needs', () => {
+      expect(inspectKtx2(syntheticKtx2({ model: 'uastc', sizes: { 1: 48 } })).findings).toEqual([
+        'has 48 bytes in mip level 1, but its 8x8 texels need 64 bytes of UASTC blocks',
+      ]);
+    });
+
+    it('fails a plain level whose header declares another uncompressed length than it stores', () => {
+      const file = syntheticKtx2({ model: 'uastc', declared: { 2: 999 } });
+      expect(inspectKtx2(file).findings).toEqual([
+        'declares 999 uncompressed bytes for mip level 2 but stores 16',
+      ]);
+    });
+
+    it('fails a Zstandard level that declares the wrong size for its mip', () => {
+      expect(inspectKtx2(syntheticKtx2({ ...zstd, sizes: { 1: 48 } })).findings).toEqual([
+        'declares 48 bytes for mip level 1, but its 8x8 texels need 64 bytes of UASTC blocks',
+      ]);
+    });
+
+    it('fails a Zstandard frame that decompresses to another length than the header declares', () => {
+      const file = syntheticKtx2({ ...zstd, sizes: { 1: 48 }, declared: { 1: 64 } });
+      expect(inspectKtx2(file).findings).toEqual([
+        'mip level 1 decompresses to 48 bytes, not the 64 it declares',
+      ]);
+    });
+
+    it('fails a Zstandard frame that would decompress to more than the header declares, and stops there', () => {
+      const file = syntheticKtx2({ ...zstd, sizes: { 1: 50_000_000 }, declared: { 1: 64 } });
+      expect(inspectKtx2(file).findings).toEqual([
+        'mip level 1 decompresses to more than the 64 bytes it declares',
+      ]);
+    });
+
+    it('fails a damaged Zstandard frame, and only the level that is damaged', () => {
+      const { findings } = inspectKtx2(syntheticKtx2({ ...zstd, damaged: [1] }));
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatch(/^mip level 1 is not a valid Zstandard frame \(.+\)$/);
+    });
+
+    it('judges every level and reports each one that is wrong', () => {
+      const file = syntheticKtx2({ ...zstd, sizes: { 0: 240, 2: 32 } });
+      expect(inspectKtx2(file).findings).toEqual([
+        'declares 240 bytes for mip level 0, but its 16x16 texels need 256 bytes of UASTC blocks',
+        'declares 32 bytes for mip level 2, but its 4x4 texels need 16 bytes of UASTC blocks',
+      ]);
+    });
+
+    it('does not judge the size of a level that is empty: that level is reported once, as empty', () => {
+      expect(inspectKtx2(syntheticKtx2({ model: 'uastc', emptyLevels: [1] })).findings).toEqual([
+        'has no data in mip level 1',
+      ]);
+      expect(inspectKtx2(syntheticKtx2({ ...zstd, emptyLevels: [1] })).findings).toEqual([
+        'has no data in mip level 1',
+      ]);
+    });
+
+    it('leaves the data of an ETC1S file to the transcoder: its levels have no size a header could check', () => {
+      expect(inspectKtx2(syntheticKtx2({ model: 'etc1s', sizes: { 1: 7 } })).findings).toEqual([]);
+    });
+  });
 });
 
 describe('G11 runtime packs', () => {
@@ -260,16 +331,11 @@ describe('G11 runtime packs', () => {
       byteLength: 64,
       extensions: { EXT_meshopt_compression: { fallback: true } },
     };
-    const compressed = { buffer: 0, byteOffset: 0, byteLength: 64 };
 
     it('is allowed: it is never stored and only compressed views read it', async () => {
       const pack = await makePack(root);
       pack.json.buffers!.push(fallback);
-      pack.json.bufferViews!.push({
-        buffer: 1,
-        byteLength: 64,
-        extensions: { EXT_meshopt_compression: compressed },
-      });
+      await addCompressedView(pack, { over: 1 });
       await savePack(pack);
       expect((await check(pack)).findings).toEqual([]);
     });
@@ -308,8 +374,12 @@ describe('G11 runtime packs', () => {
     it('fails compressed data that is taken from it', async () => {
       const pack = await makePack(root);
       pack.json.buffers!.push(fallback);
-      pack.json.bufferViews![0].extensions = {
-        EXT_meshopt_compression: { ...compressed, buffer: 1 },
+      const view = pack.json.bufferViews![0];
+      view.extensions = {
+        EXT_meshopt_compression: {
+          ...(view.extensions!.EXT_meshopt_compression as Record<string, unknown>),
+          buffer: 1,
+        },
       };
       await savePack(pack);
       expect((await check(pack)).findings).toEqual([
@@ -574,10 +644,118 @@ describe('G11 runtime packs', () => {
       'accepts a file of %i bytes (as long as declared, or longer)',
       async (size) => {
         const pack = await makePack(root);
-        await writeFile(path.join(root, 'characters/test.bin'), new Uint8Array(size));
+        const stored = new Uint8Array(await readFile(path.join(root, 'characters/test.bin')));
+        const longer = new Uint8Array(size);
+        longer.set(stored.subarray(0, size));
+        await writeFile(path.join(root, 'characters/test.bin'), longer);
         expect((await check(pack)).findings).toEqual([]);
       },
     );
+
+    it('reports only its length when the file is too short, even when its bytes are also damaged', async () => {
+      const pack = await makePack(root);
+      const file = path.join(root, 'characters/test.bin');
+      const stored = new Uint8Array(await readFile(file));
+      const shorter = stored.slice(0, 63);
+      shorter[0] = 0;
+      await writeFile(file, shorter);
+      expect((await check(pack)).findings).toEqual([
+        'characters/test.gltf: buffer file characters/test.bin has 63 bytes, but buffer 0 declares 64',
+      ]);
+    });
+  });
+
+  describe('the compressed data of a buffer view', () => {
+    const bin = 'characters/test.bin';
+    const extensionOf = (pack: TestPack, view = 0) =>
+      pack.json.bufferViews![view].extensions!.EXT_meshopt_compression as {
+        byteOffset?: number;
+        byteLength: number;
+        byteStride: number;
+        count: number;
+        mode: string;
+      };
+    async function damage(pack: TestPack, at: number) {
+      const bytes = new Uint8Array(await readFile(path.join(pack.root, bin)));
+      bytes[at] = 0;
+      await writeFile(path.join(pack.root, bin), bytes);
+    }
+    const failing = (view: number) =>
+      new RegExp(
+        `^characters/test\\.gltf: buffer view ${view}: the compressed data does not decode \\(.+\\)$`,
+      );
+
+    it('decodes what is stored, in every mode (controls)', async () => {
+      const pack = await makePack(root);
+      await addCompressedView(pack, { count: 4, stride: 16 });
+      await addCompressedView(pack, { mode: 'TRIANGLES', count: 6, stride: 2 });
+      await addCompressedView(pack, { mode: 'TRIANGLES', count: 3, stride: 4 });
+      await addCompressedView(pack, { mode: 'INDICES', count: 5, stride: 4 });
+      await savePack(pack);
+      expect((await check(pack)).findings).toEqual([]);
+    });
+
+    it('fails data whose first byte is damaged', async () => {
+      const pack = await makePack(root);
+      await damage(pack, extensionOf(pack).byteOffset ?? 0);
+      const { findings } = await check(pack);
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatch(failing(0));
+    });
+
+    it('fails data that is cut short', async () => {
+      const pack = await makePack(root);
+      extensionOf(pack).byteLength = 5;
+      await savePack(pack);
+      const { findings } = await check(pack);
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatch(failing(0));
+    });
+
+    it('fails a count that the data cannot fill', async () => {
+      const pack = await makePack(root);
+      const view = pack.json.bufferViews![0];
+      extensionOf(pack).count = 400;
+      view.byteLength = 400 * extensionOf(pack).byteStride;
+      pack.json.buffers![0].byteLength = view.byteLength;
+      const stored = new Uint8Array(await readFile(path.join(root, bin)));
+      const longer = new Uint8Array(view.byteLength);
+      longer.set(stored);
+      await writeFile(path.join(root, bin), longer);
+      await savePack(pack);
+      const { findings } = await check(pack);
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatch(failing(0));
+    });
+
+    it.each<[string, { mode: 'ATTRIBUTES' | 'INDICES'; count: number; stride: number }, string]>([
+      ['attributes', { mode: 'ATTRIBUTES', count: 6, stride: 4 }, 'TRIANGLES'],
+      ['an index sequence', { mode: 'INDICES', count: 5, stride: 4 }, 'ATTRIBUTES'],
+    ])(
+      'fails %s declared in another mode than they were written in',
+      async (_name, written, declared) => {
+        const pack = await makePack(root);
+        const view = await addCompressedView(pack, written);
+        extensionOf(pack, view).mode = declared;
+        pack.json.bufferViews![view].byteStride = written.stride;
+        await savePack(pack);
+        const { findings } = await check(pack);
+        expect(findings).toHaveLength(1);
+        expect(findings[0]).toMatch(failing(view));
+      },
+    );
+
+    it('reports every view that does not decode, each by its number', async () => {
+      const pack = await makePack(root);
+      const second = await addCompressedView(pack);
+      await savePack(pack);
+      await damage(pack, extensionOf(pack).byteOffset ?? 0);
+      await damage(pack, extensionOf(pack, second).byteOffset ?? 0);
+      const { findings } = await check(pack);
+      expect(findings).toHaveLength(2);
+      expect(findings[0]).toMatch(failing(0));
+      expect(findings[1]).toMatch(failing(second));
+    });
   });
 });
 

@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Document } from '@gltf-transform/core';
@@ -631,6 +640,32 @@ describe('optimise: what it refuses', () => {
     );
     expect(calls).toEqual([]);
     await expect(readdir(at('out'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['fixture.glb', 'fixture.materials.json'])(
+    'a %s that is a link, even to a good copy outside the stage folder',
+    async (name) => {
+      await stage(at('stage'));
+      await mkdir(at('outside'));
+      await copyFile(at('stage', name), at('outside', name));
+      await rm(at('stage', name));
+      await symlink(at('outside', name), at('stage', name));
+
+      await expect(run(at('stage'), at('out'))).rejects.toThrow(
+        new MaterialsError(`path "${name}" is a link; it must be a regular file`),
+      );
+      await expect(readdir(at('out'))).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it('reads a stage folder that is itself reached through a link (false-positive control)', async () => {
+    await stage(at('real'));
+    await symlink(at('real'), at('via'));
+
+    const { result } = await run(at('via'), at('out'));
+
+    expect(result.findings).toEqual([]);
+    expect(await readdir(at('out'))).toContain('characters');
   });
 
   it('a texel density below the minimum of the target', async () => {

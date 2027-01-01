@@ -214,6 +214,32 @@ describe('G9 judgeDensity', () => {
       '"body_lodH" material "skin_face": 512 px/m is below the 768 px/m minimum for lodH',
     ]);
   });
+
+  describe('a recorded band is not trusted: the band of the node name decides', () => {
+    const record = (band: DensityMeasurement['band'], node = 'body_lod0'): DensityMeasurement => ({
+      node,
+      band,
+      material: 'skin_face',
+      pxPerMetre: 0,
+      triangles: 2,
+    });
+    const failing = [
+      '"body_lod0" material "skin_face": 0 px/m is below the 384 px/m minimum for lod0',
+    ];
+
+    it.each<[string, DensityMeasurement['band']]>([
+      ['the band that is right', 'lod0'],
+      ['no band', null],
+      ['a band without a minimum', 'lod1'],
+      ['the hero band', 'lodH'],
+    ])('judges a weak node at lod0 when the record says %s', (_name, band) => {
+      expect(judgeDensity([record(band)], rules)).toEqual(failing);
+    });
+
+    it('does not judge a node outside the LOD naming, whatever band the record gives it', () => {
+      expect(judgeDensity([record('lod0', 'lantern')], rules)).toEqual([]);
+    });
+  });
 });
 
 const measured = (
@@ -265,6 +291,22 @@ describe('G9 checkDensityCoverage', () => {
 
   it('asks for nothing from a band without a minimum', () => {
     expect(checkDensityCoverage([], [{ material: /^a/, min: { lod0: undefined } }])).toEqual([]);
+  });
+
+  it('counts a measurement for the band of its node name, whatever band the manifest records', () => {
+    const blanked = all.map((entry) => ({ ...entry, band: null }));
+    expect(checkDensityCoverage(blanked, rules)).toEqual([]);
+  });
+
+  it('does not count a measurement whose recorded band was edited to fill a band its node is not in', () => {
+    const edited = [
+      measured('body_lod1', 'skin_face', 'lodH'),
+      measured('body_lod0', 'skin_face'),
+      measured('top_lod0', 'cloth'),
+    ];
+    expect(checkDensityCoverage(edited, rules)).toEqual([
+      'no texel density was measured for materials matching /^skin_/ in lodH (the minimum is 768 px/m)',
+    ]);
   });
 });
 
@@ -356,5 +398,43 @@ describe('G9 reconcileDensity', () => {
       nodes: [{ name: 'body_lod0', mesh: 0 }, { name: 'Parts' }, {}],
     };
     expect(reconcileDensity(json, [measured('body_lod0', 'skin')])).toEqual([]);
+  });
+
+  describe('the recorded band', () => {
+    const json = pack(['body_lod0', ['skin']], ['lantern', ['skin']]);
+    const honest = [measured('body_lod0', 'skin'), measured('lantern', 'skin', null)];
+
+    it('is accepted when it is the band of the node name, or none for a node outside the naming (control)', () => {
+      expect(reconcileDensity(json, honest)).toEqual([]);
+    });
+
+    it.each<[string, DensityMeasurement['band'], string]>([
+      ['another band', 'lod1', 'lod1'],
+      ['the hero band', 'lodH', 'lodH'],
+      ['no band', null, 'none'],
+    ])('finds %s recorded for a node that the name puts in lod0', (_name, band, said) => {
+      expect(reconcileDensity(json, [measured('body_lod0', 'skin', band), honest[1]])).toEqual([
+        `"body_lod0" material "skin": the manifest records band ${said}, but the node name says lod0`,
+      ]);
+    });
+
+    it('finds a band recorded for a node outside the LOD naming', () => {
+      expect(reconcileDensity(json, [honest[0], measured('lantern', 'skin', 'lod0')])).toEqual([
+        '"lantern" material "skin": the manifest records band lod0, but the node name says none',
+      ]);
+    });
+
+    it('is reported once per node and material, after the count findings', () => {
+      expect(
+        reconcileDensity(json, [
+          measured('body_lod0', 'skin', 'lod1'),
+          measured('body_lod0', 'skin', 'lod1'),
+          honest[1],
+        ]),
+      ).toEqual([
+        '"body_lod0" material "skin": the pack has 1 primitive and the manifest records 2 density measurements',
+        '"body_lod0" material "skin": the manifest records band lod1, but the node name says lod0',
+      ]);
+    });
   });
 });
