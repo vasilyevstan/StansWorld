@@ -9,6 +9,7 @@ const SEEDS = 24;
 const STEPS = 300;
 const PLAYERS = 6;
 const CAP = 3;
+const FORGET_BASE = 100_000;
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -24,22 +25,41 @@ function mulberry32(seed: number): () => number {
 interface Conn {
   session: Session;
   player: number;
-  closed: boolean;
+  closes: number;
   byeSeen: boolean;
 }
 
 let fx: Fixture | undefined;
 afterEach(() => {
-  fx?.close();
+  try {
+    fx?.close();
+  } catch {
+    // the run already reported the leak
+  }
   fx = undefined;
 });
 
 // A seeded random walk over the whole room API with real SQLite and the real codec. Sinks call
-// back into the room at random, from inside send and close. Returns the first violated invariant.
+// back into the room at random, from inside send and close; the clock goes backwards, jumps, and
+// returns values no clock may return. Returns the first violated invariant.
 function run(seed: number): string | undefined {
   const rng = mulberry32(seed);
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length)];
-  fx = makeFixture({ room: { config: { maxAwake: CAP } } });
+  const called: number[] = [];
+  const executed: number[] = [];
+  const woken = new Set<number>();
+  let forgets = 0;
+  fx = makeFixture({
+    room: {
+      config: { maxAwake: CAP },
+      listener: {
+        onForget: (ids) => executed.push(...ids),
+        onAttach: (character, _session, kind) => {
+          if (kind === 'wake') woken.add(character.id);
+        },
+      },
+    },
+  });
   const f = fx;
   const ids: number[] = [];
   for (let p = 1; p <= PLAYERS; p++) {
@@ -50,6 +70,7 @@ function run(seed: number): string | undefined {
   let depth = 0;
   let step = 0;
   let badClock = false;
+  const scratch = new Uint8Array(256);
   const fail = (what: string) => {
     violation ??= `seed ${seed} step ${step}: ${what}`;
   };
@@ -62,91 +83,10 @@ function run(seed: number): string | undefined {
     }
   };
 
-  const connect = (forPlayer?: number): Conn => {
-    const player = forPlayer ?? 1 + Math.floor(rng() * PLAYERS);
-    const conn = { player, closed: false, byeSeen: false } as Conn;
-    const sink: Sink = {
-      send: (bytes) => {
-        if (conn.closed) fail('a frame was sent after close');
-        const messages: ServerMessage[] = decodeServerFrame(bytes);
-        if (conn.byeSeen) fail('a message followed a BYE');
-        if (messages.some((m) => m.type === 'BYE')) conn.byeSeen = true;
-        reenter(conn);
-      },
-      close: () => {
-        conn.closed = true;
-        reenter(conn);
-      },
-    };
-    conn.session = f.room.connect(playerBytes(player), sink);
-    conns.push(conn);
-    return conn;
-  };
-
-  const act = (): void => {
-    const roll = rng();
-    const conn = conns.length === 0 || roll < 0.1 ? connect() : pick(conns);
-    const id = rng() < 0.08 ? 999_999 : pick(ids);
-    if (roll < 0.3) safe('HELLO', () => conn.session.receive(hello(id)));
-    else if (roll < 0.4) safe('RESUME', () => conn.session.receive(resume(id)));
-    else if (roll < 0.5) {
-      safe('garbage', () =>
-        conn.session.receive(
-          Uint8Array.from({ length: 1 + Math.floor(rng() * 9) }, () => Math.floor(rng() * 256)),
-        ),
-      );
-    } else if (roll < 0.62) safe('disconnected', () => conn.session.disconnected());
-    else if (roll < 0.72) {
-      safe('MOVE', () => conn.session.receive(moveTo(150 + rng() * 3, 300 + rng() * 3, 7, 1)));
-    } else if (roll < 0.78) {
-      safe('SLEEP/ACTIVE', () =>
-        conn.session.receive(frame(rng() < 0.5 ? { type: 'SLEEP' } : { type: 'ACTIVE' })),
-      );
-    } else if (roll < 0.97) {
-      const kind = rng();
-      if (kind < 0.7) f.clock.advance(Math.floor(rng() * 3000));
-      else if (kind < 0.9) f.clock.advance(20_000 + Math.floor(rng() * 200_000));
-      else if (kind < 0.93) f.clock.advance(1e9);
-      else if (kind < 0.96) f.clock.set(Math.max(0, f.clock.now() - 3_600_000));
-      else if (kind < 0.98) f.clock.set(f.clock.now() + 5 * 86_400_000);
-      else {
-        badClock = true;
-        f.clock.forceWall(pick([Number.NaN, -1, 1.5, 2 ** 48]));
-      }
-      safe('advance', () => f.room.advance(f.clock.monotonic()));
-      if (badClock) {
-        f.clock.forceWall(undefined);
-        badClock = false;
-      }
-    } else if (roll < 0.985 && step > STEPS - 20) safe('shutdown', () => f.room.shutdown());
-  };
-
-  // Called from inside a sink: most often the same player joins another of their characters.
-  function reenter(owner: Conn): void {
-    if (depth >= 3 || rng() > 0.2) return;
-    depth++;
-    try {
-      const conn = pick(conns);
-      const kind = rng();
-      if (kind < 0.35) {
-        const own = [ids[2 * owner.player - 2], ids[2 * owner.player - 1]];
-        const fresh = connect(owner.player);
-        safe('reentrant own HELLO', () => fresh.session.receive(hello(pick(own))));
-      } else if (kind < 0.45) safe('reentrant HELLO', () => conn.session.receive(hello(pick(ids))));
-      else if (kind < 0.55)
-        safe('reentrant SLEEP', () => conn.session.receive(frame({ type: 'SLEEP' })));
-      else if (kind < 0.7) safe('reentrant disconnect', () => conn.session.disconnected());
-      else if (kind < 0.8) {
-        const fresh = connect();
-        safe('reentrant connect+HELLO', () => fresh.session.receive(hello(pick(ids))));
-      } else safe('reentrant advance', () => f.room.advance(f.clock.monotonic() + 1000));
-    } finally {
-      depth--;
-    }
-  }
-
+  // Database, slot table, maps and sessions must agree whenever a sink is called (commit, then
+  // notify) and after every step.
   const lastSeen = new Map<number, number>();
-  const check = (): void => {
+  const agree = (): void => {
     const rows = ids.map((id) => f.store.getCharacter(id)!);
     const awake = rows.filter((r) => r.state === CharacterState.awake);
     if (f.room.awakeCount > CAP) fail('more awake characters than the cap');
@@ -160,6 +100,12 @@ function run(seed: number): string | undefined {
     if (players.size !== awake.length) fail('two awake characters of one player');
     const slots = new Set([...f.room.awakeById.values()].map((c) => c.slot));
     if (slots.size !== f.room.awakeCount) fail('two characters share a slot');
+    for (const held of f.room.awakeById.values()) {
+      const session = held.session;
+      if (session && (session.state === 'closed' || session.character !== held)) {
+        fail('an awake character points at a dead or foreign session');
+      }
+    }
     for (const row of rows) {
       if (
         !Number.isInteger(row.lastActiveAt) ||
@@ -169,20 +115,175 @@ function run(seed: number): string | undefined {
         fail(`last_active_at ${row.lastActiveAt} is not a u48 integer`);
       }
       const before = lastSeen.get(row.id);
-      if (before !== undefined && row.state === CharacterState.awake && row.lastActiveAt < before) {
-        // Only a wake may stamp an earlier time (after a backwards wall step); an awake row never.
-        if (f.room.awakeById.get(row.id)?.lastActiveAt !== row.lastActiveAt)
-          fail('last_active_at moved backwards');
+      // Only a wake stamps the wall time it finds; sleep, takeover and checkpoint never go back.
+      if (before !== undefined && row.lastActiveAt < before && !woken.has(row.id)) {
+        fail(`last_active_at of ${row.id} moved backwards: ${before} -> ${row.lastActiveAt}`);
       }
       lastSeen.set(row.id, row.lastActiveAt);
     }
   };
 
+  // Every registered session is live or still has output to deliver; links are reciprocal.
+  const registry = (): void => {
+    for (const session of f.room.registeredSessions) {
+      if (session.state === 'closed' && !session.pending) fail('a finished session is registered');
+      const held = session.character;
+      if (held && (held.session !== session || f.room.awakeById.get(held.id) !== held)) {
+        fail('a session and its character do not point at each other');
+      }
+      if (session.state === 'closed' && held) fail('a terminal session still holds a character');
+    }
+    for (const held of f.room.awakeById.values()) {
+      if (held.session && !f.room.registeredSessions.has(held.session)) {
+        fail('an awake character points at an unregistered session');
+      }
+    }
+  };
+
+  const connect = (forPlayer?: number): Conn => {
+    const player = forPlayer ?? 1 + Math.floor(rng() * PLAYERS);
+    const conn = { player, closes: 0, byeSeen: false } as Conn;
+    const sink: Sink = {
+      send: (bytes) => {
+        if (conn.closes > 0) fail('a frame was sent after close');
+        const messages: ServerMessage[] = decodeServerFrame(bytes);
+        if (conn.byeSeen) fail('a message followed a BYE');
+        const bye = messages.findIndex((m) => m.type === 'BYE');
+        if (bye >= 0 && bye !== messages.length - 1) fail('BYE was not the last message');
+        if (bye >= 0) {
+          conn.byeSeen = true;
+          if (conn.session.state !== 'closed')
+            fail('BYE delivered by a session that is not closed');
+        }
+        agree();
+        reenter(conn);
+      },
+      close: () => {
+        conn.closes += 1;
+        if (conn.closes > 1) fail('a sink was closed twice');
+        if (conn.session.state !== 'closed') fail('a live session was closed');
+        agree();
+        reenter(conn);
+      },
+    };
+    conn.session = f.room.connect(playerBytes(player), sink);
+    conns.push(conn);
+    return conn;
+  };
+
+  const forget = (): void => {
+    const id = FORGET_BASE + forgets++;
+    called.push(id);
+    f.room.forget([id]);
+  };
+
+  const withBadClock = (fn: () => void): void => {
+    if (rng() >= 0.05) return fn();
+    badClock = true;
+    if (rng() < 0.5) f.clock.forceWall(pick([Number.NaN, Infinity, -1, 1.5, 2 ** 48, 2 ** 53]));
+    else f.clock.forceMonotonic(pick([Number.NaN, Infinity, -1, 2 ** 53]));
+    try {
+      fn();
+    } finally {
+      f.clock.forceWall(undefined);
+      f.clock.forceMonotonic(undefined);
+      badClock = false;
+    }
+  };
+
+  const act = (): void => {
+    const roll = rng();
+    const conn = conns.length === 0 || roll < 0.1 ? connect() : pick(conns);
+    const id = rng() < 0.08 ? 999_999 : pick(ids);
+    if (roll < 0.3) withBadClock(() => safe('HELLO', () => conn.session.receive(hello(id))));
+    else if (roll < 0.4) {
+      withBadClock(() => safe('RESUME', () => conn.session.receive(resume(id))));
+    } else if (roll < 0.5) {
+      safe('garbage', () =>
+        conn.session.receive(
+          Uint8Array.from({ length: 1 + Math.floor(rng() * 9) }, () => Math.floor(rng() * 256)),
+        ),
+      );
+    } else if (roll < 0.62) {
+      withBadClock(() => safe('disconnected', () => conn.session.disconnected()));
+    } else if (roll < 0.72) {
+      withBadClock(() =>
+        safe('MOVE', () => conn.session.receive(moveTo(150 + rng() * 3, 300 + rng() * 3, 7, 1))),
+      );
+    } else if (roll < 0.78) {
+      safe('SLEEP/ACTIVE', () =>
+        conn.session.receive(frame(rng() < 0.5 ? { type: 'SLEEP' } : { type: 'ACTIVE' })),
+      );
+    } else if (roll < 0.97) {
+      const kind = rng();
+      if (kind < 0.7) f.clock.advance(Math.floor(rng() * 3000));
+      else if (kind < 0.88) f.clock.advance(20_000 + Math.floor(rng() * 200_000));
+      else if (kind < 0.91) f.clock.advance(1e9);
+      else if (kind < 0.95) f.clock.set(Math.max(0, f.clock.now() - pick([1000, 60_000, 600_000])));
+      else f.clock.set(f.clock.now() + 5 * 86_400_000);
+      withBadClock(() => safe('advance', () => f.room.advance(f.clock.monotonic())));
+    } else if (roll < 0.985 && step > STEPS - 20) {
+      withBadClock(() => safe('shutdown', () => f.room.shutdown()));
+    }
+  };
+
+  // Called from inside a sink. Calls made here are queued by the room and must run in call order.
+  function reenter(owner: Conn): void {
+    if (depth >= 3 || rng() > 0.25) return;
+    depth++;
+    try {
+      const conn = pick(conns);
+      const kind = rng();
+      if (kind < 0.3) {
+        const own = [ids[2 * owner.player - 2], ids[2 * owner.player - 1]];
+        const fresh = connect(owner.player);
+        safe('reentrant own HELLO', () => fresh.session.receive(hello(pick(own))));
+      } else if (kind < 0.4) safe('reentrant HELLO', () => conn.session.receive(hello(pick(ids))));
+      else if (kind < 0.5) {
+        safe('reentrant SLEEP', () => conn.session.receive(frame({ type: 'SLEEP' })));
+      } else if (kind < 0.6) safe('reentrant disconnect', () => conn.session.disconnected());
+      else if (kind < 0.7) {
+        const fresh = connect();
+        safe('reentrant connect+HELLO', () => fresh.session.receive(hello(pick(ids))));
+      } else if (kind < 0.8)
+        safe('reentrant advance', () => f.room.advance(f.clock.monotonic() + 1000));
+      else if (kind < 0.9) {
+        safe('reentrant forgets', () => {
+          forget();
+          forget();
+          forget();
+        });
+      } else {
+        // One buffer reused for an ACTIVE and then a SLEEP: the queued copy must stay an ACTIVE.
+        const first = frame({ type: 'ACTIVE' });
+        scratch.set(first);
+        safe('reentrant reused buffer', () =>
+          conn.session.receive(scratch.subarray(0, first.length)),
+        );
+        const second = frame({ type: 'SLEEP' });
+        scratch.set(second);
+      }
+    } finally {
+      depth--;
+    }
+  }
+
   for (step = 0; step < STEPS && !violation; step++) {
     act();
-    check();
+    agree();
+    registry();
+    woken.clear();
+    if (executed.join() !== called.join()) fail('queued operations ran out of call order');
+    if (rng() < 0.3 && step % 7 === 0) forget();
   }
-  fx.close();
+  safe('shutdown', () => f.room.shutdown());
+  agree();
+  if (f.room.registeredSessions.size > 0) fail('sessions registered after shutdown');
+  try {
+    fx.close();
+  } catch (error) {
+    fail(String(error));
+  }
   fx = undefined;
   return violation;
 }
