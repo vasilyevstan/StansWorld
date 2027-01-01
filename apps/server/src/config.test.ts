@@ -68,4 +68,13 @@ describe('INACTIVE_TTL_MS', () => {
       );
     }
   });
+
+  it('reads MAX_AWAKE: default 32, 1 to 255, anything else stops startup', () => {
+    expect(readConfig({}).maxAwake).toBe(32);
+    expect(readConfig({ MAX_AWAKE: '1' }).maxAwake).toBe(1);
+    expect(readConfig({ MAX_AWAKE: ' 255 ' }).maxAwake).toBe(255);
+    for (const bad of ['', '  ', '0', '256', 'abc', '1.5', '-1', '1e2']) {
+      expect(() => readConfig({ MAX_AWAKE: bad })).toThrow(/MAX_AWAKE must be an integer/);
+    }
+  });
 });

@@ -1,0 +1,59 @@
+import { RoomError } from './errors';
+
+// A slot is one byte on the wire, so at most 255 characters can be awake at once.
+export const MAX_AWAKE_LIMIT = 255;
+
+export interface RoomConfig {
+  // Characters awake at once; a wake beyond it gets BYE(full).
+  maxAwake: number;
+  // No activity for this long and the server puts the character to sleep (plan 5.5).
+  idleSleepMs: number;
+  // A character whose socket dropped stays awake and standing this long.
+  graceMs: number;
+  // HELLO or RESUME must arrive within this long of connecting.
+  helloTimeoutMs: number;
+  // Awake rows that changed are written in one transaction this often.
+  checkpointMs: number;
+  // Inactive characters are deleted after this long (the wake path refuses an expired one).
+  ttlMs: number;
+}
+
+export const ROOM_DEFAULTS = {
+  maxAwake: 32,
+  idleSleepMs: 120_000,
+  graceMs: 15_000,
+  helloTimeoutMs: 5_000,
+  checkpointMs: 5_000,
+} as const;
+
+function positive(name: string, value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RoomError('bad_config', `${name} must be a positive number, got ${value}`);
+  }
+  return value;
+}
+
+export function resolveRoomConfig(
+  ttlMs: number,
+  overrides: Partial<Omit<RoomConfig, 'ttlMs'>> = {},
+): RoomConfig {
+  const merged = { ...ROOM_DEFAULTS, ...overrides };
+  if (
+    !Number.isInteger(merged.maxAwake) ||
+    merged.maxAwake < 1 ||
+    merged.maxAwake > MAX_AWAKE_LIMIT
+  ) {
+    throw new RoomError(
+      'bad_config',
+      `maxAwake must be an integer from 1 to ${MAX_AWAKE_LIMIT}, got ${merged.maxAwake}`,
+    );
+  }
+  return {
+    maxAwake: merged.maxAwake,
+    idleSleepMs: positive('idleSleepMs', merged.idleSleepMs),
+    graceMs: positive('graceMs', merged.graceMs),
+    helloTimeoutMs: positive('helloTimeoutMs', merged.helloTimeoutMs),
+    checkpointMs: positive('checkpointMs', merged.checkpointMs),
+    ttlMs: positive('ttlMs', ttlMs),
+  };
+}

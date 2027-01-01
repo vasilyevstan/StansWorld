@@ -1,0 +1,13 @@
+export type RoomErrorCode = 'bad_argument' | 'bad_config' | 'bad_time' | 'bad_clock';
+
+// The only error the room API throws for a bad argument, a bad configuration or a clock that
+// returns a value no clock may return. Input from a client never reaches it: a bad frame closes
+// its session instead.
+export class RoomError extends Error {
+  readonly code: RoomErrorCode;
+  constructor(code: RoomErrorCode, detail: string) {
+    super(`${code}: ${detail}`);
+    this.name = 'RoomError';
+    this.code = code;
+  }
+}

@@ -6,16 +6,23 @@ export class TokenBucket {
   private tokens: number;
   private last: number;
 
+  // `source` picks the clock reading: wall-clock (the default, shared with the HTTP API) or the
+  // monotonic one (per-connection limits, immune to wall-clock steps).
   constructor(
     private readonly limit: RateLimit,
     private readonly clock: Clock,
+    private readonly source: 'wall' | 'monotonic' = 'wall',
   ) {
     this.tokens = limit.burst;
-    this.last = clock.now();
+    this.last = this.read();
+  }
+
+  private read(): number {
+    return this.source === 'wall' ? this.clock.now() : this.clock.monotonic();
   }
 
   private refill(): void {
-    const now = this.clock.now();
+    const now = this.read();
     const elapsed = Math.max(0, now - this.last);
     // A backward clock step never moves the baseline back, so time is never credited twice.
     this.last = Math.max(this.last, now);
