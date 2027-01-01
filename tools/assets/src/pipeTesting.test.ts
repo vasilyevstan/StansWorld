@@ -33,6 +33,9 @@ afterEach(async () => {
 // What the helper sees when its writer has connected to a named pipe that something is reading.
 const connectedPipe = { stat: async () => ({ isFIFO: () => true }), close: async () => undefined };
 
+// An error as Node reports it: a message and a `code`.
+const coded = (code: string) => Object.assign(new Error(code), { code });
+
 /**
  * Every writer the helper opens stays connecting until `letThrough` (it connects) or `refuse` (it
  * finds nobody reading, ENXIO). `calls` counts the attempts, `connecting` those that are not
@@ -201,20 +204,6 @@ describe('runWatched', () => {
     expect(writers.tally.calls).toBe(atAnswer.calls);
   });
 
-  it('starts no attempt before the patience has run out, nor after the action has answered', async () => {
-    const outcome = await runWatched(
-      pipe,
-      async () => {
-        await sleep(200);
-        return 'done';
-      },
-      500,
-    );
-    expect(outcome).toEqual({ result: 'done', waited: false });
-    await sleep(700);
-    expect(vi.mocked(open)).not.toHaveBeenCalled();
-  });
-
   // A writer can open a plain file whether or not anything reads it; only a named pipe with a reader counts.
   it('does not count a file that is not a named pipe, though a writer can open it, and leaves it as it was', async () => {
     const plain = path.join(scratch, 'plain');
@@ -293,6 +282,7 @@ describe('runWatched', () => {
   it.each([
     ['false', false],
     ['0', 0],
+    ['minus zero', -0],
     ['an empty string', ''],
     ['null', null],
     ['undefined', undefined],
@@ -368,26 +358,114 @@ describe('runWatched on fake timers', () => {
       },
     }) as never;
 
-  it('waits 3 seconds by default before it tries, and then tries every 50 ms', async () => {
-    const run = watch();
-    await pass(3049);
-    expect(opens()).toBe(0);
-    await pass(1);
-    expect(opens()).toBe(1);
-    await pass(150);
-    expect(opens()).toBe(4);
-    run.answer('done');
-    await run.done;
-  });
+  // The pipe is given as a path or as a lookup that says where it is, and the helper treats both alike.
+  describe.each<[string, (at: string) => string | (() => string)]>([
+    ['a path', (at) => at],
+    ['a lookup', (at) => () => at],
+  ])('with the pipe given as %s', (_form, given) => {
+    const watchPipe = (patience?: number) => watch(patience, given(pipe));
 
-  it('starts no attempt before the patience has run out', async () => {
-    const run = watch(500);
-    await pass(549);
-    expect(opens()).toBe(0);
-    await pass(1);
-    expect(opens()).toBe(1);
-    run.answer('done');
-    await run.done;
+    it('waits 3 seconds by default before it tries, and then tries every 50 ms', async () => {
+      const run = watchPipe();
+      await pass(3049);
+      expect(opens()).toBe(0);
+      await pass(1);
+      expect(opens()).toBe(1);
+      await pass(150);
+      expect(opens()).toBe(4);
+      run.answer('done');
+      await run.done;
+    });
+
+    it('starts no attempt before the patience has run out', async () => {
+      const run = watchPipe(500);
+      await pass(549);
+      expect(opens()).toBe(0);
+      await pass(1);
+      expect(opens()).toBe(1);
+      run.answer('done');
+      await run.done;
+    });
+
+    it.each([
+      ['answers', (run: Watched) => run.answer('done')],
+      ['fails', (run: Watched) => run.fail(new Error('the action failed'))],
+    ])('leaves no timer armed and starts no attempt once the action %s', async (_verb, settle) => {
+      const run = watchPipe(100);
+      await pass(160);
+      expect(opens()).toBe(1);
+      settle(run);
+      await run.done;
+      expect(vi.getTimerCount()).toBe(0);
+      await pass(10_000);
+      expect(opens()).toBe(1);
+    });
+
+    it('leaves no timer armed when the action answers before the patience has run out', async () => {
+      const run = watchPipe(1000);
+      await pass(10);
+      run.answer('done');
+      await run.done;
+      expect(vi.getTimerCount()).toBe(0);
+      await pass(10_000);
+      expect(opens()).toBe(0);
+    });
+
+    // Four ticks come while the first writer is still connecting. The helper skips them; one that
+    // queued them would start three more writers after the action had already answered.
+    it.each([
+      ['answers', (run: Watched) => run.answer('done'), { result: 'done', waited: true }],
+      [
+        'fails',
+        (run: Watched) => run.fail(new Error('the action failed')),
+        new Error('the action failed'),
+      ],
+    ])(
+      'queues no writer behind one that is still connecting, so none starts after the action %s',
+      async (_verb, settle, expected) => {
+        let release = () => {};
+        vi.mocked(open).mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              release = () => resolve(handle(true));
+            }) as never,
+        );
+        vi.mocked(open).mockImplementation(async () => handle(true));
+        const run = watchPipe(100);
+        await pass(300);
+        expect(opens()).toBe(1);
+
+        settle(run);
+        await pass(0);
+        expect(run.settled()).toBe('pending');
+        release();
+        await run.done;
+        expect(run.outcome()).toEqual(expected);
+        expect(opens()).toBe(1);
+      },
+    );
+
+    it('answers only after the writer it connected has been closed', async () => {
+      let finishClosing = () => {};
+      vi.mocked(open).mockImplementationOnce(
+        async () =>
+          ({
+            stat: async () => ({ isFIFO: () => true }),
+            close: () =>
+              new Promise<void>((resolve) => {
+                finishClosing = resolve;
+              }),
+          }) as never,
+      );
+      const run = watchPipe(100);
+      await pass(160);
+      run.answer('done');
+      await pass(0);
+      expect(run.settled()).toBe('pending');
+      finishClosing();
+      await run.done;
+      expect(run.outcome()).toEqual({ result: 'done', waited: true });
+    });
   });
 
   it('takes an explicit patience of 0 as 0, not as the default: it tries at the first tick', async () => {
@@ -418,65 +496,8 @@ describe('runWatched on fake timers', () => {
     await pass(1000);
     expect(await done).toEqual({ result: 'done', waited: false });
     expect(action).toHaveBeenCalledTimes(1);
+    expect(action).toHaveBeenCalledWith();
   });
-
-  it.each([
-    ['answers', (run: Watched) => run.answer('done')],
-    ['fails', (run: Watched) => run.fail(new Error('the action failed'))],
-  ])('leaves no timer armed and starts no attempt once the action %s', async (_verb, settle) => {
-    const run = watch(100);
-    await pass(160);
-    expect(opens()).toBe(1);
-    settle(run);
-    await run.done;
-    expect(vi.getTimerCount()).toBe(0);
-    await pass(10_000);
-    expect(opens()).toBe(1);
-  });
-
-  it('leaves no timer armed when the action answers before the patience has run out', async () => {
-    const run = watch(1000);
-    await pass(10);
-    run.answer('done');
-    await run.done;
-    expect(vi.getTimerCount()).toBe(0);
-    await pass(10_000);
-    expect(opens()).toBe(0);
-  });
-
-  // Four ticks come while the first writer is still connecting. The helper skips them; one that
-  // queued them would start three more writers after the action had already answered.
-  it.each([
-    ['answers', (run: Watched) => run.answer('done'), { result: 'done', waited: true }],
-    [
-      'fails',
-      (run: Watched) => run.fail(new Error('the action failed')),
-      new Error('the action failed'),
-    ],
-  ])(
-    'queues no writer behind one that is still connecting, so none starts after the action %s',
-    async (_verb, settle, expected) => {
-      let release = () => {};
-      vi.mocked(open).mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            release = () => resolve(handle(true));
-          }) as never,
-      );
-      vi.mocked(open).mockImplementation(async () => handle(true));
-      const run = watch(100);
-      await pass(300);
-      expect(opens()).toBe(1);
-
-      settle(run);
-      await pass(0);
-      expect(run.settled()).toBe('pending');
-      release();
-      await run.done;
-      expect(run.outcome()).toEqual(expected);
-      expect(opens()).toBe(1);
-    },
-  );
 
   it.each([
     ['its close works', false],
@@ -495,7 +516,7 @@ describe('runWatched on fake timers', () => {
           },
           close: () => {
             seen.closed += 1;
-            return closeFails ? Promise.reject(new Error('EIO')) : Promise.resolve();
+            return closeFails ? Promise.reject(coded('EIO')) : Promise.resolve();
           },
         } as never;
       });
@@ -507,47 +528,6 @@ describe('runWatched on fake timers', () => {
       expect(writers.map((seen) => [seen.examined, seen.closed])).toEqual(Array(4).fill([1, 1]));
     },
   );
-
-  it('closes a writer it could not examine, and does not count it', async () => {
-    let closed = 0;
-    vi.mocked(open).mockImplementation(
-      async () =>
-        ({
-          stat: () => Promise.reject(new Error('EIO')),
-          close: async () => {
-            closed += 1;
-          },
-        }) as never,
-    );
-    const run = watch(100);
-    await pass(160);
-    run.answer('done');
-    await run.done;
-    expect(run.outcome()).toEqual({ result: 'done', waited: false });
-    expect(closed).toBe(1);
-  });
-
-  it('answers only after the writer it connected has been closed', async () => {
-    let finishClosing = () => {};
-    vi.mocked(open).mockImplementationOnce(
-      async () =>
-        ({
-          stat: async () => ({ isFIFO: () => true }),
-          close: () =>
-            new Promise<void>((resolve) => {
-              finishClosing = resolve;
-            }),
-        }) as never,
-    );
-    const run = watch(100);
-    await pass(160);
-    run.answer('done');
-    await pass(0);
-    expect(run.settled()).toBe('pending');
-    finishClosing();
-    await run.done;
-    expect(run.outcome()).toEqual({ result: 'done', waited: true });
-  });
 
   // The handle says what the writer connected to; the path may be something else by then.
   it('asks the handle it opened what it is, not the path: a pipe by name but not by handle is no reader, and is closed', async () => {
@@ -573,15 +553,162 @@ describe('runWatched on fake timers', () => {
     expect(run.outcome()).toEqual({ result: 'done', waited: true });
   });
 
-  it('keeps what it counted: a later writer that finds no pipe does not undo it', async () => {
-    vi.mocked(open).mockImplementationOnce(async () => handle(true));
-    vi.mocked(open).mockImplementation(async () => handle(false));
-    const run = watch(100);
-    await pass(300);
-    expect(opens()).toBe(4);
+  // One attempt as a test scripts it: where the lookup says the pipe is (undefined: the code under
+  // test has not made it yet) and what opening that path gives.
+  interface Writer {
+    examined: number;
+    closed: number;
+  }
+  interface Try {
+    at: string | undefined;
+    opens?: (writers: Writer[]) => Promise<never>;
+  }
+  const noPipeYet: Try = { at: undefined };
+  const refused = (at: string, code: string): Try => ({
+    at,
+    opens: () => Promise.reject(coded(code)),
+  });
+  // A writer that opened `at`: a named pipe unless `pipe` is false; it can fail to say what it is, or to close.
+  const writerOn = (
+    at: string,
+    how: { pipe?: boolean; stat?: 'fails' | 'throws'; close?: 'fails' } = {},
+  ): Try => ({
+    at,
+    opens: async (writers) => {
+      const seen = { examined: 0, closed: 0 };
+      writers.push(seen);
+      return {
+        stat: async () => {
+          seen.examined += 1;
+          if (how.stat === 'fails') throw new Error('EIO');
+          return {
+            isFIFO: () => {
+              if (how.stat === 'throws') throw new Error('EIO');
+              return how.pipe ?? true;
+            },
+          };
+        },
+        close: async () => {
+          seen.closed += 1;
+          if (how.close === 'fails') throw coded('EIO');
+        },
+      } as never;
+    },
+  });
+
+  /**
+   * Runs the helper through `tries`, one attempt per tick, and answers after the last. It says what
+   * the helper returned, every `open` it made (path and flags), in order, and what happened to each
+   * writer it opened.
+   */
+  async function through(tries: Try[]) {
+    let turn = -1;
+    const writers: Writer[] = [];
+    vi.mocked(open).mockImplementation((async () => tries[turn]?.opens?.(writers)) as never);
+    const run = watch(100, () => tries[(turn += 1)]?.at);
+    await pass(100 + 50 * tries.length);
     run.answer('done');
     await run.done;
-    expect(run.outcome()).toEqual({ result: 'done', waited: true });
+    return { outcome: run.outcome(), opened: vi.mocked(open).mock.calls, writers };
+  }
+
+  const first = path.join('first', 'pipe');
+  const second = path.join('second', 'pipe');
+  const forWriting = (...paths: string[]) =>
+    paths.map((target) => [target, constants.O_WRONLY | constants.O_NONBLOCK]);
+  // Everything an attempt can find that is not a reader.
+  const notReaders: Array<[string, (at: string) => Try]> = [
+    ['a plain file', (at) => writerOn(at, { pipe: false })],
+    ['nobody reading (ENXIO)', (at) => refused(at, 'ENXIO')],
+    ['no access (EACCES)', (at) => refused(at, 'EACCES')],
+    ['a writer whose stat fails', (at) => writerOn(at, { stat: 'fails' })],
+    ['a writer whose isFIFO fails', (at) => writerOn(at, { stat: 'throws' })],
+    ['no pipe yet', () => noPipeYet],
+  ];
+  const once = (writers: Writer[]) => writers.map(() => ({ examined: 1, closed: 1 }));
+
+  it.each(notReaders)('does not count an attempt that finds %s', async (_name, attempt) => {
+    const { outcome, writers } = await through([attempt(first)]);
+    expect(outcome).toEqual({ result: 'done', waited: false });
+    expect(writers).toEqual(once(writers));
+  });
+
+  it.each(notReaders)(
+    'keeps what it counted: a later attempt that finds %s does not undo it',
+    async (_name, attempt) => {
+      const { outcome, writers } = await through([writerOn(first), attempt(first)]);
+      expect(outcome).toEqual({ result: 'done', waited: true });
+      expect(writers).toEqual(once(writers));
+    },
+  );
+
+  it('keeps what it counted through every kind of attempt that is not a reader, one after the other', async () => {
+    const { outcome } = await through([
+      writerOn(first),
+      ...notReaders.map(([, attempt]) => attempt(first)),
+    ]);
+    expect(outcome).toEqual({ result: 'done', waited: true });
+  });
+
+  it('keeps what it counted when a plain file follows two readers', async () => {
+    const { outcome } = await through([
+      writerOn(first),
+      writerOn(first),
+      writerOn(first, { pipe: false }),
+    ]);
+    expect(outcome).toEqual({ result: 'done', waited: true });
+  });
+
+  // The lookup is the only word on where the pipe is, asked afresh at every attempt; only undefined means there is none.
+  it.each([
+    [
+      'made, lost and made again somewhere else',
+      [writerOn(first), noPipeYet, writerOn(second, { pipe: false })],
+      [first, second],
+    ],
+    [
+      'replaced before the first ever connected',
+      [refused(first, 'ENXIO'), writerOn(second)],
+      [first, second],
+    ],
+    ['lost for good', [writerOn(first), noPipeYet, noPipeYet], [first]],
+    ['an empty path, a path like any other', [writerOn('')], ['']],
+  ])(
+    'follows a pipe that is %s: it opens what the lookup says now',
+    async (_name, tries, paths) => {
+      const { outcome, opened, writers } = await through(tries);
+      expect(opened).toEqual(forWriting(...paths));
+      expect(outcome).toEqual({ result: 'done', waited: true });
+      expect(writers).toEqual(once(writers));
+    },
+  );
+
+  it('watches each call on its own: a writer that is still connecting holds no other call back, and stopping one leaves the other running', async () => {
+    let connect = () => {};
+    vi.mocked(open).mockImplementation((async (target: string) =>
+      target === 'one'
+        ? new Promise((resolve) => {
+            connect = () => resolve(handle(true));
+          })
+        : handle(false)) as never);
+    const opensOf = (target: string) =>
+      vi.mocked(open).mock.calls.filter(([opened]) => opened === target).length;
+    const one = watch(100, 'one');
+    const two = watch(100, 'two');
+    await pass(260);
+    expect([opensOf('one'), opensOf('two')]).toEqual([1, 3]);
+
+    connect();
+    one.answer('done');
+    await one.done;
+    expect(one.outcome()).toEqual({ result: 'done', waited: true });
+    await pass(200);
+    expect([opensOf('one'), opensOf('two')]).toEqual([1, 7]);
+
+    two.answer('done');
+    await two.done;
+    expect(two.outcome()).toEqual({ result: 'done', waited: false });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('asks where the pipe is once per attempt, and opens nothing while there is none', async () => {
