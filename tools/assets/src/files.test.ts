@@ -171,17 +171,21 @@ describe('diskReader and the file it looked at', () => {
     expect(await diskReader(root)('a/z.bin')).toEqual(new Uint8Array([9, 9, 9]));
   });
 
+  // A stat that is neither a regular file nor a folder, and is a block device only when asked to be.
+  const fakeStat = (block = false) =>
+    (async () => ({
+      isFile: () => false,
+      isDirectory: () => false,
+      isFIFO: () => false,
+      isCharacterDevice: () => false,
+      isBlockDevice: () => block,
+    })) as never;
+
   it('refuses a kind of file it has no word for, and still closes it', async () => {
     let closed = 0;
     await opening((handle) => {
       const close = handle.close;
-      handle.stat = (async () => ({
-        isFile: () => false,
-        isDirectory: () => false,
-        isFIFO: () => false,
-        isCharacterDevice: () => false,
-        isBlockDevice: () => false,
-      })) as never;
+      handle.stat = fakeStat();
       handle.close = () => {
         closed += 1;
         return close();
@@ -191,6 +195,66 @@ describe('diskReader and the file it looked at', () => {
       'it is an unusual kind of file, not a regular file',
     );
     expect(closed).toBe(1);
+  });
+
+  it('calls a block device a device, as it does a character device', async () => {
+    await opening((handle) => {
+      handle.stat = fakeStat(true);
+    });
+    await expect(diskReader(root)('a/z.bin')).rejects.toThrow('it is a device, not a regular file');
+  });
+
+  it('closes the file when looking at it fails', async () => {
+    let closed = 0;
+    await opening((handle) => {
+      const close = handle.close;
+      handle.stat = (async () => {
+        throw new Error('stat failed');
+      }) as never;
+      handle.close = () => {
+        closed += 1;
+        return close();
+      };
+    });
+    await expect(diskReader(root)('a/z.bin')).rejects.toThrow('stat failed');
+    expect(closed).toBe(1);
+  });
+
+  it('reports a file that cannot be closed instead of hiding it', async () => {
+    await opening((handle) => {
+      const close = handle.close;
+      handle.close = async () => {
+        await close();
+        throw new Error('close failed');
+      };
+    });
+    await expect(diskReader(root)('a/z.bin')).rejects.toThrow('close failed');
+  });
+
+  it('does not answer before the file is closed', async () => {
+    let closing = false;
+    let finishClosing: () => void = () => {};
+    const mayClose = new Promise<void>((resolve) => {
+      finishClosing = resolve;
+    });
+    await opening((handle) => {
+      const close = handle.close;
+      handle.close = async () => {
+        closing = true;
+        await mayClose;
+        await close();
+      };
+    });
+    let answered = false;
+    const reading = diskReader(root)('a/z.bin').then((bytes) => {
+      answered = true;
+      return bytes;
+    });
+    await vi.waitFor(() => expect(closing).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(answered).toBe(false);
+    finishClosing();
+    expect(await reading).toEqual(new Uint8Array([1, 2, 3]));
   });
 });
 

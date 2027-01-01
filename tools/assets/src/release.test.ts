@@ -1604,6 +1604,26 @@ describe('promoteTree', () => {
     expect(await entries()).toEqual(['out', 'tree']);
   });
 
+  // The staged manifest is compared byte for byte; a difference of one byte anywhere is a difference.
+  it.each<[string, (text: string) => string]>([
+    ['its first byte', (text) => ` ${text.slice(1)}`],
+    ['its last byte', (text) => `${text.slice(0, -1)} `],
+    ['one byte more at the end', (text) => `${text} `],
+    ['one byte less at the end', (text) => text.slice(0, -1)],
+    ['a byte order mark in front', (text) => `\uFEFF${text}`],
+  ])('refuses a staged manifest that differs from the checked one by %s', async (_what, damage) => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), null);
+    await writeFile(at('tree', 'manifest.json'), damage(serialiseManifest(assembly.manifest)));
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      'the copy of the checked tree does not match its manifest: ' +
+        'manifest.json is not the manifest the tree was checked with',
+    );
+
+    expect(await entries()).toEqual(['out', 'tree']);
+  });
+
   // The staged folder is the tool's own, so what follows is a replacement from outside between two of
   // its steps; the promotion must report it, not wait for a writer that never comes.
   describe('a staged manifest that is replaced while the copy is checked', () => {
