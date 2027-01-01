@@ -7,6 +7,7 @@ import {
   KHR_DF_TRANSFER_SRGB,
   KHR_SUPERCOMPRESSION_BASISLZ,
   KHR_SUPERCOMPRESSION_NONE,
+  type Supercompression,
   VK_FORMAT_UNDEFINED,
   type VKFormat,
   createDefaultContainer,
@@ -40,7 +41,7 @@ export interface KtxOptions {
   headerLevels?: number;
   vkFormat?: VKFormat;
   /** Header and descriptor values that the gates judge, for files that break the contract. */
-  supercompression?: number;
+  supercompression?: Supercompression;
   colorModel?: number;
   transferFunction?: number;
   faces?: number;
