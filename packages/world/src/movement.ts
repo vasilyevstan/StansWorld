@@ -126,8 +126,10 @@ export class MoveValidator {
     const dist = Math.hypot(x1 - x0, z1 - z0);
 
     if (this.desyncSinceMs !== undefined) {
-      if (dist > RESYNC_RADIUS_M || !isWalkable(this.world, x1, z1)) return { kind: 'discard' };
-      this.bucketM = Math.max(0, this.bucketM - dist);
+      if (dist > RESYNC_RADIUS_M || dist > this.bucketM || !isWalkable(this.world, x1, z1)) {
+        return { kind: 'discard' };
+      }
+      this.bucketM -= dist;
       this.accept(m);
       this.desyncSinceMs = undefined;
       return { kind: 'accept' };

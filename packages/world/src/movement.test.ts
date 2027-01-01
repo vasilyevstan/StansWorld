@@ -211,6 +211,57 @@ describe('resynchronisation and the 5 s kick', () => {
     expect(move(v, 50.5, 50, Motion.walk, t + 200)).toEqual({ kind: 'accept' });
   });
 
+  it('discards a resync MOVE that the bucket cannot pay for, and leaves every state untouched', () => {
+    const v = validator(50, 50);
+    expect(move(v, 50.5, 50, Motion.idle, 100)).toEqual({ kind: 'accept' });
+    expect(v.bucket).toBe(0);
+    expect(move(v, 51, 50, Motion.idle, 200).kind).toBe('correct');
+    expect(v.desynchronised).toBe(true);
+    const before = v.authority;
+    expect(move(v, 51.5, 50, Motion.idle, 300)).toEqual({ kind: 'discard' });
+    expect(v.authority).toEqual(before);
+    expect(v.bucket).toBe(0);
+    expect(v.desynchronised).toBe(true);
+    // The unsynchronised timer still runs from the CORRECT at t = 200.
+    expect(v.check(200 + KICK_AFTER_MS - 1)).toBe('ok');
+    expect(v.check(200 + KICK_AFTER_MS)).toBe('kick');
+  });
+
+  it('accepts a zero-distance resync MOVE with an empty bucket', () => {
+    const v = validator(50, 50);
+    move(v, 50.5, 50, Motion.idle, 100);
+    move(v, 51, 50, Motion.idle, 200);
+    expect(move(v, 50.5, 50, Motion.idle, 300)).toEqual({ kind: 'accept' });
+    expect(v.bucket).toBe(0);
+    expect(v.desynchronised).toBe(false);
+  });
+
+  it('accepts a resync MOVE that costs exactly the bucket and discards one epsilon more', () => {
+    const corrected = () => {
+      const v = validator(199, 250);
+      expect(move(v, 150, 250, Motion.idle, 100).kind).toBe('correct');
+      expect(v.bucket).toBe(BUCKET_START_M);
+      return v;
+    };
+    const exact = corrected();
+    expect(move(exact, 199.5, 250, Motion.idle, 200)).toEqual({ kind: 'accept' });
+    expect(exact.bucket).toBe(0);
+    expect(exact.desynchronised).toBe(false);
+    const over = corrected();
+    expect(move(over, 199.515625, 250, Motion.idle, 200)).toEqual({ kind: 'discard' });
+    expect(over.bucket).toBe(BUCKET_START_M);
+    expect(over.desynchronised).toBe(true);
+    expect(over.authority).toEqual({ x: q(199), z: q(250), heading: 0 });
+  });
+
+  it('spends exactly the distance of a resync MOVE', () => {
+    const v = validator(199, 250);
+    const t = fill(v, 0);
+    expect(move(v, 150, 250, Motion.idle, t + 100).kind).toBe('correct');
+    expect(move(v, 199.75, 250, Motion.idle, t + 200)).toEqual({ kind: 'accept' });
+    expect(v.bucket).toBeCloseTo(8 - 0.75, 9);
+  });
+
   it('5 s of desync kicks, 1 ms less does not, and the kick is final', () => {
     const { v, t } = desynced();
     expect(move(v, 150, 50, Motion.run, t + KICK_AFTER_MS - 1)).toEqual({ kind: 'discard' });
