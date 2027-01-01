@@ -1,5 +1,6 @@
 node_modules/
 .npm-cache/
+.tools/
 dist/
 .env
 .env.*
@@ -13,5 +14,7 @@ playwright-report/
 test-results/
 *.blend[0-9]*
 /assets/blender/out/
+__pycache__/
+*.pyc
 .impeccable/config.local.json
 **/.impeccable/review/

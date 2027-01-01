@@ -1,0 +1,171 @@
+import type { Document, Skin } from '@gltf-transform/core';
+import { type GltfJson, findNodes, nodeName, nodesOf, parentMap } from '../gltfJson';
+import { type LodBand, bandOfNode } from '../lod';
+
+export interface RigJoint {
+  name: string;
+  /** Name of the parent joint; null for the root joint. */
+  parent: string | null;
+  /** Inverse bind matrix, 16 numbers in glTF (column-major) order. */
+  ibm: number[];
+}
+
+/**
+ * The frozen rig: stable joint ids (`jNN_name`, in this order), the shared bind pose and which
+ * joints each LOD band keeps. Bands that are not listed keep every joint.
+ */
+export interface RigContract {
+  version: 1;
+  joints: RigJoint[];
+  lods: Partial<Record<LodBand, string[]>>;
+}
+
+const IBM_TOLERANCE = 1e-4;
+const WEIGHT_TOLERANCE = 1e-3;
+
+export function lodJoints(contract: RigContract, band: LodBand): string[] {
+  return contract.lods[band] ?? contract.joints.map((joint) => joint.name);
+}
+
+const round = (value: number) => Math.round(value * 1e6) / 1e6;
+
+/** The contract an exported rig implies; the committed golden file starts from this. */
+export function rigFromDocument(doc: Document, lods: RigContract['lods'] = {}): RigContract {
+  const skins = doc.getRoot().listSkins();
+  const skin = skins.reduce<Skin | null>(
+    (best, candidate) =>
+      !best || candidate.listJoints().length > best.listJoints().length ? candidate : best,
+    null,
+  );
+  if (!skin) throw new Error('the document has no skin');
+  const joints = skin.listJoints();
+  const names = new Set(joints.map((joint) => joint.getName()));
+  const ibms = skin.getInverseBindMatrices();
+  const byId = (a: RigJoint, b: RigJoint) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  return {
+    version: 1,
+    lods,
+    joints: joints
+      .map((joint, index): RigJoint => {
+        const parent = joint.getParentNode()?.getName() ?? null;
+        return {
+          name: joint.getName(),
+          parent: parent !== null && names.has(parent) ? parent : null,
+          ibm: (ibms?.getElement(index, new Array<number>(16)) ?? []).map(round),
+        };
+      })
+      .sort(byId),
+  };
+}
+
+/**
+ * G5 on glTF JSON (build time and committed files): the joints exist once with the contract's
+ * hierarchy, every skinned mesh uses exactly its band's joints in contract order, and every
+ * animation track is aimed at a rig joint.
+ */
+export function checkRigStructure(json: GltfJson, contract: RigContract): string[] {
+  const findings = new Set<string>();
+  const jointNames = new Set(contract.joints.map((joint) => joint.name));
+  const parents = parentMap(json);
+
+  for (const joint of contract.joints) {
+    const found = findNodes(json, joint.name);
+    if (found.length !== 1) {
+      findings.add(`rig joint "${joint.name}" found ${found.length} times, expected once`);
+      continue;
+    }
+    const parentIndex = parents.get(found[0]);
+    const parent = parentIndex === undefined ? null : nodeName(json, parentIndex);
+    const parentJoint = parent !== null && jointNames.has(parent) ? parent : null;
+    if (parentJoint !== joint.parent) {
+      findings.add(
+        `rig joint "${joint.name}" has parent "${parentJoint}", expected "${joint.parent}"`,
+      );
+    }
+  }
+
+  nodesOf(json).forEach((node) => {
+    if (node.skin === undefined) return;
+    const band = bandOfNode(node.name ?? '');
+    if (!band) {
+      findings.add(`skinned node "${node.name}" is not a LOD node`);
+      return;
+    }
+    const actual = (json.skins?.[node.skin]?.joints ?? []).map((index) => nodeName(json, index));
+    if (actual.join() !== lodJoints(contract, band).join()) {
+      findings.add(
+        `"${node.name}": skin joints differ from the ${band} joints of the rig contract`,
+      );
+    }
+  });
+
+  for (const [index, animation] of (json.animations ?? []).entries()) {
+    for (const channel of animation.channels) {
+      const target = channel.target.node;
+      const name = target === undefined ? 'nothing' : nodeName(json, target);
+      if (!jointNames.has(name)) {
+        findings.add(`animation ${index} has a track aimed at "${name}", which is not a rig joint`);
+      }
+    }
+  }
+  return [...findings];
+}
+
+/**
+ * G5 on decoded data, before compression rewrites the bind matrices: the exported skin matches
+ * the frozen bind pose, and every vertex has at most four normalised influences.
+ */
+export function checkRigData(doc: Document, contract: RigContract): string[] {
+  const findings: string[] = [];
+  const byName = new Map(contract.joints.map((joint) => [joint.name, joint]));
+
+  for (const skin of doc.getRoot().listSkins()) {
+    const ibms = skin.getInverseBindMatrices();
+    const seen = new Set<string>();
+    skin.listJoints().forEach((joint, index) => {
+      const name = joint.getName();
+      seen.add(name);
+      const expected = byName.get(name);
+      if (!expected) {
+        findings.push(`skin joint "${name}" is not in the rig contract`);
+        return;
+      }
+      const actual = ibms?.getElement(index, new Array<number>(16)) ?? [];
+      if (actual.some((value, i) => Math.abs(value - expected.ibm[i]) > IBM_TOLERANCE)) {
+        findings.push(`joint "${name}": inverse bind matrix differs from the rig contract`);
+      }
+    });
+    for (const joint of contract.joints) {
+      if (!seen.has(joint.name))
+        findings.push(`rig joint "${joint.name}" is missing from the skin`);
+    }
+  }
+
+  const weights = [0, 0, 0, 0];
+  for (const mesh of doc.getRoot().listMeshes()) {
+    for (const primitive of mesh.listPrimitives()) {
+      if (primitive.getAttribute('JOINTS_1') || primitive.getAttribute('WEIGHTS_1')) {
+        findings.push(`mesh "${mesh.getName()}" has more than four influences per vertex`);
+      }
+      const accessor = primitive.getAttribute('WEIGHTS_0');
+      if (!accessor) continue;
+      let bad = 0;
+      let worst = 0;
+      for (let vertex = 0; vertex < accessor.getCount(); vertex++) {
+        accessor.getElement(vertex, weights);
+        const error = Math.abs(weights[0] + weights[1] + weights[2] + weights[3] - 1);
+        if (error > WEIGHT_TOLERANCE) {
+          bad++;
+          worst = Math.max(worst, error);
+        }
+      }
+      if (bad > 0) {
+        findings.push(
+          `mesh "${mesh.getName()}": ${bad} of ${accessor.getCount()} vertices have weights that do ` +
+            `not sum to 1 (off by up to ${worst.toFixed(3)})`,
+        );
+      }
+    }
+  }
+  return findings;
+}

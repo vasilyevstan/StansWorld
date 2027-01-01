@@ -1,0 +1,86 @@
+import path from 'node:path';
+
+export const MAP_SLOTS = ['baseColor', 'normal', 'orm', 'tintMask'] as const;
+export type MapSlot = (typeof MAP_SLOTS)[number];
+
+/** Slots every material must declare; `tintMask` is required only when the part is tinted. */
+const REQUIRED_SLOTS = ['baseColor', 'normal', 'orm'] as const;
+
+/** One material of a pack: the baked maps, as paths relative to the stage folder. */
+export interface MaterialSpec {
+  baseColor?: string;
+  normal?: string;
+  orm?: string;
+  tintMask?: string;
+  tinted?: boolean;
+}
+
+/** `<pack>.materials.json`: what Blender bakes and the optimiser binds to the named materials. */
+export interface MaterialsFile {
+  version: 1;
+  materials: Record<string, MaterialSpec>;
+}
+
+export class MaterialsError extends Error {
+  override name = 'MaterialsError';
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Strict shape check. A missing slot is not an error here; G8 reports it as a finding. */
+export function parseMaterials(value: unknown): MaterialsFile {
+  if (!isRecord(value) || value.version !== 1 || !isRecord(value.materials)) {
+    throw new MaterialsError('a materials file must be {"version": 1, "materials": {...}}');
+  }
+  const known = new Set<string>([...MAP_SLOTS, 'tinted']);
+  const materials: Record<string, MaterialSpec> = {};
+  for (const [name, raw] of Object.entries(value.materials)) {
+    if (!isRecord(raw)) throw new MaterialsError(`material "${name}" must be an object`);
+    for (const key of Object.keys(raw)) {
+      if (!known.has(key))
+        throw new MaterialsError(`material "${name}" has an unknown key "${key}"`);
+    }
+    const spec: MaterialSpec = {};
+    for (const slot of MAP_SLOTS) {
+      const file = raw[slot];
+      if (file === undefined) continue;
+      if (typeof file !== 'string' || file === '') {
+        throw new MaterialsError(`material "${name}": ${slot} must be a file path`);
+      }
+      spec[slot] = file;
+    }
+    if (raw.tinted !== undefined) {
+      if (typeof raw.tinted !== 'boolean') {
+        throw new MaterialsError(`material "${name}": tinted must be true or false`);
+      }
+      spec.tinted = raw.tinted;
+    }
+    materials[name] = spec;
+  }
+  return { version: 1, materials };
+}
+
+/** Resolve a path from a materials file; anything that leaves the stage folder is refused. */
+export function resolveInside(root: string, relative: string): string {
+  const base = path.resolve(root);
+  const resolved = path.resolve(base, relative);
+  if (path.isAbsolute(relative) || !resolved.startsWith(base + path.sep)) {
+    throw new MaterialsError(`path "${relative}" leaves the stage folder`);
+  }
+  return resolved;
+}
+
+/** G8 (slots): every material declares baseColor, normal and orm, plus tintMask when tinted. */
+export function checkMaterialSlots(file: MaterialsFile): string[] {
+  const findings: string[] = [];
+  for (const [name, spec] of Object.entries(file.materials)) {
+    for (const slot of REQUIRED_SLOTS) {
+      if (!spec[slot]) findings.push(`material "${name}" declares no ${slot} map`);
+    }
+    if (spec.tinted && !spec.tintMask) {
+      findings.push(`material "${name}" is tinted but declares no tintMask map`);
+    }
+  }
+  return findings;
+}

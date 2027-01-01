@@ -1,0 +1,123 @@
+import type { Document, Primitive } from '@gltf-transform/core';
+import { type LodBand, bandOfNode } from './lod';
+
+export interface TextureSize {
+  width: number;
+  height: number;
+}
+
+/** The texel density of one textured primitive of one node, in texels per metre. */
+export interface DensityMeasurement {
+  node: string;
+  band: LodBand | null;
+  material: string;
+  pxPerMetre: number;
+  triangles: number;
+}
+
+/** The minimum density for every material whose name matches, per LOD band. */
+export interface DensityRule {
+  material: RegExp;
+  min: Partial<Record<LodBand, number>>;
+}
+
+const MIN_AREA = 1e-12;
+
+function areas(
+  primitive: Primitive,
+  matrix: readonly number[] | null,
+): { world: number; uv: number; triangles: number } {
+  const position = primitive.getAttribute('POSITION');
+  const uv = primitive.getAttribute('TEXCOORD_0');
+  if (!position || !uv) return { world: 0, uv: 0, triangles: 0 };
+  const indices = primitive.getIndices();
+  const count = indices ? indices.getCount() : position.getCount();
+  const point = [0, 0, 0];
+  const corner = [0, 0];
+  const read = (i: number) => {
+    const vertex = indices ? indices.getScalar(i) : i;
+    position.getElement(vertex, point);
+    let [x, y, z] = point;
+    if (matrix) {
+      [x, y, z] = [
+        matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12],
+        matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13],
+        matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14],
+      ];
+    }
+    uv.getElement(vertex, corner);
+    return { x, y, z, u: corner[0], v: corner[1] };
+  };
+  let world = 0;
+  let uvArea = 0;
+  let triangles = 0;
+  for (let i = 0; i + 2 < count; i += 3) {
+    const a = read(i);
+    const b = read(i + 1);
+    const c = read(i + 2);
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const ez = b.z - a.z;
+    const fx = c.x - a.x;
+    const fy = c.y - a.y;
+    const fz = c.z - a.z;
+    const area = 0.5 * Math.hypot(ey * fz - ez * fy, ez * fx - ex * fz, ex * fy - ey * fx);
+    triangles++;
+    if (area < MIN_AREA) continue;
+    world += area;
+    uvArea += 0.5 * Math.abs((b.u - a.u) * (c.v - a.v) - (c.u - a.u) * (b.v - a.v));
+  }
+  return { world, uv: uvArea, triangles };
+}
+
+/**
+ * G9: texture size times the square root of the UV area over the surface area, per primitive.
+ * Skinned meshes are measured in bind space (their node transform is ignored); other meshes in
+ * world space. Materials without a known texture size are not measured.
+ */
+export function measureDensity(
+  doc: Document,
+  sizes: ReadonlyMap<string, TextureSize>,
+): DensityMeasurement[] {
+  const found: DensityMeasurement[] = [];
+  for (const node of doc.getRoot().listNodes()) {
+    const mesh = node.getMesh();
+    if (!mesh) continue;
+    const matrix = node.getSkin() ? null : node.getWorldMatrix();
+    for (const primitive of mesh.listPrimitives()) {
+      const material = primitive.getMaterial()?.getName() ?? '';
+      const size = sizes.get(material);
+      if (!size) continue;
+      const { world, uv, triangles } = areas(primitive, matrix);
+      const density = world > 0 ? Math.sqrt(size.width * size.height) * Math.sqrt(uv / world) : 0;
+      found.push({
+        node: node.getName(),
+        band: bandOfNode(node.getName()),
+        material,
+        pxPerMetre: Math.round(density * 10) / 10,
+        triangles,
+      });
+    }
+  }
+  return found;
+}
+
+export function judgeDensity(
+  measurements: readonly DensityMeasurement[],
+  rules: readonly DensityRule[],
+): string[] {
+  const findings: string[] = [];
+  for (const measured of measurements) {
+    if (!measured.band) continue;
+    for (const rule of rules) {
+      const min = rule.material.test(measured.material) ? rule.min[measured.band] : undefined;
+      if (min !== undefined && measured.pxPerMetre < min) {
+        findings.push(
+          `"${measured.node}" material "${measured.material}": ${measured.pxPerMetre} px/m is ` +
+            `below the ${min} px/m minimum for ${measured.band}`,
+        );
+      }
+    }
+  }
+  return findings;
+}

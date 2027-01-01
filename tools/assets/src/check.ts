@@ -1,0 +1,123 @@
+import { type DensityRule, judgeDensity } from './density';
+import { diskReader, listFiles } from './files';
+import { type TextureUse, checkRuntimePack } from './format';
+import { type PartsConfig, checkParts } from './gates/parts';
+import { type RigContract, checkRigStructure } from './gates/rig';
+import { judgeTriangles, measureTriangles } from './gates/triangles';
+import type { GltfJson } from './gltfJson';
+import type { LodBand } from './lod';
+import { checkMapStats } from './maps';
+import {
+  MANIFEST_NAME,
+  ManifestError,
+  type Manifest,
+  parseManifest,
+  verifyFiles,
+} from './manifest';
+import { checkDuplicateAtlases, checkSizes } from './size';
+
+/** What the gates that read a pack's glTF JSON need to know about its target. */
+export interface PackChecks {
+  /** G3: the nodes under `Parts` and the LOD children each must have. */
+  parts: PartsConfig;
+  /** G2: the nodes worn together, whose triangles are added up per band. */
+  composition: string[];
+  /** The LOD bands that are measured and budgeted. */
+  bands: readonly LodBand[];
+  /** G5: the frozen rig. */
+  rig: RigContract;
+  /** G9: minimum texel density per material and band. */
+  density: DensityRule[];
+}
+
+/** G3, G2 and the structural half of G5 on glTF JSON; the same function runs at build time and in CI. */
+export function checkPackStructure(json: GltfJson, checks: PackChecks): string[] {
+  const counts = measureTriangles(json, checks.composition, checks.bands);
+  return [
+    ...checkParts(json, checks.parts),
+    ...judgeTriangles(counts, checks.bands),
+    ...checkRigStructure(json, checks.rig),
+  ];
+}
+
+const useName = (uses: ReadonlySet<TextureUse>) => [...uses].sort().join(' and ') || 'nothing';
+
+/** The recorded G8 statistics and the manifest's slot for one texture, against what the pack does with it. */
+function checkRecordedTexture(
+  gltfPath: string,
+  file: string,
+  manifest: Manifest,
+  uses: ReadonlySet<TextureUse>,
+): string[] {
+  const entry = manifest.textures[file];
+  if (!entry) return [`${gltfPath}: texture ${file} has no entry in the manifest`];
+  const findings = checkMapStats(`texture ${file}`, entry.slot, entry);
+  if (uses.size !== 1 || !uses.has(entry.slot)) {
+    findings.push(
+      `${gltfPath}: ${file} is recorded as a ${entry.slot} map but the pack uses it as ${useName(uses)}`,
+    );
+  }
+  return findings;
+}
+
+/**
+ * Everything `npm run assets:check` verifies on the committed runtime assets: the hash chain, G1,
+ * G11, the JSON-level character gates and the build's recorded G8 and G9 measurements.
+ */
+export async function checkRuntimeAssets(
+  root: string,
+  checksFor: (target: string) => Promise<PackChecks | undefined>,
+): Promise<{ findings: string[]; note?: string }> {
+  const read = diskReader(root);
+  const manifestBytes = await read(MANIFEST_NAME);
+  if (!manifestBytes) {
+    const others = (await listFiles(root)).files.filter((file) => file !== MANIFEST_NAME);
+    if (others.length === 0) return { findings: [], note: 'no runtime assets committed' };
+    const shown = others.slice(0, 5).join(', ');
+    return {
+      findings: [
+        `runtime assets exist without a ${MANIFEST_NAME}: ${shown}${others.length > 5 ? ', ...' : ''}`,
+      ],
+    };
+  }
+  let manifest: Manifest;
+  try {
+    manifest = parseManifest(new TextDecoder().decode(manifestBytes));
+  } catch (error) {
+    if (error instanceof ManifestError) return { findings: [error.message] };
+    throw error;
+  }
+
+  const findings = [
+    ...(await verifyFiles(root, manifest)),
+    ...checkSizes(manifest),
+    ...checkDuplicateAtlases(manifest),
+  ];
+  for (const [gltfPath, pack] of Object.entries(manifest.packs)) {
+    const result = await checkRuntimePack(gltfPath, read);
+    findings.push(...result.findings);
+    const listed = new Set(pack.files);
+    for (const file of result.files) {
+      if (!listed.has(file))
+        findings.push(`${gltfPath}: uses ${file}, which its manifest entry does not list`);
+    }
+    for (const file of pack.files) {
+      if (!result.files.includes(file)) {
+        findings.push(`${gltfPath}: its manifest entry lists ${file}, which the pack does not use`);
+      }
+    }
+    for (const [file, uses] of result.uses) {
+      findings.push(...checkRecordedTexture(gltfPath, file, manifest, uses));
+    }
+    const checks = await checksFor(pack.target);
+    if (!checks) {
+      findings.push(`${gltfPath}: no checks are defined for target "${pack.target}"`);
+      continue;
+    }
+    if (result.json) {
+      findings.push(...checkPackStructure(result.json, checks).map((m) => `${gltfPath}: ${m}`));
+    }
+    findings.push(...judgeDensity(pack.density, checks.density).map((m) => `${gltfPath}: ${m}`));
+  }
+  return { findings };
+}

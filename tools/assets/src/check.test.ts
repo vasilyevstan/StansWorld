@@ -1,0 +1,261 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { type PackChecks, checkRuntimeAssets } from './check';
+import { type BuildRecord, MANIFEST_NAME, parseManifest, serialiseManifest } from './manifest';
+import {
+  type TestPack,
+  commitPack,
+  makeCheckablePack,
+  savePack,
+  testRecord,
+  tinyChecks,
+} from './packTesting';
+
+let root: string;
+beforeEach(async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), 'sw-check-'));
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+const run = (checks: PackChecks = tinyChecks) =>
+  checkRuntimeAssets(root, async (target) => (target === 'tiny' ? checks : undefined));
+
+type Damage = (pack: TestPack, record: BuildRecord) => Promise<void> | void;
+
+/** A committed pack and manifest; `damage` changes the pack or its record before they are written. */
+async function built(damage?: Damage): Promise<TestPack> {
+  const pack = await makeCheckablePack(root);
+  const record = testRecord(pack);
+  await damage?.(pack, record);
+  await savePack(pack);
+  await commitPack(pack, record);
+  return pack;
+}
+
+describe('assets:check on a runtime folder', () => {
+  it('accepts a complete pack (the control every other case is measured against)', async () => {
+    await built();
+    expect(await run()).toEqual({ findings: [] });
+  });
+
+  it('reports a folder with no assets, or no folder at all, as nothing committed', async () => {
+    expect(await run()).toEqual({ findings: [], note: 'no runtime assets committed' });
+    const missing = await checkRuntimeAssets(path.join(root, 'absent'), async () => tinyChecks);
+    expect(missing).toEqual({ findings: [], note: 'no runtime assets committed' });
+  });
+
+  it('fails files that have no manifest, naming the first five', async () => {
+    await writeFile(path.join(root, 'a.bin'), 'x');
+    expect((await run()).findings).toEqual([
+      `runtime assets exist without a ${MANIFEST_NAME}: a.bin`,
+    ]);
+    for (const name of ['b', 'c', 'd', 'e', 'f']) {
+      await writeFile(path.join(root, `${name}.bin`), 'x');
+    }
+    expect((await run()).findings).toEqual([
+      `runtime assets exist without a ${MANIFEST_NAME}: a.bin, b.bin, c.bin, d.bin, e.bin, ...`,
+    ]);
+  });
+
+  it('turns a broken manifest into a finding instead of a crash', async () => {
+    await writeFile(path.join(root, MANIFEST_NAME), '{');
+    expect((await run()).findings).toEqual([`${MANIFEST_NAME} is not valid JSON`]);
+    await writeFile(path.join(root, MANIFEST_NAME), '{"version":2}');
+    expect((await run()).findings).toEqual([`${MANIFEST_NAME} version must be 1`]);
+  });
+
+  describe('damage after the manifest was written (hash chain)', () => {
+    it.each([
+      [
+        'a flipped byte in a buffer',
+        async (pack: TestPack) => {
+          const file = path.join(root, path.posix.dirname(pack.gltf), 'test.bin');
+          const bytes = await readFile(file);
+          bytes[0] ^= 0xff;
+          await writeFile(file, bytes);
+        },
+        /characters\/test\.bin does not match its manifest hash/,
+      ],
+      [
+        'a deleted texture',
+        (pack: TestPack) => rm(path.join(root, pack.textures.normal)),
+        /tex\/[0-9a-f]{16}\.ktx2 is in the manifest but missing on disk/,
+      ],
+      [
+        'a stray file',
+        () => writeFile(path.join(root, 'stray.txt'), 'x'),
+        /stray\.txt is on disk but not in the manifest \(stray file\)/,
+      ],
+    ])('notices %s', async (_name, damage, expected) => {
+      const pack = await built();
+      expect((await run()).findings).toEqual([]);
+      await damage(pack);
+      expect((await run()).findings.some((finding) => expected.test(finding))).toBe(true);
+    });
+  });
+
+  describe('damage that is consistent with the manifest, so only its own gate can notice', () => {
+    it.each<[string, Damage, RegExp | RegExp[]]>([
+      [
+        'G11: a required extension removed',
+        (pack) => {
+          pack.json.extensionsRequired = ['EXT_meshopt_compression'];
+        },
+        /characters\/test\.gltf: KHR_texture_basisu is not in extensionsRequired/,
+      ],
+      [
+        'G11: a texture embedded in the glTF',
+        (pack) => {
+          pack.json.images![0] = { bufferView: 0, mimeType: 'image/png' };
+        },
+        [
+          /characters\/test\.gltf: image 0 is embedded/,
+          // the texture the glTF no longer references is left on disk
+          /is on disk but not in the manifest \(stray file\)/,
+        ],
+      ],
+      [
+        'G3: an orphan node under Parts',
+        (pack) => {
+          pack.json.nodes!.push({ name: 'extra_part' });
+          pack.json.nodes![2].children!.push(5);
+        },
+        /characters\/test\.gltf: orphan node "extra_part" under Parts is not in the catalog/,
+      ],
+      [
+        'G2: a LOD over its triangle budget',
+        (pack) => {
+          pack.json.accessors![0].count = 13_000 * 3;
+        },
+        /characters\/test\.gltf: lod0: 13000 triangles exceed the budget of 12000/,
+      ],
+      [
+        'G5: a renamed rig joint',
+        (pack) => {
+          pack.json.nodes![1].name = 'j00_hips';
+        },
+        [
+          /characters\/test\.gltf: rig joint "j00_root" found 0 times, expected once/,
+          /"body_lod0": skin joints differ from the lod0 joints of the rig contract/,
+        ],
+      ],
+      [
+        'G8: a blank map in the build record',
+        (pack, record) => {
+          record.textures[pack.textures.baseColor].std = [0, 0, 0];
+        },
+        /texture tex\/[0-9a-f]{16}\.ktx2: baseColor map is blank/,
+      ],
+      [
+        'G8: a tint mask with an empty channel in the build record',
+        (pack, record) => {
+          record.textures[pack.textures.tintMask].coverage = [1, 0, 1];
+        },
+        /tintMask channel G is empty/,
+      ],
+      [
+        'a texture recorded under another slot than the pack uses it for',
+        (pack, record) => {
+          record.textures[pack.textures.baseColor].slot = 'normal';
+        },
+        /is recorded as a normal map but the pack uses it as baseColor/,
+      ],
+      [
+        'G9: a measured texel density below the minimum',
+        (_pack, record) => {
+          record.density[0].pxPerMetre = 49;
+        },
+        /characters\/test\.gltf: "body_lod0" material "mat_body": 49 px\/m is below the 50 px\/m minimum for lod0/,
+      ],
+      [
+        'G1: a single file over 6 MB',
+        (pack) =>
+          writeFile(
+            path.join(root, path.posix.dirname(pack.gltf), 'test.bin'),
+            new Uint8Array(6 * 1024 * 1024 + 1),
+          ),
+        /characters\/test\.bin is 6\.00 MB, over the 6\.00 MB single-file limit/,
+      ],
+      [
+        'a target with no checks',
+        (_pack, record) => {
+          record.target = 'unknown';
+        },
+        /no checks are defined for target "unknown"/,
+      ],
+    ])('notices %s', async (_name, damage, expected) => {
+      await built(damage);
+      const { findings } = await run();
+      const patterns = [expected].flat();
+      expect(findings).toHaveLength(patterns.length);
+      for (const pattern of patterns)
+        expect(findings).toContainEqual(expect.stringMatching(pattern));
+    });
+
+    it('notices a manifest entry that lists a file the pack does not use, and the reverse', async () => {
+      const pack = await built();
+      const manifest = parseManifest(await readFile(path.join(root, MANIFEST_NAME), 'utf8'));
+      const entry = manifest.packs[pack.gltf];
+      const dropped = entry.files.find((file) => file === pack.textures.orm)!;
+      entry.files = entry.files.filter((file) => file !== dropped);
+      manifest.files['characters/extra.bin'] = manifest.files[dropped];
+      entry.files.push('characters/extra.bin');
+      await writeFile(path.join(root, MANIFEST_NAME), serialiseManifest(manifest));
+      const { findings } = await run();
+      expect(findings).toContainEqual(
+        expect.stringMatching(
+          /its manifest entry lists characters\/extra\.bin, which the pack does not use/,
+        ),
+      );
+      expect(findings).toContainEqual(
+        expect.stringMatching(
+          /uses tex\/[0-9a-f]{16}\.ktx2, which its manifest entry does not list/,
+        ),
+      );
+    });
+  });
+
+  describe('two packs', () => {
+    it('lets two packs share an atlas: it is one file and one manifest entry', async () => {
+      const a = await built();
+      const b = await makeCheckablePack(root, 'characters/b.gltf');
+      const manifest = await commitPack(
+        b,
+        testRecord(b),
+        parseManifest(await readFile(path.join(root, MANIFEST_NAME), 'utf8')),
+      );
+      expect(b.textures).toEqual(a.textures);
+      expect(Object.keys(manifest.packs).sort()).toEqual([
+        'characters/b.gltf',
+        'characters/test.gltf',
+      ]);
+      expect(Object.keys(manifest.textures)).toHaveLength(4);
+      expect((await run()).findings).toEqual([]);
+    });
+
+    it('fails the same source image encoded twice as a duplicated atlas', async () => {
+      const a = await built();
+      const b = await makeCheckablePack(root, 'characters/b.gltf', { baseColor: { salt: 99 } });
+      const recordB = testRecord(b);
+      const recordA = testRecord(a);
+      recordB.textures[b.textures.baseColor].sourceSha256 =
+        recordA.textures[a.textures.baseColor].sourceSha256;
+      await commitPack(
+        b,
+        recordB,
+        parseManifest(await readFile(path.join(root, MANIFEST_NAME), 'utf8')),
+      );
+      expect(b.textures.baseColor).not.toBe(a.textures.baseColor);
+      const { findings } = await run();
+      expect(findings).toEqual([
+        expect.stringMatching(
+          /tex\/[0-9a-f]{16}\.ktx2 duplicates tex\/[0-9a-f]{16}\.ktx2 \(the same baseColor source image\)/,
+        ),
+      ]);
+    });
+  });
+});
