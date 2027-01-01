@@ -131,6 +131,35 @@ Every failure is a `ProtocolError` with a stable `code`, and nothing else can es
 input cannot allocate more than its own length. It is not the decoder's job to check the rate
 limits, the session rules or whether a name or look is acceptable; the server does.
 
+## Session rules (implemented in `apps/server/src/room`)
+
+- **Entry.** The first frame must be HELLO or RESUME within 5 s of `connect`; a decode failure
+  (bad varint, unknown or reserved op, reserved state bits, over 256 B, wrong length, a server-only
+  op), a second HELLO/RESUME, or a late first frame closes the session with no reply.
+- **HELLO** with a wrong version is BYE(version, 4). A character that is not the player's, does not
+  exist or is expired is BYE(unavailable, 5). Asleep: a full world (awake count at `MAX_AWAKE`) is
+  BYE(full, 2); another awake character of the player with a live socket is BYE(busy, 1); one in
+  grace is put to sleep first. The wake saves state, time and position (`wakeSpot` if the saved spot
+  is blocked) before WELCOME. The same character in grace is taken over: WELCOME, position
+  unchanged, no full check, activity not reset. Held by another live socket: BYE(busy).
+- **RESUME** works only in grace: asleep is BYE(asleep, 0), live elsewhere BYE(busy), unknown,
+  foreign or expired BYE(unavailable); otherwise the same takeover.
+- **Sleep.** 120 s without activity (a changed MOVE, an accepted APPEARANCE or RENAME, a waking
+  HELLO, ACTIVE) sends BYE(asleep). HEARTBEAT, PING, a rejected edit, a discarded, dropped or
+  unchanged MOVE and a resync that stands still are not activity. SLEEP op and BYE(kicked) sleep at
+  once. `disconnected()` keeps the character awake and standing for 15 s, then it sleeps in place
+  with no message. Shutdown sleeps everyone with BYE(restart, 3).
+- **MOVE.** 20/s with burst 40; an over-rate MOVE is dropped silently (never a close). A rejection
+  queues CORRECT (6 B) and later MOVEs are discarded until the client's resync MOVE; 5 s without
+  resync is BYE(kicked, 6) and sleep.
+- **APPEARANCE / RENAME.** Refusals are REJECT(name 0 | catalog 1 | rate 2) and save nothing. A
+  value equal to the current one is accepted without a token or a revision bump. An accepted change
+  bumps `revision` in the same write and is echoed as PROFILE. A refused write spends no token.
+- **PROFILE_REQ.** 4/s (extra ones dropped); answers only the requester's own, non-expired
+  characters, once each.
+- **Checkpoint.** Every 5 s, one transaction for awake characters whose position, heading or
+  `last_active_at` changed.
+
 ## Targets for M2
 
 | Case                            | Budget     |

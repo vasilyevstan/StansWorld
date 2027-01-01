@@ -36,23 +36,26 @@ can stay on loopback. `HOST=0.0.0.0` opens both to the LAN.
   client only reports movement, which the server validates.
 - **Shared deterministic packages.** `protocol`, `world` and `characters` are imported by both
   sides. Golden tests run the same values in Node and in Chromium.
-- **Injected time.** The `Clock` interface is the only time source, so tests control time (the purge
-  job also takes an injectable scheduler, and `createApp` takes its dependencies as arguments). Room logic stays
-  in plain modules separate from `ws` and SQLite, so a later deployment adds an adapter instead of
-  a redesign. Tests use the real `ws` and a temporary SQLite file, not fakes.
+- **Injected time.** The `Clock` interface is the clock seam: `now()` is wall-clock time for
+  `last_active_at` and the TTL, `monotonic()` is for validators, limiters and the room's timers. Tests
+  control both (the purge job also takes an injectable scheduler, and `createApp` takes its
+  dependencies as arguments). Room logic stays in plain modules separate from `ws` and SQLite,
+  so a later deployment adds an adapter instead of a redesign. Tests use the real `ws` and a
+  temporary SQLite file, not fakes.
 - **Local first.** Nothing here deploys anywhere. Hosting is a later decision.
 
 ## Server modules (`apps/server/src`)
 
 | Module               | Role                                                                                                                                                                                                                                                      |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clock.ts`           | `Clock { now() }` (wall-clock ms), the system clock and a controllable `TestClock`. The only time source.                                                                                                                                                 |
-| `config.ts`          | Environment: `HOST`, `PORT`, `WEB_PORT`, `PUBLIC_APP_URL`, `INACTIVE_TTL_MS`. Bad values stop startup.                                                                                                                                                    |
+| `clock.ts`           | `Clock { now(); monotonic() }` (wall-clock ms and monotonic ms), the system clock and a controllable `TestClock`. The clock seam.                                                                                                                         |
+| `config.ts`          | Environment: `HOST`, `PORT`, `WEB_PORT`, `PUBLIC_APP_URL`, `INACTIVE_TTL_MS`, `MAX_AWAKE` (1 to 255, default 32). Bad values stop startup.                                                                                                                |
 | `store/`             | `node:sqlite` (`DatabaseSync`, WAL). Migrations by `PRAGMA user_version` with a file copy before each (after a WAL checkpoint; a blocked checkpoint aborts the migration). Players, characters, thumbs, meta; sleep, wake, checkpoint and crash recovery. |
 | `expiry.ts`          | `isExpired(now, lastActiveAt, ttlMs)` and the purge (boot and hourly, injectable scheduler).                                                                                                                                                              |
 | `identity.ts`        | Anonymous identity cookie (hash-only storage) and the shared Origin allow-list check.                                                                                                                                                                     |
 | `rateLimit.ts`       | Token buckets on the `Clock`: character creation, appearance and rename, shared per player.                                                                                                                                                               |
 | `api/`               | Plain `node:http` routes: `/api/me`, `/api/characters`, `/api/characters/:id`, `/thumb`.                                                                                                                                                                  |
+| `room/`              | The WorldRoom lifecycle, pure (no `ws`, no timers): see "The room" below.                                                                                                                                                                                 |
 | `app.ts`, `index.ts` | `createApp(deps)` takes every dependency; `index.ts` composes the real ones.                                                                                                                                                                              |
 
 Rules the modules enforce:
@@ -89,6 +92,32 @@ Rules the modules enforce:
 - The WebSocket layer (M2a-3) reuses `Clock`, `Limiters`, the Origin check, and the store's
   `wakeCharacter`, `sleepCharacter` and `checkpointAwake`; the in-memory sleeper cell index lives
   there, not in the store.
+
+### The room (`room/`)
+
+`Room` owns the slots (lowest free slot first; a `Map` by character id and by player), the awake
+characters, a `MoveValidator` per session and the checkpoint. It is driven only by calls:
+`connect(playerId, sink) -> Session`, `session.receive(frame)`, `session.disconnected()`,
+`room.advance(monotonicMs)` and `room.shutdown()`. The net layer (M2a-3d) owns the sockets and
+timers: it calls `advance` every tick and `disconnected()` after 45 s of silence. A `Sink` is
+`{ send(frame), close() }`; a sink that throws on `send` is treated as a disconnect.
+
+- **Session outbox.** Every reply is a typed message queued on the session and encoded with the real
+  codec when flushed (after each `receive` and at the end of `advance`). Tick framing and
+  backpressure (3c) replace `flush`, not the handlers.
+- **`advance(now)` order** (fixed): HELLO deadline (5 s), desync kick (5 s), idle and grace sleep
+  (120 s, 15 s), checkpoint (5 s). Every boundary is `>=`. A value lower than an earlier one is
+  ignored (high-water mark); NaN, Infinity, negative and unsafe values throw `RoomError`.
+- **Sleep order.** Save position and `last_active_at`, state asleep; `RoomListener.onSleep` (the slot
+  is still held); BYE and close the sink; free the slot.
+- **Seams for 3b.** `RoomListener` (`onAttach`, `onMove`, `onSleep`, `onProfile`, `onForget`) is
+  where AOI cells, ENTER/LEAVE/UPDATE/SLEEP/FORGET and the viewer profile cache attach without
+  touching the handlers; `room.forget(ids)` is the purge hook (awake ids are ignored);
+  `spawnFor(id)` feeds `createApp`'s spawn provider; `worldHash` comes from the room's world.
+  `PROFILE_REQ` serves only the requester's own characters until the cache exists.
+- **Sharing with HTTP.** The room and the API take the same `Limiters`, so the appearance (4/s) and
+  rename (1 per 10 s) buckets are one budget per player. An awake character cannot be edited or
+  deleted over HTTP (409).
 
 ## Toolchain
 
