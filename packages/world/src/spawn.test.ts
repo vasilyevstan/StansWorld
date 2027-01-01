@@ -1,0 +1,151 @@
+import { crc32 } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { WorldError } from './errors';
+import { createTestWorld } from './fixture';
+import { NAV_CELL_M, NAV_SIZE } from './formats';
+import { worldHash } from './hash';
+import { isWalkable } from './sample';
+import { spawnPosition, wakeSpot } from './spawn';
+import { fixtureWorld, rng, worldWith } from './testkit';
+
+const world = fixtureWorld('a');
+const fixture = createTestWorld('a');
+
+// Brute force over every cell in row-major order, so the first of equal distances is the lowest row, then column.
+function reference(x: number, z: number): { x: number; z: number } {
+  let best: { d2: number; row: number; col: number } | undefined;
+  for (let row = 0; row < NAV_SIZE; row++) {
+    for (let col = 0; col < NAV_SIZE; col++) {
+      const cx = (col + 0.5) * NAV_CELL_M;
+      const cz = (row + 0.5) * NAV_CELL_M;
+      if (!isWalkable(world, cx, cz)) continue;
+      const d2 = (cx - x) ** 2 + (cz - z) ** 2;
+      if (!best || d2 < best.d2) best = { d2, row, col };
+    }
+  }
+  return { x: (best!.col + 0.5) * NAV_CELL_M, z: (best!.row + 0.5) * NAV_CELL_M };
+}
+
+describe('wakeSpot', () => {
+  it('returns a walkable position unchanged, including on a deck', () => {
+    expect(wakeSpot(world, { x: 50.123, z: 60.456 })).toEqual({ x: 50.123, z: 60.456 });
+    expect(wakeSpot(world, { x: 300, z: 500 })).toEqual({ x: 300, z: 500 });
+  });
+
+  it('moves a blocked position to the nearest walkable sample, ties by row then column', () => {
+    // On the wall (cells 100 and 101, x 200 to 204): four cells tie, the lowest row and column wins.
+    expect(wakeSpot(world, { x: 202, z: 250 })).toEqual({ x: 199, z: 249 });
+    const p = wakeSpot(world, { x: 50, z: 500 });
+    expect(isWalkable(world, p.x, p.z)).toBe(true);
+    expect(p).toEqual(reference(50, 500));
+    expect(wakeSpot(world, { x: -5, z: 10 })).toEqual({ x: 1, z: 9 });
+  });
+
+  it('matches a brute-force search on blocked positions, including ties', () => {
+    const rand = rng(42);
+    let blockedCount = 0;
+    for (let i = 0; i < 120; i++) {
+      const x = Math.floor(rand() * 1024);
+      const z = Math.floor(rand() * 1024);
+      const near = i % 2 ? { x: 196 + (x % 12), z: 100 + (z % 300) } : { x, z: 470 + (z % 60) };
+      if (isWalkable(world, near.x, near.z)) continue;
+      blockedCount++;
+      expect(wakeSpot(world, near)).toEqual(reference(near.x, near.z));
+    }
+    expect(blockedCount).toBeGreaterThan(20);
+  });
+
+  it('breaks a tie between cells in different rows and columns by the lower row first', () => {
+    const w = worldWith([]);
+    w.nav.fill(2);
+    w.nav[10 * 512 + 20] = 0;
+    w.nav[20 * 512 + 10] = 0;
+    // Both centres, (41, 21) and (21, 41), are the same distance from (31, 31).
+    expect(wakeSpot(w, { x: 31, z: 31 })).toEqual({ x: 41, z: 21 });
+  });
+
+  it('throws the typed error when nothing is walkable and for bad input', () => {
+    const none = worldWith([]);
+    none.nav.fill(2);
+    expect(() => wakeSpot(none, { x: 10, z: 10 })).toThrow(WorldError);
+    expect(() => wakeSpot(world, { x: NaN, z: 1 })).toThrow(WorldError);
+  });
+});
+
+describe('spawnPosition', () => {
+  it('lands 2 to 4 m from the capsule on a walkable point, deterministically', () => {
+    const seen = new Set<string>();
+    for (let id = 0; id < 300; id++) {
+      const p = spawnPosition(world, fixture.capsule, id);
+      const d = Math.hypot(p.x - fixture.capsule.x, p.z - fixture.capsule.z);
+      expect(d).toBeGreaterThanOrEqual(2 - 0.03);
+      expect(d).toBeLessThanOrEqual(4 + 0.03);
+      expect(isWalkable(world, p.x, p.z)).toBe(true);
+      expect(spawnPosition(world, fixture.capsule, id)).toEqual(p);
+      expect((p.x * 64) % 1).toBe(0);
+      seen.add(`${p.x},${p.z}`);
+    }
+    expect(seen.size).toBeGreaterThan(250);
+  });
+
+  it('still lands on a walkable cell when part of the ring is blocked', () => {
+    const wallSide = { x: 203, z: 250 };
+    for (let id = 0; id < 100; id++) {
+      const p = spawnPosition(world, wallSide, id);
+      expect(isWalkable(world, p.x, p.z)).toBe(true);
+      const d = Math.hypot(p.x - wallSide.x, p.z - wallSide.z);
+      expect(d).toBeGreaterThanOrEqual(1.97);
+      expect(d).toBeLessThanOrEqual(4.03);
+    }
+  });
+
+  it('throws the typed error when the ring has no walkable point or the id is invalid', () => {
+    const none = worldWith([]);
+    none.nav.fill(2);
+    expect(() => spawnPosition(none, { x: 100, z: 100 }, 1)).toThrow(WorldError);
+    expect(() => spawnPosition(world, fixture.capsule, -1)).toThrow(WorldError);
+    expect(() => spawnPosition(world, fixture.capsule, 1.5)).toThrow(WorldError);
+  });
+});
+
+describe('worldHash', () => {
+  const { terrain, decks, nav } = fixture;
+
+  it('is CRC-32 IEEE over the length-prefixed parts, as a u32', () => {
+    const chunks = [terrain, decks, nav].flatMap((p) => {
+      const len = new Uint8Array(4);
+      new DataView(len.buffer).setUint32(0, p.length, true);
+      return [len, p];
+    });
+    const h = worldHash(terrain, decks, nav);
+    expect(h).toBe(crc32(Buffer.concat(chunks)));
+    expect(Number.isInteger(h) && h >= 0 && h <= 0xffffffff).toBe(true);
+    expect(worldHash(terrain, decks, nav)).toBe(h);
+  });
+
+  it('changes for a single flipped byte in each part', () => {
+    const h = worldHash(terrain, decks, nav);
+    const flip = (b: Uint8Array, i: number) => {
+      const c = new Uint8Array(b);
+      c[i] ^= 1;
+      return c;
+    };
+    for (const i of [0, 20, 1000, terrain.length - 1]) {
+      expect(worldHash(flip(terrain, i), decks, nav)).not.toBe(h);
+    }
+    for (const i of [0, 9, decks.length - 1]) {
+      expect(worldHash(terrain, flip(decks, i), nav)).not.toBe(h);
+    }
+    for (const i of [0, 5000, nav.length - 1]) {
+      expect(worldHash(terrain, decks, flip(nav, i))).not.toBe(h);
+    }
+  });
+
+  it('differs between the fixture variants and when a byte moves between parts', () => {
+    const b = createTestWorld('b');
+    const h = worldHash(terrain, decks, nav);
+    expect(worldHash(b.terrain, b.decks, b.nav)).not.toBe(h);
+    const moved = worldHash(new Uint8Array([...terrain, decks[0]]), decks.subarray(1), nav);
+    expect(moved).not.toBe(h);
+  });
+});
