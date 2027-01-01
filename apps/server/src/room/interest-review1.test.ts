@@ -258,6 +258,23 @@ describe('F4: survivors of the reviewer’s mutations', () => {
     expect(sleepersOf(w.take()).map((s) => s.id)).toEqual([fresh.id]);
   });
 
+  it('N17: a FORGET for a sleeper that moved cells keeps the old cell’s unrelated pending change', () => {
+    const mover = fx.character(2, 'Mover', centre.x, centre.z);
+    start();
+    const w = joinAt(901);
+    w.take();
+    const fresh = fx.character(2, 'Fresh', centre.x + 1, centre.z);
+    interest.changed(fresh.id);
+    poison(`UPDATE characters SET x = ${centre.x + 64} WHERE id = ${mover.id}`);
+    interest.changed(mover.id);
+    fx.store.deleteAsleepCharacter(playerBytes(2), mover.id);
+    interest.changed(mover.id);
+    expect(w.take()).toEqual([{ type: 'FORGET', id: mover.id, reason: ForgetReason.deleted }]);
+    mono += 10_000;
+    interest.tick();
+    expect(sleepersOf(w.take()).map((s) => s.id)).toEqual([fresh.id]);
+  });
+
   it('N23: fractional metres are sent as the quantised wire value', () => {
     fx.character(2, 'Frac', 150.25, 300.25);
     start();
