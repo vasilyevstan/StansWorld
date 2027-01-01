@@ -199,10 +199,13 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   A takeover's or RESUME's AOI is fresh, as it is for sleepers: a peer that the old socket kept only
   by the 2/3-cell hysteresis is not replayed to the new socket and appears when it comes within 2
   cells; LEAVE, UPDATE and SLEEP never reach a socket that was not sent the ENTER. A row whose id or
-  revision cannot be encoded is never announced (logged once per id). Hook order is own, presence,
-  user; a throwing listener cannot change what is delivered, and the order differs only in what a
-  logger sees of a queue at the instant a failing hook logs (the room's own hook logs before
-  presence has queued its SLEEP). Backpressure, tick framing
+  revision cannot be encoded is never announced (logged once per id). For attach and sleep the hook
+  order is own (interest), presence, user. For an accepted MOVE presence runs first
+  (`RoomCore.moveAccepted`, every accepted MOVE), then the room's own interest hook, then the
+  user's `onMove` (changed MOVEs only); presence and interest queue different records, so that
+  order is not client-visible. A throwing listener cannot change what is delivered, and the
+  attach/sleep order differs only in what a logger sees of a queue at the instant a failing hook
+  logs (the room's own hook logs before presence has queued its SLEEP). Backpressure, tick framing
   and the 256 KiB rule are 3c; profiles (PROFILE, size gates) are 3b-3.
 - **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
   WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
