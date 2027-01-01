@@ -2,8 +2,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CELL_SLEEPER_CAP, ForgetReason, quantise, type ServerMessage } from '@stansworld/protocol';
 import { playerKey } from '../identity';
+import { purgeExpired } from '../expiry';
+import { cellOf } from './aoi';
 import { Interest, type Viewer } from './interest';
-import { expectQuiet, makeFixture, playerBytes, RecordingSink, type Fixture } from './kit';
+import {
+  expectQuiet,
+  makeFixture,
+  playerBytes,
+  RecordingSink,
+  sleeperIndexSize,
+  type Fixture,
+} from './kit';
 import { Session, type SessionHost } from './session';
 
 // Review round 2 of PR 8: G1 (cap and known expired entries), G2 (refresh never sends
@@ -316,5 +325,176 @@ describe('X12: a re-entrant refresh is queued, not run inline', () => {
     expect(inside).toEqual([{ pending: 1, queued: 0 }]);
     expect(sink.all).toEqual([{ type: 'FORGET', id: bob.id, reason: ForgetReason.deleted }]);
     expectQuiet(fx.room);
+  });
+});
+
+// Review round 3 of PR 8: H1 (the snapshot rule), H2 (skip logging inside the operation), H3 (an
+// out-of-range row leaves the index silently), H5 (survivors Y01-Y03).
+
+const cellAt = (x: number, z: number) => cellOf(quantise(x), quantise(z));
+const OLD = centre.x;
+const NEW = centre.x + 64;
+const cellA = cellAt(OLD, centre.z);
+const cellB = cellAt(NEW, centre.z);
+const expiredForget = (id: number) => ({ type: 'FORGET', id, reason: ForgetReason.expired });
+
+describe('H1: a known expired sleeper stays in the cell that lists it until the purge', () => {
+  // X is listed in cell A; it moves to cell B and is expired by the time the cells are rebuilt. The
+  // client still knows X at its old position in A.
+  function throttledMove(refreshAtTtl: boolean) {
+    const x = fx.character(2, 'X', OLD, centre.z);
+    start();
+    const w = joinAt(1, 901);
+    w.take();
+    if (refreshAtTtl) {
+      fx.clock.advance(fx.room.config.ttlMs);
+      poison(`UPDATE characters SET x = ${NEW} WHERE id = ${x.id}`);
+    } else {
+      poison(`UPDATE characters SET x = ${NEW} WHERE id = ${x.id}`);
+      interest.changed(x.id);
+      fx.clock.advance(fx.room.config.ttlMs);
+    }
+    interest.changed(x.id);
+    const fresh = fx.character(3, 'Fresh', OLD + 1, centre.z);
+    interest.changed(fresh.id);
+    return { x, fresh, w };
+  }
+
+  it.each([
+    ['moved, then expired before the resend', false],
+    ['moved by a refresh at exactly the TTL', true],
+  ])(
+    '%s: the old CELL still lists X at its old position; the purge forgets it once',
+    (_, atTtl) => {
+      const { x, fresh, w } = throttledMove(atTtl);
+      mono += 10_000;
+      interest.tick();
+      const seen = w.take();
+      expect(forgets(seen)).toEqual([]);
+      expect(cellsOf(seen).map((c) => c.cell)).toEqual([cellA]);
+      expect(cellsOf(seen)[0].sleepers).toEqual([
+        expect.objectContaining({ id: x.id, x: quantise(OLD) }),
+        expect.objectContaining({ id: fresh.id }),
+      ]);
+      interest.forgotten([x.id], ForgetReason.expired);
+      expect(w.take()).toEqual([expiredForget(x.id)]);
+      interest.forgotten([x.id], ForgetReason.expired);
+      expect(w.take()).toEqual([]);
+    },
+  );
+
+  it('a CELL_DROP of the old cell before the purge ends the knowledge: nothing to forget, and a re-entry does not list X', () => {
+    const { x, w } = throttledMove(true);
+    const authority = w.viewer.validator.authority as { x: number };
+    authority.x = quantise(OLD + 256);
+    interest.moved(w.viewer);
+    expect(w.take().filter((m) => m.type === 'CELL_DROP')).toContainEqual({
+      type: 'CELL_DROP',
+      cell: cellA,
+    });
+    poison(`UPDATE characters SET x = ${OLD} WHERE id = ${x.id}`);
+    interest.changed(x.id);
+    authority.x = quantise(OLD);
+    interest.moved(w.viewer);
+    expect(sleepersOf(w.take()).map((s) => s.id)).not.toContain(x.id);
+    interest.forgotten([x.id], ForgetReason.expired);
+    expect(w.take()).toEqual([]);
+  });
+
+  it('known in both cells (the destination already sent): one FORGET, and a second purge sends none', () => {
+    const mover = fx.character(2, 'Mover', OLD, centre.z);
+    start();
+    const w = joinAt(1, 901);
+    w.take();
+    const fresh = fx.character(3, 'Fresh', OLD + 1, centre.z);
+    interest.changed(fresh.id);
+    mono += 10_000;
+    interest.tick();
+    w.take();
+    poison(`UPDATE characters SET x = ${NEW} WHERE id = ${mover.id}`);
+    interest.changed(mover.id);
+    mono += 9_999;
+    interest.tick();
+    expect(cellsOf(w.take()).map((c) => c.cell)).toEqual([cellB]);
+    fx.clock.advance(fx.room.config.ttlMs);
+    interest.forgotten([mover.id], ForgetReason.expired);
+    expect(w.take()).toEqual([expiredForget(mover.id)]);
+    interest.forgotten([mover.id], ForgetReason.expired);
+    expect(w.take()).toEqual([]);
+  });
+});
+
+describe('H2: skip logging runs inside the purge operation', () => {
+  it('a logger that refreshes the purged sleeper queues behind the purge: FORGET(expired), never FORGET(deleted)', () => {
+    let onLog: (message: string) => void = () => undefined;
+    fx.close();
+    fx = makeFixture({ room: { log: (m) => onLog(m) } });
+    const me = fx.character(1, 'Ann', 150, 300);
+    const bob = fx.character(2, 'Bob', 160, 300);
+    fx.room.refreshSleeper(bob.id);
+    const { sink } = fx.join(1, me.id);
+    sink.clear();
+    fx.clock.advance(fx.room.config.ttlMs);
+    const inside: { pending: number; delivered: number }[] = [];
+    onLog = (message) => {
+      if (!message.includes('skipped') || inside.length > 0) return;
+      fx.store.deleteAsleepCharacter(playerBytes(2), bob.id);
+      fx.room.refreshSleeper(bob.id);
+      inside.push({ pending: fx.room.pendingOperations, delivered: sink.all.length });
+    };
+    fx.room.forget([bob.id, VARINT_MAX + 1]);
+    expect(inside).toEqual([{ pending: 1, delivered: 0 }]);
+    expect(sink.all).toEqual([expiredForget(bob.id)]);
+    expectQuiet(fx.room);
+  });
+});
+
+describe('H3: a positive id above the wire limit leaves the index at the purge, silently', () => {
+  it('the row is deleted, the index holds nothing, no frame and no listener call carry it', () => {
+    const heard: number[][] = [];
+    fx.close();
+    fx = makeFixture({ room: { listener: { onForget: (ids) => heard.push([...ids]) } } });
+    const first = fx.character(2, 'First', 150, 300);
+    poison(`UPDATE sqlite_sequence SET seq = ${VARINT_MAX} WHERE name = 'characters'`);
+    const big = fx.character(3, 'Big', 160, 300);
+    expect(big.id).toBe(VARINT_MAX + 1);
+    fx.reopen();
+    const me = fx.character(1, 'Ann', 150, 301);
+    const { sink } = fx.join(1, me.id);
+    sink.clear();
+    expect(sleeperIndexSize(fx.room)).toBe(2);
+    fx.clock.advance(fx.room.config.ttlMs);
+    const removed = purgeExpired(fx.store, fx.clock.now(), fx.room.config.ttlMs, () => undefined);
+    expect(removed.sort((a, b) => a - b)).toEqual([first.id, big.id]);
+    fx.room.forget(removed);
+    expect(fx.store.getCharacter(big.id)).toBeUndefined();
+    expect(sleeperIndexSize(fx.room)).toBe(0);
+    expect(sink.all).toEqual([expiredForget(first.id)]);
+    expect(heard).toEqual([[first.id]]);
+    expectQuiet(fx.room);
+  });
+});
+
+describe('H5: survivors Y01-Y03', () => {
+  it('Y01: an expired row nobody knows is not indexed by a refresh; rolling the wall clock back does not bring it back', () => {
+    const bob = fx.character(2, 'Bob', OLD, centre.z);
+    fx.clock.advance(fx.room.config.ttlMs);
+    start();
+    interest.changed(bob.id);
+    fx.clock.set(fx.clock.now() - fx.room.config.ttlMs);
+    const w = joinAt(1, 901);
+    expect(sleepersOf(w.take())).toEqual([]);
+  });
+
+  it('Y02: two viewers of the same sleeper each get exactly one FORGET', () => {
+    const bob = fx.character(2, 'Bob', OLD, centre.z);
+    start();
+    const first = joinAt(1, 901);
+    const second = joinAt(3, 902);
+    first.take();
+    second.take();
+    interest.forgotten([bob.id], ForgetReason.expired);
+    expect(first.take()).toEqual([expiredForget(bob.id)]);
+    expect(second.take()).toEqual([expiredForget(bob.id)]);
   });
 });

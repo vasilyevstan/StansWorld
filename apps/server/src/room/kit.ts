@@ -196,6 +196,22 @@ export function makeFixture(options: FixtureOptions = {}): Fixture {
   return fixture;
 }
 
+// Counts the real invocations of `room.refreshSleeper` at the room boundary, whatever the caller
+// keeps for itself, so a harness can prove its random steps reached the method.
+export function spyRefreshSleeper(room: Room, onCall: (id: number) => void): void {
+  const real = room.refreshSleeper.bind(room);
+  room.refreshSleeper = (id) => {
+    onCall(id);
+    real(id);
+  };
+}
+
+// How many sleepers the room's interest index holds. The index is private, so this is the one
+// place that reads it (tests only).
+export function sleeperIndexSize(room: Room): number {
+  return (room as unknown as { interest: { sleeperCount: number } }).interest.sleeperCount;
+}
+
 // What a room still holds after `shutdown()`: must be nothing. Every fixture is checked on close,
 // so every test that uses the kit is also a leak test.
 export function leaks(room: Room): string | undefined {

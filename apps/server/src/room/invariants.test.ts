@@ -2,7 +2,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { U48_MAX, decodeServerFrame, type ServerMessage } from '@stansworld/protocol';
 import { CharacterState } from '../store';
 import { ClockError } from './errors';
-import { frame, hello, makeFixture, moveTo, playerBytes, resume, type Fixture } from './kit';
+import {
+  frame,
+  hello,
+  makeFixture,
+  moveTo,
+  playerBytes,
+  resume,
+  spyRefreshSleeper,
+  type Fixture,
+} from './kit';
 import type { Session, Sink } from './session';
 
 const SEEDS = 24;
@@ -10,7 +19,8 @@ const STEPS = 300;
 const PLAYERS = 6;
 const CAP = 3;
 const FORGET_BASE = 100_000;
-// How often the harness called refreshSleeper: removing the calls must fail the run.
+// How many refreshSleeper calls reached the room, counted at the room boundary (a spy), not beside
+// the call sites: removing a call site must fail the run.
 let refreshCalls = 0;
 
 function mulberry32(seed: number): () => number {
@@ -67,6 +77,11 @@ function run(seed: number): string | undefined {
     },
   });
   const f = fx;
+  let runRefreshes = 0;
+  spyRefreshSleeper(f.room, () => {
+    refreshCalls += 1;
+    runRefreshes += 1;
+  });
   const ids: number[] = [];
   for (let p = 1; p <= PLAYERS; p++) {
     ids.push(f.character(p, `P${p}a`, 150, 300).id, f.character(p, `P${p}b`, 160, 300).id);
@@ -269,7 +284,6 @@ function run(seed: number): string | undefined {
       const id = pick(ids);
       withBadClock(() =>
         safe('refreshSleeper', () => {
-          refreshCalls += 1;
           f.room.refreshSleeper(id);
         }),
       );
@@ -299,10 +313,8 @@ function run(seed: number): string | undefined {
       else if (kind < 0.9) {
         safe('reentrant forgets', () => {
           forget();
-          refreshCalls += 1;
           f.room.refreshSleeper(pick(ids));
           forget();
-          refreshCalls += 1;
           f.room.refreshSleeper(pick(ids));
           forget();
         });
@@ -331,6 +343,7 @@ function run(seed: number): string | undefined {
   }
   safe('shutdown', () => f.room.shutdown());
   agree();
+  if (runRefreshes === 0) fail('the run never reached refreshSleeper');
   if (f.room.registeredSessions.size > 0) fail('sessions registered after shutdown');
   try {
     fx.close();
