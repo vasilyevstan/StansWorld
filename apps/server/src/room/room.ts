@@ -281,15 +281,18 @@ export class Room implements RoomCore, SessionHost {
       // Only a flush can throw out of the loop (an encoder fault): the queue is disposed below.
       fault = { error };
     }
+    // The logger must not run while `draining` is set with no loop to drain: the message waits
+    // until the room is quiet, so a call the logger makes is an ordinary new operation.
+    let late: string | undefined;
     try {
       if (this.queue.length > 0) this.disposeQueue();
     } catch (error) {
-      if (fault)
-        this.log(`room: a second fault while disposing the queue: ${describeError(error)}`);
+      if (fault) late = `room: a second fault while disposing the queue: ${describeError(error)}`;
       else fault = { error };
     } finally {
       this.draining = false;
     }
+    if (late) this.log(late);
     // An encoder fault wins over the operation's own error and over the cap.
     if (fault) throw fault.error;
     if (own) throw own.error;
@@ -374,7 +377,7 @@ export class Room implements RoomCore, SessionHost {
   }
 
   handleFrame(session: Session, frame: unknown): void {
-    if (session.state === 'closed' || !this.issued.has(session)) return;
+    if (!this.issued.has(session) || session.state === 'closed') return;
     const at = this.ingress();
     const bytes = this.draining && frame instanceof Uint8Array ? Uint8Array.from(frame) : frame;
     this.submit(at, () => this.frame(session, bytes));
@@ -403,7 +406,7 @@ export class Room implements RoomCore, SessionHost {
   }
 
   handleDisconnected(session: Session): void {
-    if (session.state === 'closed' || !this.issued.has(session)) return;
+    if (!this.issued.has(session) || session.state === 'closed') return;
     const at = this.ingressOrLast();
     this.submit(at, () => {
       const character = session.character;
