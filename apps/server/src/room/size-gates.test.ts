@@ -51,6 +51,11 @@ const wire = (sink: RecordingSink): number => wireOf(sink.frames);
 const count = (sink: RecordingSink, type: ServerMessage['type']): number =>
   sink.all.filter((m) => m.type === type).length;
 
+// The joiner stands in column 8, row 8, so it subscribes to columns 6 to 10 of rows 6 to 10.
+const WINDOW = Array.from({ length: 25 }, (_, i) => (6 + Math.floor(i / 5)) * 16 + 6 + (i % 5));
+const cellIds = (sink: RecordingSink): number[] =>
+  sink.all.flatMap((m) => (m.type === 'CELL' ? [m.cell] : [])).sort((a, b) => a - b);
+
 // Ids from 2^21 up, so every varint is 4 bytes wide.
 function seedIdsAtWorstWidth(): void {
   fx.character(200, 'Seed');
@@ -159,6 +164,30 @@ describe('the gate itself is two-sided', () => {
   it('passes a figure inside the band', () => {
     expect(bandFailures(9_223, JOIN_300)).toEqual([]);
   });
+
+  // The budgets of the plan's table, to the byte: a ceiling raised above them must fail here.
+  it.each([
+    ['300 sleepers', 10_000, JOIN_300],
+    ['1,200 sleepers', 22_000, JOIN_1200],
+    ['20 crossings', 3175, CROSSINGS],
+  ])('the budget of %s is %i B: that passes, one byte more fails', (_name, budget, band) => {
+    expect(bandFailures(budget, band)).toEqual([]);
+    expect(bandFailures(budget + 1, band)).toEqual([expect.stringContaining('over the budget')]);
+  });
+
+  // On the real bands the budget is always tighter than calculated + 15 %, so each bound is pinned
+  // on a band where it is the one that binds.
+  it('each bound fires on its own, at the byte: calculated + 15 %, calculated - 15 %, the budget', () => {
+    const band: Band = { calculated: 1000, budget: 5000 };
+    expect(bandFailures(1150, band)).toEqual([]);
+    expect(bandFailures(1151, band)).toEqual([expect.stringContaining('over calculated + 15 %')]);
+    expect(bandFailures(850, band)).toEqual([]);
+    expect(bandFailures(849, band)).toEqual([expect.stringContaining('under calculated - 15 %')]);
+    expect(bandFailures(5000, { calculated: 5000, budget: 5000 })).toEqual([]);
+    expect(bandFailures(5001, { calculated: 5000, budget: 5000 })).toEqual([
+      expect.stringContaining('over the budget'),
+    ]);
+  });
 });
 
 describe('the meter counts the WebSocket header of every frame', () => {
@@ -185,6 +214,7 @@ describe('join: 300 sleepers in range, 31 players, 71 profiles', () => {
     expectWorstWidths(sink);
     expect(count(sink, 'WELCOME')).toBe(1);
     expect(count(sink, 'CELL')).toBe(25);
+    expect(cellIds(sink)).toEqual(WINDOW);
     expect(sink.all.flatMap((m) => (m.type === 'CELL' ? m.sleepers : []))).toHaveLength(300);
     expect(count(sink, 'ENTER')).toBe(31);
     expect(count(sink, 'PROFILE')).toBe(71);
@@ -214,6 +244,7 @@ describe('join with the K cap in all 25 cells: 49 sleepers per cell, 48 listed a
     const { sink } = join(49);
     expectWorstWidths(sink);
     expect(count(sink, 'CELL')).toBe(25);
+    expect(cellIds(sink)).toEqual(WINDOW);
     const cells = sink.all.filter((m) => m.type === 'CELL') as Extract<
       ServerMessage,
       { type: 'CELL' }
@@ -292,7 +323,10 @@ describe('20 alternating crossings of one interior cell border', () => {
       ServerMessage,
       { type: 'CELL' }
     >[];
-    expect(cells.map((c) => c.cell & 15)).toEqual(Array(5).fill(11));
+    // Column 11 of rows 6 to 10: the five cells that came into the 5 x 5 window.
+    expect(cells.map((c) => c.cell).sort((a, b) => a - b)).toEqual(
+      [6, 7, 8, 9, 10].map((row) => row * 16 + 11),
+    );
     for (const c of cells) {
       expect(c.sleepers).toHaveLength(48);
       expect(c.overflow).toBe(0);
