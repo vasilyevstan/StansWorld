@@ -443,11 +443,18 @@ describe('rigBaseline', () => {
     await rm(sandbox.template, { recursive: true });
     await stage(sandbox.template, { doc });
 
-    await expect(rigBaseline(target, environment())).rejects.toThrow(
+    const failure = await rigBaseline(target, environment()).then(
+      () => undefined,
+      (error: unknown) => error as Error,
+    );
+
+    expect(failure?.message).toBe(
       'the exported rig is not a valid contract (joint "j00_root": ibm must be 16 numbers); ' +
         `${target.rig} was not changed`,
     );
-
+    // The reader of the message can still get at what the contract parser said.
+    expect(failure?.cause).toBeInstanceOf(Error);
+    expect((failure?.cause as Error).message).toBe('joint "j00_root": ibm must be 16 numbers');
     expect(await readFile(file, 'utf8')).toBe(before);
     expect(await readdir(path.dirname(file))).toEqual([path.basename(file)]);
     expect(await readdir(sandbox.scratch)).toEqual([]);

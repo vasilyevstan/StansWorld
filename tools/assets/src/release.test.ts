@@ -44,9 +44,15 @@ import {
 } from './release';
 
 // A promotion is a few renames and one removal; a test makes one of them fail and lets every other call through.
+// The order in which a disk lists a folder is the disk's business, so a test can reverse it.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, rename: vi.fn(actual.rename), rm: vi.fn(actual.rm) };
+  return {
+    ...actual,
+    readdir: vi.fn(actual.readdir),
+    rename: vi.fn(actual.rename),
+    rm: vi.fn(actual.rm),
+  };
 });
 
 const checksFor = async (target: string) => (target === 'tiny' ? tinyChecks : undefined);
@@ -58,6 +64,7 @@ beforeEach(async () => {
   scratch = await mkdtemp(path.join(os.tmpdir(), 'sw-release-'));
 });
 afterEach(async () => {
+  vi.mocked(readdir).mockReset();
   vi.mocked(rename).mockReset();
   vi.mocked(rm).mockReset();
   await rm(scratch, { recursive: true, force: true });
@@ -196,6 +203,16 @@ describe('findLeftovers', () => {
     await mkdir(at('assets'));
     expect(await findLeftovers(at('assets'))).toEqual([]);
     expect(await findLeftovers(at('no-parent', 'assets'))).toEqual([]);
+  });
+
+  it('lists them in name order, whichever order the disk reports them in', async () => {
+    const names = ['assets.next-00000000', 'assets.next-11111111', 'assets.previous-22222222'];
+    for (const name of names) await mkdir(at(name));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(readdir).mockImplementationOnce((async (folder: string) =>
+      (await actual.readdir(folder)).sort().reverse()) as never);
+
+    expect(await findLeftovers(at('assets'))).toEqual(names);
   });
 });
 
@@ -719,6 +736,18 @@ describe('promoteTree', () => {
       expect(renamed()).toEqual([]);
     },
   );
+
+  it('names the first five of several leftovers and says there are more', async () => {
+    await commitTo(at('runtime'), 'characters/other.gltf');
+    for (let index = 0; index < 6; index++) await mkdir(at(`runtime.next-0000000${index}`));
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), at('runtime'));
+
+    await expect(promoteTree(at('tree'), at('runtime'), assembly)).rejects.toThrow(
+      'an earlier promotion did not finish (runtime.next-00000000, runtime.next-00000001, ' +
+        `runtime.next-00000002, runtime.next-00000003, runtime.next-00000004, ... next to ${at('runtime')})`,
+    );
+  });
 
   it('refuses a tree that holds a link, before it stages anything', async () => {
     const built = await build(at('out'));

@@ -107,6 +107,13 @@ describe('G5 rig structure (glTF JSON)', () => {
     ]);
   });
 
+  it('leaves a LOD node that holds no mesh to the parts gate', async () => {
+    const doc = rigDocument();
+    remapSkins(doc, testContract);
+    doc.createNode('belt_lod2');
+    expect(checkRigStructure(await toJson(doc), testContract)).toEqual([]);
+  });
+
   it('fails on a skinned primitive that lacks joints or weights', async () => {
     const doc = rigDocument();
     remapSkins(doc, testContract);

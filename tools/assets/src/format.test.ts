@@ -385,6 +385,18 @@ describe('G11 runtime packs', () => {
     ]);
   });
 
+  it('fails a texture file whose name differs from its content hash in the last digit only', async () => {
+    const pack = await makePack(root);
+    const stem = path.posix.basename(pack.textures.orm, '.ktx2');
+    const wrong = `tex/${stem.slice(0, -1)}${stem.endsWith('0') ? '1' : '0'}.ktx2`;
+    await rename(path.join(root, pack.textures.orm), path.join(root, wrong));
+    pack.json.images![2].uri = `../${wrong}`;
+    await savePack(pack);
+    expect((await check(pack)).findings).toEqual([
+      `characters/test.gltf: ${wrong} does not match its content hash`,
+    ]);
+  });
+
   it('fails an image or a texture that nothing uses', async () => {
     const pack = await makePack(root);
     pack.json.images!.push({ ...pack.json.images![0] });
