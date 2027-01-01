@@ -64,3 +64,5 @@ def negative_controls():
     lifted = card_p + np.array([0, 0, 0.015])
     must_fail(enforce, 'control', root_distances(lifted, card_f, shell_p, shell_f))
     must_fail(enforce, 'control', [0.05])
+    must_fail(enforce, 'control', [0.0, 0.0, 0.015])  # one floating card among rooted ones decides
+    enforce('control', [0.0, 0.003])
