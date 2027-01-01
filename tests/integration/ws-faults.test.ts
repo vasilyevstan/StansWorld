@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Socket } from 'node:net';
+import { Socket } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { dequantise, quantise, type ServerMessage } from '@stansworld/protocol';
 import { lookCode, ORIGIN } from './harness';
@@ -93,9 +93,11 @@ describe('the upgrade backstop', () => {
       real.apply(this, args);
       throw new Error('late blow up');
     });
+    const end = vi.spyOn(Socket.prototype, 'end');
     const broken = await fx.connect(client);
     await fx.wait(() => broken.closed, 'the socket to be destroyed');
-    // An HTTP status line written into the upgraded stream would make the client close with 1002.
+    // No HTTP status line may be written into the upgraded stream.
+    expect(end.mock.calls.some(([chunk]) => String(chunk).startsWith('HTTP/1.1'))).toBe(false);
     expect(broken.closeCode).toBe(1006);
     expect(fx.logs.some((l) => l.includes('upgrade failed: late blow up'))).toBe(true);
     expect(await health()).toBe(200);
