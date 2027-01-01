@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LeaveReason, TICK_MS, quantise, type ServerMessage } from '@stansworld/protocol';
+import {
+  LeaveReason,
+  TICK_MS,
+  encodeServerFrame,
+  quantise,
+  type ServerMessage,
+} from '@stansworld/protocol';
 import { playerKey } from '../identity';
 import type { AwakeCharacter } from './awake';
 import { IDLE_AFTER_MS, Presence } from './presence';
@@ -295,6 +301,27 @@ describe('UPDATE', () => {
     expect((forB[0] as { movers: { slot: number }[] }).movers.map((m) => m.slot)).toEqual([2]);
     presence.tick();
     expect(a.take()).toEqual([]);
+  });
+
+  it('every viewer gets the same record bytes for the same mover (shown once per tick)', () => {
+    const at = centre(8, 8);
+    const [a, b, c, d] = [1, 2, 3, 4].map((n) => player(n, at.x + n, at.z));
+    for (const p of [a, b, c, d]) join(p);
+    for (const p of [a, b, c, d]) p.take();
+    c.moveTo(at.x + 13, at.z, 7, 2);
+    d.moveTo(at.x + 14, at.z, 5, 1);
+    presence.tick();
+    const stamp = Math.floor(wall / TICK_MS) % 256;
+    const moverOf = (slot: number) =>
+      slot === 2
+        ? { slot, x: quantise(at.x + 13), z: quantise(at.z), heading: 7, state: 2 }
+        : { slot, x: quantise(at.x + 14), z: quantise(at.z), heading: 5, state: 1 };
+    const reference = (slots: number[]): Uint8Array =>
+      encodeServerFrame([{ type: 'UPDATE', tick: stamp, movers: slots.map(moverOf) }]);
+    expect(encodeServerFrame(a.take())).toEqual(reference([2, 3]));
+    expect(encodeServerFrame(b.take())).toEqual(reference([2, 3]));
+    expect(encodeServerFrame(c.take())).toEqual(reference([3]));
+    expect(encodeServerFrame(d.take())).toEqual(reference([2]));
   });
 
   it('the tick stamp is the 100 ms server tick modulo 256', () => {
