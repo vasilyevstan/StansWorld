@@ -64,7 +64,6 @@ export function createTestWorld(variant: TestWorldVariant): TestWorld {
   const wall: Extract<Blocker, { kind: 'box' }> = { ...v.wall };
   const nav = buildNav(
     terrain,
-    [jetty],
     [wall, { kind: 'circle', x: v.capsule.x, z: v.capsule.z, radius: TEST_CAPSULE_RADIUS_M }],
     { waterLevel: TEST_WATER_LEVEL },
   );

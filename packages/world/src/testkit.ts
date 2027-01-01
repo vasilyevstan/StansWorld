@@ -9,11 +9,33 @@ export function fixtureWorld(variant: 'a' | 'b' = 'a'): World {
   return loadWorld(createTestWorld(variant));
 }
 
+// Decks narrower than a 2 m nav cell over the fixture's deep water (ground -3 m at z = 500).
+// Their x range is 298.5 to 299.5, and the centre of nav cell 149 (x 298 to 300) is on the deck.
+export const NARROW_DECK: Deck = {
+  centreX: 299,
+  centreZ: 500,
+  halfX: 0.5,
+  halfZ: 15,
+  yaw: 0,
+  topY: 2.5,
+};
+// The same kind of deck turned by 45 degrees around the centre (301, 501) of a cell.
+export const YAWED_DECK: Deck = {
+  centreX: 301,
+  centreZ: 501,
+  halfX: 0.5,
+  halfZ: 12,
+  yaw: Math.PI / 4,
+  topY: 2.5,
+};
+// A blocker that covers the narrow deck and the cells around it.
+export const BLOCKER_UNDER_DECK: Blocker = { kind: 'circle', x: 299, z: 500, radius: 4 };
+
 // The fixture terrain with a custom deck list and blockers and no other features.
 export function worldWith(decks: Deck[], blockers: Blocker[] = []): World {
   const base = createTestWorld('a');
   const terrain = loadWorld(base).terrain;
-  const nav = buildNav(terrain, decks, blockers, { waterLevel: 0 });
+  const nav = buildNav(terrain, blockers, { waterLevel: 0 });
   return loadWorld({ terrain: base.terrain, decks: writeDecks(decks), nav });
 }
 

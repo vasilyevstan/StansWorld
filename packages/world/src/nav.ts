@@ -1,5 +1,5 @@
 import { WorldError } from './errors';
-import { Nav, NAV_CELL_M, NAV_SIZE, type Deck, type TerrainData } from './formats';
+import { Nav, NAV_CELL_M, NAV_SIZE, type TerrainData } from './formats';
 import { heightAt, onDeck } from './sample';
 
 export type Blocker =
@@ -24,10 +24,10 @@ function inBlocker(b: Blocker, x: number, z: number): boolean {
   );
 }
 
-// Classifies every cell by its centre: deck, then blocker, then slope, then water depth.
+// The underlying classification of every cell by its centre: blocker, then slope, then water depth.
+// Decks are not part of it; they apply exactly, per point, in isWalkable.
 export function buildNav(
   terrain: TerrainData,
-  decks: readonly Deck[],
   blockers: readonly Blocker[],
   params: NavParams,
 ): Uint8Array {
@@ -47,9 +47,7 @@ export function buildNav(
       const x = (col + 0.5) * NAV_CELL_M;
       const z = (row + 0.5) * NAV_CELL_M;
       let value: number = Nav.walkable;
-      if (decks.some((d) => onDeck(d, x, z))) {
-        value = Nav.walkable;
-      } else if (blockers.some((b) => inBlocker(b, x, z))) {
+      if (blockers.some((b) => inBlocker(b, x, z))) {
         value = Nav.blocked;
       } else {
         const gx = (heightAt(terrain, x + half, z) - heightAt(terrain, x - half, z)) / NAV_CELL_M;

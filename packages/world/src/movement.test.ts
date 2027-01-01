@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { WorldError } from './errors';
 import { Nav } from './formats';
 import { MoveValidator, type MoveDecision } from './movement';
-import { groundY, isWalkable, navAt } from './sample';
-import { fixtureWorld } from './testkit';
+import { groundY, isWalkable, navAt, type World } from './sample';
+import { BLOCKER_UNDER_DECK, fixtureWorld, NARROW_DECK, worldWith, YAWED_DECK } from './testkit';
 
 // Pinned to the documented values, not imported, so a changed constant fails a test.
 const BUCKET_START_M = 0.5;
@@ -302,5 +302,60 @@ describe('deck movement', () => {
     expect(move(v, 303, 500, Motion.walk, t + 200)).toEqual({ kind: 'discard' });
     expect(move(v, 300, 500, Motion.idle, t + 300)).toEqual({ kind: 'accept' });
     expect(move(v, 297.6, 500, Motion.walk, t + 400)).toEqual({ kind: 'accept' });
+  });
+});
+
+describe('decks narrower than a nav cell', () => {
+  const on = (w: World, x: number, z: number) =>
+    new MoveValidator(w, { x: q(x), z: q(z), heading: 0 }, 0);
+  const prepared = (w: World, x: number, z: number) => {
+    const v = on(w, x, z);
+    return { v, t: fill(v, 0) };
+  };
+
+  it('walks along the jetty and along a yawed one', () => {
+    const w = worldWith([NARROW_DECK]);
+    const a = on(w, 299, 490);
+    const run = travel(a, [299, 490], [299, 510], 2.5, Motion.walk, 0);
+    expect(run.decisions.every((d) => d.kind === 'accept')).toBe(true);
+    expect(a.authority.z).toBeGreaterThan(q(509));
+    const y = worldWith([YAWED_DECK]);
+    const { v, t } = prepared(y, 301, 501);
+    expect(move(v, 296.75, 505.25, Motion.run, t + 100)).toEqual({ kind: 'accept' });
+    expect(move(v, 301, 501, Motion.run, t + 1600)).toEqual({ kind: 'accept' });
+    expect(move(v, 305.25, 496.75, Motion.run, t + 3100)).toEqual({ kind: 'accept' });
+  });
+
+  it('accepts the exact footprint edge and corrects a step 0.2 m beside it', () => {
+    const w = worldWith([NARROW_DECK]);
+    const { v, t } = prepared(w, 299, 500);
+    expect(move(v, 298.5, 500, Motion.run, t + 100)).toEqual({ kind: 'accept' });
+    expect(move(v, 299.5, 500, Motion.run, t + 200)).toEqual({ kind: 'accept' });
+    const side = move(v, 298.296875, 500, Motion.run, t + 300);
+    expect(side).toMatchObject({ kind: 'correct', reason: 'blocked', x: q(299.5), z: q(500) });
+    const right = prepared(w, 299, 500);
+    expect(move(right.v, 299.703125, 500, Motion.run, right.t + 100)).toMatchObject({
+      kind: 'correct',
+      reason: 'blocked',
+    });
+  });
+
+  it('corrects a path that steps off sideways, on a straight and on a yawed deck', () => {
+    const w = worldWith([NARROW_DECK]);
+    const a = prepared(w, 299, 500);
+    expect(move(a.v, 297.5, 500, Motion.run, a.t + 100)).toMatchObject({ reason: 'blocked' });
+    const b = prepared(w, 299, 500);
+    expect(move(b.v, 298.25, 500, Motion.run, b.t + 100)).toMatchObject({ reason: 'blocked' });
+    const y = worldWith([YAWED_DECK]);
+    const c = prepared(y, 301, 501);
+    // Local x 0.7 from the centre: (301 + 0.495, 501 + 0.495), inside the centre's own cell.
+    expect(move(c.v, 301.5, 501.5, Motion.run, c.t + 100)).toMatchObject({ reason: 'blocked' });
+  });
+
+  it('keeps the deck usable and its surroundings blocked over a blocked cell', () => {
+    const w = worldWith([NARROW_DECK], [BLOCKER_UNDER_DECK]);
+    const { v, t } = prepared(w, 299, 500);
+    expect(move(v, 299, 497, Motion.run, t + 100)).toEqual({ kind: 'accept' });
+    expect(move(v, 298.296875, 497, Motion.run, t + 200)).toMatchObject({ reason: 'blocked' });
   });
 });

@@ -4,7 +4,7 @@ import { heightsToTerrain, Nav, TERRAIN_SIZE, type Deck } from './formats';
 import { buildNav } from './nav';
 import { WorldError } from './errors';
 import { deckTopAt, groundY, heightAt, insideWorld, isWalkable, loadWorld, navAt } from './sample';
-import { fixtureWorld, worldWith } from './testkit';
+import { BLOCKER_UNDER_DECK, fixtureWorld, NARROW_DECK, worldWith, YAWED_DECK } from './testkit';
 
 function grid(fn: (x: number, z: number) => number): Float64Array {
   const h = new Float64Array(TERRAIN_SIZE * TERRAIN_SIZE);
@@ -124,15 +124,54 @@ describe('deck sampling', () => {
     expect(isWalkable(world, 302.7, 492)).toBe(false);
   });
 
-  it('falls back to the nav byte when the cell centre is on the deck but the point is not', () => {
-    const narrow: Deck = { centreX: 300, centreZ: 492, halfX: 1.5, halfZ: 20, yaw: 0, topY: 2.5 };
-    const w = worldWith([narrow]);
-    // Cell 149 (298 to 300) has its centre 299 on the deck, the point 298.2 is not.
-    expect(deckTopAt(w.decks, 298.2, 492)).toBeUndefined();
-    expect(navAt(w.nav, 298.2, 492)).toBe(Nav.walkable);
-    expect(isWalkable(w, 298.2, 492)).toBe(true);
-    expect(groundY(w, 298.2, 492)).toBeCloseTo(-3, 3);
-    expect(isWalkable(w, 297.9, 492)).toBe(false);
+  it('is not walkable next to a deck narrower than a cell, on the deck and on its exact edge it is', () => {
+    const w = worldWith([NARROW_DECK]);
+    // Cell 149 (x 298 to 300, centre 299) has its centre on the deck; its nav byte is deep water.
+    expect(navAt(w.nav, 299, 500)).toBe(Nav.blocked);
+    for (const x of [298.25, 298.3, 298.49, 299.51, 299.7, 299.99]) {
+      expect(isWalkable(w, x, 500)).toBe(false);
+      expect(deckTopAt(w.decks, x, 500)).toBeUndefined();
+      expect(groundY(w, x, 500)).toBeCloseTo(-3, 3);
+    }
+    for (const x of [298.5, 298.55, 299, 299.45, 299.5]) {
+      expect(isWalkable(w, x, 500)).toBe(true);
+      expect(groundY(w, x, 500)).toBe(2.5);
+    }
+  });
+
+  it('applies a yawed deck exactly, not by cell', () => {
+    const w = worldWith([YAWED_DECK]);
+    const s = Math.SQRT1_2;
+    const at = (lx: number, lz: number) => [301 + lx * s - lz * s, 501 + lx * s + lz * s];
+    for (const [lx, lz] of [
+      [0, 0],
+      [0.45, 5],
+      [-0.45, -5],
+      [0.45, 11.9],
+    ]) {
+      const [x, z] = at(lx, lz);
+      expect(isWalkable(w, x, z)).toBe(true);
+      expect(groundY(w, x, z)).toBe(2.5);
+    }
+    for (const [lx, lz] of [
+      [0.7, 0],
+      [-0.7, 5],
+      [0.55, -5],
+      [0.2, 12.2],
+    ]) {
+      const [x, z] = at(lx, lz);
+      expect(isWalkable(w, x, z)).toBe(false);
+    }
+  });
+
+  it('does not let a deck open the blocked cells around it', () => {
+    const w = worldWith([NARROW_DECK], [BLOCKER_UNDER_DECK]);
+    expect(navAt(w.nav, 299, 500)).toBe(Nav.blocked);
+    expect(isWalkable(w, 299, 500)).toBe(true);
+    expect(isWalkable(w, 298.5, 499)).toBe(true);
+    expect(isWalkable(w, 298.25, 500)).toBe(false);
+    expect(isWalkable(w, 299.7, 500)).toBe(false);
+    expect(isWalkable(w, 301, 500)).toBe(false);
   });
 });
 
@@ -143,33 +182,36 @@ describe('buildNav', () => {
 
   it('walkable up to 35 degrees and blocked above', () => {
     const tan = (deg: number) => Math.tan((deg * Math.PI) / 180);
-    const low = buildNav(heightsToTerrain(grid((x) => 50 + tan(34) * x)), [], [], opts);
-    const high = buildNav(heightsToTerrain(grid((x) => 50 + tan(36) * x)), [], [], opts);
+    const low = buildNav(heightsToTerrain(grid((x) => 50 + tan(34) * x)), [], opts);
+    const high = buildNav(heightsToTerrain(grid((x) => 50 + tan(36) * x)), [], opts);
     expect(cell(low, 500, 500)).toBe(Nav.walkable);
     expect(cell(high, 500, 500)).toBe(Nav.blocked);
   });
 
   it('wades up to 0.5 m of water and blocks deeper water', () => {
     const terrain = heightsToTerrain(grid((_x, z) => (z < 200 ? 0.1 : z < 400 ? -0.4 : -0.6)));
-    const nav = buildNav(terrain, [], [], opts);
+    const nav = buildNav(terrain, [], opts);
     expect(cell(nav, 500, 100)).toBe(Nav.walkable);
     expect(cell(nav, 500, 300)).toBe(Nav.wade);
     expect(cell(nav, 500, 500)).toBe(Nav.blocked);
-    const raised = buildNav(terrain, [], [], { waterLevel: 0.3 });
+    const raised = buildNav(terrain, [], { waterLevel: 0.3 });
     expect(cell(raised, 500, 100)).toBe(Nav.wade);
     expect(cell(raised, 500, 300)).toBe(Nav.blocked);
   });
 
-  it('marks deck cells (by centre) walkable, blocker footprints blocked, deck over blocker walkable', () => {
+  it('is the underlying classification only: blockers, slope and water, never a deck', () => {
     const terrain = heightsToTerrain(grid(() => -3));
-    const deck: Deck = { centreX: 100, centreZ: 100, halfX: 4, halfZ: 4, yaw: 0, topY: 1 };
-    const nav = buildNav(terrain, [deck], [{ kind: 'circle', x: 101, z: 101, radius: 1 }], opts);
-    expect(cell(nav, 100, 100)).toBe(Nav.walkable);
+    const nav = buildNav(terrain, [{ kind: 'circle', x: 101, z: 101, radius: 1 }], opts);
+    expect(cell(nav, 100, 100)).toBe(Nav.blocked);
     expect(cell(nav, 105, 100)).toBe(Nav.blocked);
+    // A world with a deck has the same nav bytes as one without: the deck applies in isWalkable.
+    const a = worldWith([]);
+    const b = worldWith([NARROW_DECK]);
+    expect(same(a.nav, b.nav)).toBe(true);
+    expect(cell(b.nav, 299, 500)).toBe(Nav.blocked);
     const flat = heightsToTerrain(grid(() => 1));
     const blocked = buildNav(
       flat,
-      [],
       [
         { kind: 'circle', x: 300, z: 300, radius: 3 },
         { kind: 'box', centreX: 400, centreZ: 400, halfX: 5, halfZ: 1, yaw: Math.PI / 2 },

@@ -6,7 +6,14 @@ import { NAV_CELL_M, NAV_SIZE } from './formats';
 import { worldHash } from './hash';
 import { isWalkable } from './sample';
 import { spawnPosition, wakeSpot } from './spawn';
-import { fixtureWorld, rng, worldWith } from './testkit';
+import {
+  BLOCKER_UNDER_DECK,
+  fixtureWorld,
+  NARROW_DECK,
+  rng,
+  worldWith,
+  YAWED_DECK,
+} from './testkit';
 
 const world = fixtureWorld('a');
 const fixture = createTestWorld('a');
@@ -30,6 +37,34 @@ describe('wakeSpot', () => {
   it('returns a walkable position unchanged, including on a deck', () => {
     expect(wakeSpot(world, { x: 50.123, z: 60.456 })).toEqual({ x: 50.123, z: 60.456 });
     expect(wakeSpot(world, { x: 300, z: 500 })).toEqual({ x: 300, z: 500 });
+  });
+
+  it('relocates a point beside a deck narrower than a cell and keeps one on the deck', () => {
+    for (const deck of [NARROW_DECK, YAWED_DECK]) {
+      const w = worldWith([deck]);
+      expect(wakeSpot(w, { x: deck.centreX, z: deck.centreZ })).toEqual({
+        x: deck.centreX,
+        z: deck.centreZ,
+      });
+    }
+    const w = worldWith([NARROW_DECK]);
+    expect(wakeSpot(w, { x: 298.5, z: 500 })).toEqual({ x: 298.5, z: 500 });
+    expect(wakeSpot(w, { x: 299.5, z: 500 })).toEqual({ x: 299.5, z: 500 });
+    for (const x of [298.25, 298.3, 299.7]) {
+      const p = wakeSpot(w, { x, z: 500 });
+      expect(p).not.toEqual({ x, z: 500 });
+      expect(isWalkable(w, p.x, p.z)).toBe(true);
+    }
+    // The nearest walkable centres are deck cell centres (299, 499) and (299, 501): a tie, lowest row.
+    expect(wakeSpot(w, { x: 298.25, z: 500 })).toEqual({ x: 299, z: 499 });
+    const y = worldWith([YAWED_DECK]);
+    const off = wakeSpot(y, { x: 301.495, z: 501.495 });
+    expect(isWalkable(y, off.x, off.z)).toBe(true);
+    expect(off).not.toEqual({ x: 301.495, z: 501.495 });
+    const over = worldWith([NARROW_DECK], [BLOCKER_UNDER_DECK]);
+    expect(wakeSpot(over, { x: 299, z: 499 })).toEqual({ x: 299, z: 499 });
+    expect(isWalkable(over, wakeSpot(over, { x: 298.3, z: 500 }).x, 500)).toBe(true);
+    expect(wakeSpot(over, { x: 298.3, z: 500 })).not.toEqual({ x: 298.3, z: 500 });
   });
 
   it('moves a blocked position to the nearest walkable sample, ties by row then column', () => {
