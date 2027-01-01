@@ -73,7 +73,6 @@ describe('wakeSpot', () => {
     const p = wakeSpot(world, { x: 50, z: 500 });
     expect(isWalkable(world, p.x, p.z)).toBe(true);
     expect(p).toEqual(reference(50, 500));
-    expect(wakeSpot(world, { x: -5, z: 10 })).toEqual({ x: 1, z: 9 });
   });
 
   it('matches a brute-force search on blocked positions, including ties', () => {
@@ -97,6 +96,35 @@ describe('wakeSpot', () => {
     w.nav[20 * 512 + 10] = 0;
     // Both centres, (41, 21) and (21, 41), are the same distance from (31, 31).
     expect(wakeSpot(w, { x: 31, z: 31 })).toEqual({ x: 41, z: 21 });
+  });
+
+  it('rejects a position that is not finite or outside the world with bad_argument', () => {
+    const codeOf = (p: { x: number; z: number }): unknown => {
+      try {
+        wakeSpot(world, p);
+      } catch (e) {
+        return e instanceof WorldError ? e.code : e;
+      }
+      return 'no error';
+    };
+    const max = Number.MAX_VALUE;
+    for (const p of [
+      { x: max, z: 100 },
+      { x: 100, z: max },
+      { x: -max, z: 100 },
+      { x: NaN, z: 100 },
+      { x: 100, z: Infinity },
+      { x: -1, z: 10 },
+      { x: -0.001, z: 10 },
+      { x: 10, z: -5 },
+      { x: 1024, z: 10 },
+      { x: 10, z: 1024 },
+      { x: 2000, z: 2000 },
+    ]) {
+      expect(codeOf(p), `${p.x},${p.z}`).toBe('bad_argument');
+    }
+    expect(wakeSpot(world, { x: 1023.99, z: 10 })).toEqual({ x: 1023.99, z: 10 });
+    expect(wakeSpot(world, { x: 0, z: 0 })).toEqual({ x: 0, z: 0 });
   });
 
   it('throws the typed error when nothing is walkable and for bad input', () => {
