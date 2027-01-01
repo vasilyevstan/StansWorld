@@ -388,3 +388,45 @@ describe('a listener that moves the session on inside an announcement', () => {
     expect(rig.events.some((e) => e.type === 'welcome')).toBe(false);
   });
 });
+
+describe('a listener that moves the session on inside the Loading announcement of a mismatch', () => {
+  // The mismatch announces Loading only when the session was not already loading: here a RESUME
+  // (state Disconnected) is answered by a WELCOME of another world pack.
+  it.each(['backToTitle', 'dispose'] as const)(
+    '%s: no timer, no reload, no second HELLO, the old socket closed once with 1000',
+    async (how) => {
+      let welcomes = 0;
+      script = (socket) => {
+        const mismatched = ++welcomes > 1;
+        const hash = mismatched ? pack('b').loaded.hash : WELCOME.worldHash;
+        socket.send(encodeServerFrame([{ ...WELCOME, worldHash: hash }]));
+      };
+      const rig = sim.rig('', { url });
+      let loadings = 0;
+      let acted = false;
+      rig.client.subscribe((event) => {
+        if (event.type !== 'state' || event.state.kind !== 'loading') return;
+        if (++loadings < 2) return;
+        acted = true;
+        if (how === 'dispose') rig.client.dispose();
+        else rig.client.backToTitle();
+      });
+      rig.client.enter(7);
+      await waitFor(() => rig.client.state.kind === 'world', 'the world');
+      connections[0].terminate();
+      await waitFor(() => acted, 'the mismatched WELCOME of the RESUME');
+      const socket = rig.sockets[1];
+      expect(rig.timers.pending).toBe(0);
+      expect(socket.closeCodes).toEqual([1000]);
+      rig.timers.advanceBy(30_000);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(rig.reloads).toBe(0);
+      expect(rig.timers.pending).toBe(0);
+      expect(rig.count('RESUME')).toBe(1);
+      expect(rig.connectAt).toHaveLength(2);
+      if (how === 'backToTitle') {
+        expect(rig.client.state).toEqual({ kind: 'title', cause: 'back' });
+      }
+    },
+  );
+});

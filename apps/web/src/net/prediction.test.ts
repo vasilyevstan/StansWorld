@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { Motion } from '@stansworld/protocol';
+import { Motion, quantise } from '@stansworld/protocol';
 import {
   MOTION_SPEED_MPS,
+  MoveValidator,
   Nav,
   createTestWorld,
   groundY,
@@ -197,5 +198,26 @@ describe('LocalPlayer over a long frame', () => {
       expect(p.x).toBeCloseTo(ref.x, 9);
       expect(p.z).toBeCloseTo(ref.z, 9);
     }
+  });
+});
+
+describe('LocalPlayer against the server validator past a wall corner', () => {
+  // A wall at x 200 to 204: steps of 1 m end where the server accepts, steps of 2 m or more cut
+  // the corner and end where its path check refuses.
+  it.each([
+    ['350 degrees', 194, 101.25, 350, 1.5],
+    ['340 degrees', 194, 102.5, 340, 1.5],
+  ] as const)('%s: the frame end is accepted by MoveValidator', (_name, x, z, deg, dt) => {
+    const rad = (deg * Math.PI) / 180;
+    const p = new LocalPlayer(world);
+    p.reset(x, z, 0);
+    p.step(dt, go(Math.cos(rad), Math.sin(rad), true));
+    expect(p.x).toBeLessThan(200.5);
+    const v = new MoveValidator(world, { x: quantise(x), z: quantise(z), heading: 0 }, 0);
+    const decision = v.move(
+      { x: quantise(p.x), z: quantise(p.z), heading: p.heading, state: p.state },
+      dt * 1000,
+    );
+    expect(decision).toEqual({ kind: 'accept' });
   });
 });

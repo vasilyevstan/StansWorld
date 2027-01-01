@@ -187,12 +187,15 @@ export class RealSocket implements WebSocketLike {
 
   // Called right after the socket was really asked to close (the client's own close call).
   onCloseCalled: (() => void) | undefined;
+  // The codes of every close call the client made.
+  readonly closeCodes: (number | undefined)[] = [];
 
   // A browser's WebSocket.close(code) accepts only 1000 or 3000-4999 and throws otherwise.
   close(code?: number): void {
     if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) {
       throw new Error(`InvalidAccessError: close code ${code} is not allowed in a browser`);
     }
+    this.closeCodes.push(code);
     this.ws.close(code);
     this.onCloseCalled?.();
   }
