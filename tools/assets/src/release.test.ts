@@ -686,6 +686,11 @@ describe('a file that is replaced after its folder was listed', () => {
     await makePipe(file);
   }
 
+  async function becomesLink(file: string, target: string) {
+    await rm(file);
+    await symlink(target, file);
+  }
+
   /** What `action` answered, and whether it had to be freed from waiting for a writer. */
   const watched = (action: () => Promise<unknown>) =>
     runWatched(
@@ -744,6 +749,51 @@ describe('a file that is replaced after its folder was listed', () => {
     await expect(refused).rejects.toMatchObject({ cause: { code: 'ENOENT' } });
   });
 
+  // A link that took the place of a listed file is refused whatever it points at: what the copy
+  // would read is not the file that was listed, and the bytes at the end of a link are not looked at.
+  it('is refused by name, and never followed, in a file inherited from the runtime folder', async () => {
+    const old = await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const victim = binOf(old.pack);
+    await writeFile(at('outside.bin'), 'bytes of a file outside the runtime folder');
+    await onceListed(at('base', 'characters'), () =>
+      becomesLink(at('base', victim), at('outside.bin')),
+    );
+
+    const refused = assemble(built, at('out'), at('tree'), at('base'));
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(ELOOP/);
+    expect(await exists(at('tree', victim))).toBe(false);
+  });
+
+  it('is refused by name, and never followed, in a file of the checked tree, even when the link leads to the same bytes', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), null);
+    const victim = binOf(built.pack);
+    await writeFile(at('outside.bin'), await readFile(at('tree', victim)));
+    await onceListed(at('tree', 'characters'), () =>
+      becomesLink(at('tree', victim), at('outside.bin')),
+    );
+
+    const refused = promoteTree(at('tree'), at('runtime'), assembly);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(/^characters\/test\.bin cannot be copied \(ELOOP/);
+    expect(await entries()).toEqual(['out', 'outside.bin', 'tree']);
+  });
+
+  it('is refused by name, and never followed, in a file of the new pack', async () => {
+    const built = await build(at('out'));
+    const victim = binOf(built.pack);
+    await mkdir(at('tree'));
+    await writeFile(at('outside.bin'), 'bytes of a file outside the build folder');
+    await onceListed(at('tree'), () => becomesLink(at('out', victim), at('outside.bin')));
+
+    const refused = assemble(built, at('out'), at('tree'), null);
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(/^characters\/test\.bin cannot be copied \(ELOOP/);
+    expect(await exists(at('tree', victim))).toBe(false);
+  });
+
   // The copy makes a new file and writes through nothing that is there, a link included.
   it('never writes through a link that appeared in the tree after it was found empty', async () => {
     await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
@@ -798,6 +848,23 @@ describe('assembleTree', () => {
     for (const file of filesOf(other.pack)) expect(tree[file]).toBe(before[file]);
     expect(await snapshot(at('base'))).toEqual(before);
     expect(await verifyFiles(at('tree'), assembly.manifest)).toEqual([]);
+  });
+
+  it('copies an empty file and a large file of the base byte for byte', async () => {
+    await mkdir(at('base'));
+    const large = Buffer.alloc(3 * 1024 * 1024 + 5);
+    for (let index = 0; index < large.length; index++)
+      large[index] = (index * 31 + (index >> 10)) & 255;
+    await writeFile(at('base', 'empty.bin'), '');
+    await writeFile(at('base', 'large.bin'), large);
+    const built = await build(at('out'));
+
+    await assemble(built, at('out'), at('tree'), at('base'));
+
+    expect((await readFile(at('tree', 'empty.bin'))).length).toBe(0);
+    const copy = await readFile(at('tree', 'large.bin'));
+    expect(copy.length).toBe(large.length);
+    expect(sha256Hex(copy)).toBe(sha256Hex(large));
   });
 
   it('stores a texture that two packs share once', async () => {
