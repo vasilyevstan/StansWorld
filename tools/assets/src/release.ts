@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { type Stats, constants } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { diskReader, listFiles } from './files';
 import type { PackCheck } from './format';
@@ -27,6 +27,8 @@ const NEXT = '.next-';
 const PREVIOUS = '.previous-';
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const cannotReadManifest = (error: unknown) => `${MANIFEST_NAME} cannot be read (${reason(error)})`;
 
 /**
  * A root as one plain spelling. `lstat` follows a link when the path ends in a separator or a dot
@@ -97,9 +99,20 @@ async function requireFolder(runtime: string): Promise<boolean> {
   return true;
 }
 
-/** The manifest in a runtime folder and the hash of its bytes; an empty manifest and null for a folder that has none yet. */
+/**
+ * The manifest in a runtime folder and the hash of its bytes; an empty manifest and null for a folder
+ * that has none yet. A manifest that cannot be read is an error that names it and keeps the code of
+ * the error (EISDIR, ...) that callers may look at.
+ */
 async function readLive(root: string): Promise<{ manifest: Manifest; sha256: string | null }> {
-  const bytes = await diskReader(root)(MANIFEST_NAME);
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await diskReader(root)(MANIFEST_NAME);
+  } catch (error) {
+    const wrapped = new ReleaseError(cannotReadManifest(error), { cause: error });
+    const code = codeOf(error);
+    throw code === undefined ? wrapped : Object.assign(wrapped, { code });
+  }
   if (!bytes) return { manifest: emptyManifest(), sha256: null };
   return { manifest: parseManifest(new TextDecoder().decode(bytes)), sha256: sha256Hex(bytes) };
 }
@@ -327,6 +340,24 @@ async function putBack(
 }
 
 /**
+ * What is wrong with the manifest of a staged copy: it cannot be read (a named pipe or a device is
+ * refused, not waited for), it is missing, or it is not the manifest the tree was checked with.
+ * Empty when nothing is.
+ */
+async function stagedManifestProblems(next: string, manifest: Manifest): Promise<string[]> {
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await diskReader(next)(MANIFEST_NAME);
+  } catch (error) {
+    return [cannotReadManifest(error)];
+  }
+  if (bytes === null) return [`${MANIFEST_NAME} is missing`];
+  return new TextDecoder().decode(bytes) === serialiseManifest(manifest)
+    ? []
+    : [`${MANIFEST_NAME} is not the manifest the tree was checked with`];
+}
+
+/**
  * Replace the runtime folder by the checked tree without writing into a live file and without
  * deleting anything the build did not read. The tree is copied as fresh files into
  * `<runtime>.next-<token>` and verified against its manifest. Then the runtime folder is taken by
@@ -366,9 +397,8 @@ export async function promoteTree(
   try {
     await copyFresh(tree, next, files);
     const problems = await verifyFiles(next, assembly.manifest);
-    const staged = await readFile(path.join(next, MANIFEST_NAME), 'utf8');
-    if (staged !== serialiseManifest(assembly.manifest)) {
-      problems.push(`${MANIFEST_NAME} is not the manifest the tree was checked with`);
+    if (problems.length === 0) {
+      problems.push(...(await stagedManifestProblems(next, assembly.manifest)));
     }
     if (problems.length > 0) {
       throw new ReleaseError(

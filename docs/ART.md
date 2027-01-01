@@ -298,21 +298,27 @@ Measured on the development machine with Blender 5.2.3 and KTX-Software 4.4.2:
   is exactly what the build read.
 - **Zstandard data after the first frame is not reliably judged.** G11 decodes a Zstandard level
   with Node's `zstdDecompressSync`, and whether a tail after the first frame fails the level depends
-  on the level's size and on the tail. Node looks at what follows the first frame only when the
-  level inflates to an exact multiple of its 16,384-byte output chunk. Probed on Node 24.13.1, with
-  the output limit set to the declared size: at 16,384, 32,768, 49,152, 65,536 and 131,072 bytes a
-  second frame and eight stray bytes were refused (at 16,384, 32,768 and 65,536 bytes so were one
-  zero byte and a second frame cut off at 10 bytes or more, but a second frame cut off inside its
-  first 9 bytes, down to its first byte alone, was accepted); at 64, 100, 1,000, 16,383, 16,385,
-  16,400, 32,767, 32,784, 49,153, 65,537 and 100,000 bytes a second frame and eight stray bytes
-  were both accepted. The real encoder writes one frame
-  per level, so what the pipeline produces is not affected; a reader that treats trailing data as
-  an error is judged when the Basis transcoder comes in with M1c. Giving the decoder a `chunkSize`
-  equal to the level size made it refuse a second frame, eight stray bytes, one zero byte and a
-  second frame cut off at 10 bytes or more at every tested level of 64 bytes or more, but the first
-  1 to 9 bytes of a second frame were still accepted at every size. Node also rejects a chunk under
-  64 bytes, and a 64-byte chunk is never filled by the 16 to 48-byte levels at the end of every mip
-  chain, so that would only shrink the limit and it is not done.
+  on the level's size and on the tail. What follows is all that is known: a probe on Node 24.13.1,
+  with the output limit set to the declared size, over 16 level sizes from 64 to 131,072 bytes.
+  Tails that were not tried are not covered.
+  - With the default decoder, a whole nonempty second frame (10 and 56 bytes), that frame cut off at
+    10 bytes, eight stray bytes and one zero byte were refused at 16,384, 32,768, 49,152, 65,536 and
+    131,072 bytes, the exact multiples of Node's 16,384-byte output chunk among the sizes tried, and
+    accepted at 64, 100, 1,000, 16,383, 16,385, 16,400, 32,767, 32,784, 49,153, 65,537 and 100,000
+    bytes.
+  - A second frame cut off at 9 bytes or at its first byte alone, an empty frame (the 9 bytes the
+    compressor writes for no data) and skippable frames (8 bytes with no payload, 12 with four) were
+    accepted at every size tried, with the default decoder and with `chunkSize`. The empty and the
+    skippable frames add no bytes to the output.
+  - With a `chunkSize` equal to the level size, the four tails that are refused by default were
+    refused at every size tried, so their verdict no longer depended on the size. Node rejects a
+    chunk under 64 bytes, and a 64-byte chunk is never filled by the 16 to 48-byte levels at the end
+    of every mip chain, so that would only shrink the limit and it is not done.
+
+  The real encoder writes one frame per level, so what the pipeline produces is not affected; a
+  reader that treats trailing data as an error is judged when the Basis transcoder comes in with
+  M1c.
+
 - **The loader that judges a pack is gltf-transform's, not the browser's.** The last gate reads a
   pack with the reader the build uses. Three.js `GLTFLoader` is another implementation, and a pack
   that one reads and the other refuses is judged in the client (M1d).
