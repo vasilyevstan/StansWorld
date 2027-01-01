@@ -197,7 +197,7 @@ describe('optimise: a good export', () => {
     for (const bytes of outputs.values()) expect(written[textureOf(bytes)]).toBe(sha256Hex(bytes));
   });
 
-  it('binds every baked map to its slot and resets the factors the maps replace', async () => {
+  it('binds every baked map to its slot', async () => {
     await stage(at('stage'));
     const { outputs } = await run(at('stage'), at('out'));
     const json = await readJson(at('out'));
@@ -211,24 +211,33 @@ describe('optimise: a good export', () => {
       `../${textureOf([...outputs.entries()].find(([key]) => key.startsWith(`${slot}:`))![1])}`;
 
     expect(material?.name).toBe('mat_body');
-    expect(uriOf(material?.pbrMetallicRoughness?.baseColorTexture?.index)).toBe(
-      uriFor('baseColor'),
-    );
-    expect(uriOf(material?.normalTexture?.index)).toBe(uriFor('normal'));
-    expect(uriOf(material?.occlusionTexture?.index)).toBe(uriFor('orm'));
-    expect(uriOf(material?.pbrMetallicRoughness?.metallicRoughnessTexture?.index)).toBe(
-      uriFor('orm'),
-    );
-    expect(uriOf(material?.extensions?.STANSWORLD_tint_mask?.tintMaskTexture?.index)).toBe(
-      uriFor('tintMask'),
-    );
+    expect({
+      baseColor: uriOf(material?.pbrMetallicRoughness?.baseColorTexture?.index),
+      normal: uriOf(material?.normalTexture?.index),
+      occlusion: uriOf(material?.occlusionTexture?.index),
+      metallicRoughness: uriOf(material?.pbrMetallicRoughness?.metallicRoughnessTexture?.index),
+      tintMask: uriOf(material?.extensions?.STANSWORLD_tint_mask?.tintMaskTexture?.index),
+    }).toEqual({
+      baseColor: uriFor('baseColor'),
+      normal: uriFor('normal'),
+      occlusion: uriFor('orm'),
+      metallicRoughness: uriFor('orm'),
+      tintMask: uriFor('tintMask'),
+    });
+  });
 
-    const raw = JSON.parse(await readFile(at('out', 'characters/fixture.gltf'), 'utf8'));
-    expect(raw.materials[0].pbrMetallicRoughness.baseColorFactor).toBeUndefined();
-    expect(raw.materials[0].pbrMetallicRoughness.metallicFactor).toBeUndefined();
-    expect(raw.materials[0].pbrMetallicRoughness.roughnessFactor).toBeUndefined();
-    expect(raw.materials[0].normalTexture.scale).toBeUndefined();
-    expect(raw.materials[0].occlusionTexture.strength).toBeUndefined();
+  it('resets the factors of the export, which the baked maps already include', async () => {
+    await stage(at('stage'));
+    await run(at('stage'), at('out'));
+    const material = JSON.parse(await readFile(at('out', 'characters/fixture.gltf'), 'utf8'))
+      .materials[0];
+    expect({
+      baseColorFactor: material.pbrMetallicRoughness.baseColorFactor,
+      metallicFactor: material.pbrMetallicRoughness.metallicFactor,
+      roughnessFactor: material.pbrMetallicRoughness.roughnessFactor,
+      normalScale: material.normalTexture.scale,
+      occlusionStrength: material.occlusionTexture.strength,
+    }).toEqual({});
   });
 
   it('requires the texture and meshopt extensions, and leaves the tint mask optional', async () => {
@@ -380,6 +389,24 @@ describe('optimise: maps and materials', () => {
     ).toEqual(['baseColor', 'normal', 'orm', 'orm', 'tintMask']);
   });
 
+  it('sorts the density record by node name, then material name, whatever the export order', async () => {
+    const doc = rigDocument({ material: 'mat_body', bands: ['lod2', 'lod1', 'lod0'] });
+    const mesh = node(doc, 'body_lod0').getMesh();
+    mesh?.addPrimitive(mesh.listPrimitives()[0].clone().setMaterial(doc.createMaterial('mat_a')));
+    await stage(at('stage'), {
+      doc,
+      materials: { version: 1, materials: { mat_body: BODY, mat_a: BODY } },
+    });
+    const { result } = await run(at('stage'), at('out'));
+    expect(result.findings).toEqual([]);
+    expect(result.record.density.map((item) => `${item.node} ${item.material}`)).toEqual([
+      'body_lod0 mat_a',
+      'body_lod0 mat_body',
+      'body_lod1 mat_body',
+      'body_lod2 mat_body',
+    ]);
+  });
+
   it('binds the tint mask to tinted materials only', async () => {
     await stage(at('stage'), {
       doc: twoMaterialDocument(),
@@ -481,6 +508,20 @@ describe('optimise: what it refuses', () => {
       ['material "mat_body": baseColor map is blank (standard deviation 0, at least 2 required)'],
     );
     expect(calls).toEqual([]);
+  });
+
+  it('a blank map that two materials share, named once for each material', async () => {
+    await refused(
+      {
+        doc: twoMaterialDocument(),
+        materials: { version: 1, materials: { mat_body: BODY, mat_trim: BODY } },
+        maps: withMaps({ 'maps/body_basecolor.png': png(() => [10, 20, 30]) }),
+      },
+      [
+        'material "mat_body": baseColor map is blank (standard deviation 0, at least 2 required)',
+        'material "mat_trim": baseColor map is blank (standard deviation 0, at least 2 required)',
+      ],
+    );
   });
 
   it('a tint mask with an empty channel', async () => {
@@ -634,6 +675,14 @@ describe('optimise: what it refuses', () => {
     await expect(readdir(at('out'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('a pack path that leaves the output folder, before anything is created outside it', async () => {
+    await stage(at('stage'));
+    await expect(run(at('stage'), at('out'), { pack: '../escape/fixture' })).rejects.toThrow(
+      'path "../escape/fixture.gltf" leaves the stage folder',
+    );
+    await expect(readdir(at('escape'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('a model that is not there', async () => {
     await stage(at('stage'));
     await rm(at('stage', 'fixture.glb'));
@@ -722,7 +771,8 @@ describe('compareTriangles', () => {
 
   it('ignores nodes that have no mesh or no name', () => {
     const before = gltf([{ name: 'a' }, { mesh: 0 }], [2]);
-    expect(compareTriangles(before, gltf([], []))).toEqual([]);
+    const after = gltf([{ name: 'a', mesh: 0 }], [3]);
+    expect(compareTriangles(before, after)).toEqual([]);
   });
 });
 

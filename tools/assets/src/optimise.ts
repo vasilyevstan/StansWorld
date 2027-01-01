@@ -256,10 +256,16 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
   if (findings.length > 0) return { findings, gltf: gltfPath, record };
 
   const after = written.json as unknown as GltfJson;
-  await mkdir(path.join(outDir, path.posix.dirname(gltfPath)), { recursive: true });
-  await writeFile(resolveInside(outDir, gltfPath), JSON.stringify(after));
-  for (const [uri, data] of Object.entries(written.resources)) {
-    const file = resolveInside(outDir, path.posix.join(path.posix.dirname(gltfPath), uri));
+  // Every destination is resolved before anything is created, so a path that leaves `outDir` writes nothing.
+  const folder = path.posix.dirname(gltfPath);
+  const files = [
+    { file: resolveInside(outDir, gltfPath), data: JSON.stringify(after) },
+    ...Object.entries(written.resources).map(([uri, data]) => ({
+      file: resolveInside(outDir, path.posix.join(folder, uri)),
+      data,
+    })),
+  ];
+  for (const { file, data } of files) {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, data);
   }
