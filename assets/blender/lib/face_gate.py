@@ -1,0 +1,132 @@
+"""Face gate (pure numpy): brows, mouth and nose as they appear on each band's head through its own UVs.
+
+The head triangles facing the front are rasterised in the xz plane (0.5 mm grid); each pixel samples the painted atlas
+through the band's UVs. Brows and the mouth are then found as connected components of brow-coloured and lip-coloured
+pixels. The round-3 painting (dots snapped to lodH vertices) must fail; it runs on every build."""
+import numpy as np
+
+STEP = 0.0005
+X0, X1, Z0, Z1 = -0.11, 0.11, 0.86, 1.09
+BROW_LEN, MOUTH_W = 0.0784, 0.080  # lod0's geometric brow (4 x 16 mm + 2 radii) and mouth (69 mm + 11 mm) in metres
+BROW_ASPECT = 3.0
+BROW_TOL, MOUTH_TOL = 0.15, 0.20
+NOSE_MIN = 20.0  # colour distance of the nose tint from the forehead skin, 0-255
+
+
+def render(base, tris, uvs_px):
+    """tris (n,3,3) xyz, uvs_px (n,3,2) atlas pixels -> image (H,W,3) float, nan where no head is covered."""
+    w, h = int(round((X1 - X0) / STEP)), int(round((Z1 - Z0) / STEP))
+    img = np.full((h, w, 3), np.nan, np.float32)
+    for t, uv in zip(tris, uvs_px):
+        if np.cross(t[1] - t[0], t[2] - t[0])[1] >= 0:  # keep the -Y facing triangles
+            continue
+        xz = t[:, [0, 2]]
+        c0, c1 = int(np.floor((xz[:, 0].min() - X0) / STEP)), int(np.ceil((xz[:, 0].max() - X0) / STEP))
+        r0, r1 = int(np.floor((Z1 - xz[:, 1].max()) / STEP)), int(np.ceil((Z1 - xz[:, 1].min()) / STEP))
+        c0, c1, r0, r1 = max(c0, 0), min(c1, w - 1), max(r0, 0), min(r1, h - 1)
+        if c0 > c1 or r0 > r1:
+            continue
+        cc, rr = np.meshgrid(np.arange(c0, c1 + 1), np.arange(r0, r1 + 1))
+        px, pz = X0 + (cc + 0.5) * STEP, Z1 - (rr + 0.5) * STEP
+        m = np.array([[xz[0, 0] - xz[2, 0], xz[1, 0] - xz[2, 0]], [xz[0, 1] - xz[2, 1], xz[1, 1] - xz[2, 1]]])
+        det = np.linalg.det(m)
+        if abs(det) < 1e-12:
+            continue
+        inv = np.linalg.inv(m)
+        dx, dz = px - xz[2, 0], pz - xz[2, 1]
+        l1, l2 = inv[0, 0] * dx + inv[0, 1] * dz, inv[1, 0] * dx + inv[1, 1] * dz
+        l3 = 1.0 - l1 - l2
+        ok = (l1 >= -1e-6) & (l2 >= -1e-6) & (l3 >= -1e-6)
+        if not ok.any():
+            continue
+        u = l1 * uv[0, 0] + l2 * uv[1, 0] + l3 * uv[2, 0]
+        v = l1 * uv[0, 1] + l2 * uv[1, 1] + l3 * uv[2, 1]
+        ui = np.clip(np.round(u - 0.5).astype(int), 0, base.shape[1] - 1)
+        vi = np.clip(np.round(v - 0.5).astype(int), 0, base.shape[0] - 1)
+        img[rr[ok], cc[ok]] = base[vi[ok], ui[ok], :3]
+    return img
+
+
+def components(mask):
+    """4-connected components of a boolean mask as a list of (row, col) index arrays."""
+    seen = np.zeros_like(mask, bool)
+    out = []
+    for r, c in zip(*np.nonzero(mask)):
+        if seen[r, c]:
+            continue
+        stack, cells = [(r, c)], []
+        seen[r, c] = True
+        while stack:
+            y, x = stack.pop()
+            cells.append((y, x))
+            for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+                if 0 <= ny < mask.shape[0] and 0 <= nx < mask.shape[1] and mask[ny, nx] and not seen[ny, nx]:
+                    seen[ny, nx] = True
+                    stack.append((ny, nx))
+        out.append(np.array(cells))
+    return out
+
+
+def _xz(cells):
+    return np.stack([X0 + (cells[:, 1] + 0.5) * STEP, Z1 - (cells[:, 0] + 0.5) * STEP], 1)
+
+
+def _near(img, colour, dist):
+    return np.nan_to_num(np.linalg.norm(img - np.asarray(colour, np.float32), axis=2), nan=1e9) < dist
+
+
+def measure(img, hair, lip, skin):
+    """Brow and mouth metrics of one rendered face. Colours are 0-255 RGB."""
+    zz = Z1 - (np.arange(img.shape[0]) + 0.5) * STEP
+    xx = X0 + (np.arange(img.shape[1]) + 0.5) * STEP
+    z_of, x_of = zz[:, None] * np.ones((1, img.shape[1])), np.ones((img.shape[0], 1)) * xx[None, :]
+    brow_mask = _near(img, hair, 55) & (z_of >= 1.015) & (np.abs(x_of) > 0.015)
+    lip_mask = _near(img, lip, 45) & (z_of >= 0.875) & (z_of <= 0.94)
+    res = {'brows': []}
+    for side in (1, -1):
+        comps = [c for c in components(brow_mask & (np.sign(x_of) == side)) if len(c) >= 20]
+        if not comps:
+            res['brows'].append(None)
+            continue
+        p = _xz(max(comps, key=len))
+        p = p - p.mean(0)
+        axis = np.linalg.svd(p, full_matrices=False)[2][0]
+        along, across = p @ axis, p @ np.array([-axis[1], axis[0]])
+        length, width = np.ptp(along), max(np.ptp(across), STEP)
+        res['brows'].append({'length': length, 'aspect': length / width, 'x': _xz(max(comps, key=len))[:, 0].mean(),
+                             'z': _xz(max(comps, key=len))[:, 1].mean()})
+    lips = [c for c in components(lip_mask) if len(c) >= 10]
+    res['mouth_parts'] = len(lips)
+    allp = np.vstack([_xz(c) for c in lips]) if lips else np.zeros((1, 2))
+    res['mouth_width'] = float(np.ptp(allp[:, 0])) if lips else 0.0
+    nose = np.nanmean(img[int((Z1 - 0.953) / STEP):int((Z1 - 0.932) / STEP), int((0.0 - 0.009 - X0) / STEP):int((0.009 - X0) / STEP)], axis=(0, 1))
+    fore = np.nanmean(img[int((Z1 - 1.012) / STEP):int((Z1 - 1.0) / STEP), int((-0.01 - X0) / STEP):int((0.01 - X0) / STEP)], axis=(0, 1))
+    res['nose_dist'] = float(np.linalg.norm(nose - fore)) if not (np.isnan(nose).any() or np.isnan(fore).any()) else 0.0
+    res['skin'] = skin
+    return res
+
+
+def check(band, m, need_nose):
+    """Failure strings for one band's measurement (empty = pass)."""
+    fails = []
+    for side, b in zip(('+x', '-x'), m['brows']):
+        if b is None:
+            fails.append(f'{band} brow {side} missing')
+            continue
+        if b['aspect'] < BROW_ASPECT:
+            fails.append(f'{band} brow {side} aspect {b["aspect"]:.2f} < {BROW_ASPECT}')
+        if abs(b['length'] - BROW_LEN) > BROW_TOL * BROW_LEN:
+            fails.append(f'{band} brow {side} length {b["length"] * 1000:.1f} mm vs {BROW_LEN * 1000:.1f} +-15%')
+    if m['mouth_parts'] != 1:
+        fails.append(f'{band} mouth is {m["mouth_parts"]} parts, want 1 connected arc')
+    if abs(m['mouth_width'] - MOUTH_W) > MOUTH_TOL * MOUTH_W:
+        fails.append(f'{band} mouth width {m["mouth_width"] * 1000:.1f} mm vs {MOUTH_W * 1000:.1f} +-20%')
+    if need_nose and m['nose_dist'] < NOSE_MIN:
+        fails.append(f'{band} nose tint {m["nose_dist"]:.1f} < {NOSE_MIN}')
+    return fails
+
+
+def summary(band, m):
+    b = [f'{x["length"] * 1000:.0f}mm/{x["aspect"]:.1f}:1' if x else 'none' for x in m['brows']]
+    return (f'{band} brows {b[0]} {b[1]} mouth_parts={m["mouth_parts"]} mouth_width={m["mouth_width"] * 1000:.0f}mm '
+            f'nose={m["nose_dist"]:.0f}')

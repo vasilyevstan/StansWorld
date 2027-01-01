@@ -163,10 +163,19 @@ from it with one deterministic function.
 
 | Measured (real optimised pack)       | lodH            | lod0            | lod1          | lod2        |
 | ------------------------------------ | --------------- | --------------- | ------------- | ----------- |
-| Triangles (budget)                   | 36,942 (40,000) | 11,894 (12,000) | 3,918 (4,000) | 994 (1,000) |
+| Triangles (budget)                   | 36,942 (40,000) | 11,894 (12,000) | 3,918 (4,000) | 998 (1,000) |
 | Bones                                | 64              | 64              | 40            | 24          |
 | Atlas texel density, min px/m (rule) | 772 (768)       | 701 (384)       | 760 (720)     | 752 (720)   |
 | Glass / hair min px/m                | 324 / 1,524     | 321 / 1,535     | 318 / 1,606   | 319 / 1,531 |
+
+Blender-side look gates run in every build (each with a negative control): `HAND_GATE` (front-silhouette width at the
+finger mid-point, fingertip width, length and thickness against the round-2 hand; hands are rolled 35° about the
+forearm in the mesh, the rig and A30 are unchanged), `BODY_GATE` (no body pixel below the collar at lod2 front and
+3/4), `FACE_GATE` (lod1/lod2 brows are arched bars of aspect at least 3:1 and within 15 % of lod0's length, the mouth
+is one connected arc within 20 % of lod0's width, a nose tint at lod1/lod2) and `HAIR_GATE` (coefficient of
+variation of lock width and length at least 0.10). The dome contrast numbers in the look log are rim contrast
+only (a 3 px band inside against outside the glass edge), not an inside/outside test; the owner judges the dome
+at M1e.
 
 Triangles exclude the `hair_03_short_cropped` node (used under helmets). Blender counts before welding are
 36,306 / 10,938 / 3,718 / 992. Pack: 13 files, 2,494,964 bytes (glTF 249 KB, bin 551 KB, 11 KTX2 textures).

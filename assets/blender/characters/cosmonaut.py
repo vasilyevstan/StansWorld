@@ -195,6 +195,21 @@ def arm_dir(s):
     return rigspec._arm_dir(s)
 
 
+HAND_ROLL = 35.0  # degrees about the forearm axis, modelled in the mesh (the rig and the A30 pose are unchanged)
+
+
+def roll_blocks(shape, first, origin, axis, s):
+    """Roll the vertex blocks added since `first` about the line through `origin` along `axis`; the sign turns the
+    palm normal (-s, 0, 0) toward the front (-y), so the two hands are exact mirrors."""
+    k = shapes.unit(axis)
+    normal = np.array([-s, 0.0, 0.0])
+    sign = 1.0 if np.dot(np.cross(k, normal), (0.0, -1.0, 0.0)) > 0 else -1.0
+    a = math.radians(HAND_ROLL) * sign
+    for i in range(first, len(shape.verts)):
+        v = shape.verts[i] - origin
+        shape.verts[i] = origin + v * math.cos(a) + np.cross(k, v) * math.sin(a) + np.outer(v @ k, k) * (1 - math.cos(a))
+
+
 def frame_z(d):
     """Axes rows for an ellipsoid whose long axis is `d`: (thickness, width, length)."""
     e_z = shapes.unit(d)
@@ -233,7 +248,9 @@ def build_body(b):
         capsule(sh, sh_p, el, 0.052 - k, 0.046 - k, Hd(20), R(5), 'skin', 'arms', mid=m)
         capsule(sh, el, wr, 0.046 - k, 0.040 - k, Hd(20), R(4), 'skin', 'arms', cap0=False, cap1=False, mid=m)
         d = arm_dir(s)
-        ellipsoid(sh, wr + d * 0.020, (0.010, 0.024, 0.019), Hd(20), R(12), 'skin', 'hands', axes=frame_z(d))
+        n_hand = len(sh.verts)
+        ellipsoid(sh, wr + d * 0.020, (0.010, 0.022, 0.019), Hd(20), R(12), 'skin', 'hands', axes=frame_z(d))
+        roll_blocks(sh, n_hand, wr, d, s)  # rolled like the glove so it stays inside it
         leg_n = 14 if s == 1 else 18
         hip, knee, ankle = (P[f'j{leg_n:02d}_thigh_{side}'][0], P[f'j{leg_n + 1:02d}_shin_{side}'][0],
                             P[f'j{leg_n + 2:02d}_foot_{side}'][0])
@@ -344,7 +361,7 @@ def build_suit_top(b):
                         P[f'j{n + 3:02d}_hand_{side}'][0])
         d = arm_dir(s)
         capsule(sh, sh_p, el, 0.067, 0.061, S(24), R(6), 'suit_main', 'arms')
-        capsule(sh, el, wr - d * 0.008, 0.061, 0.054, S(24), R(4), 'suit_main', 'arms', cap0=False, cap1=False)
+        capsule(sh, el, wr - d * 0.008, 0.061, 0.054, S(24), R(4), 'suit_main', 'arms', cap0=False, cap1=(b.level == 0))
         capsule(cuffs, wr - d * 0.032, wr + d * 0.010, 0.0615, 0.0615, S(24), R(2), 'suit_trim', 'arms',
                 cap0=False, cap1=False, mid=1)
         # elbow pad on the back of the elbow: rounded pad, raised rim, centre seam
@@ -353,8 +370,10 @@ def build_suit_top(b):
         rim = [epos + np.array([0.030 * math.cos(a), 0.0078, 0.034 * math.sin(a)]) for a in np.linspace(0, 2 * math.pi, 13)]
         path_tube(pads, rim, 0.0032, S(6), 'suit_accent', 'arms', cap=False)
         path_tube(pads, [epos + (-0.026, 0.0095, 0), epos + (0.026, 0.0095, 0)], 0.0022, S(6), 'metal', 'arms')
-        # a flat palm that ends at the knuckles; the thumb is short and thick and starts at the palm base
-        ellipsoid(sh, wr + d * 0.024, (0.0175, 0.031, 0.027), S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
+        # a flat palm that ends at the knuckles; the thumb is short and thick and starts at the palm base.
+        # The whole hand is modelled rolled HAND_ROLL degrees about the forearm axis (palm turned toward the front).
+        n_sh, n_fg = len(sh.verts), len(fingers.verts)
+        ellipsoid(sh, wr + d * (0.024 if b.level else 0.022), (0.0175, 0.031, 0.027 if b.level else 0.036), S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
         base = 44 if side == 'l' else 54
         inward = np.array([-s, 0.0, 0.0])
         t_root = wr + d * 0.006 + np.array([0.0, -0.022, 0.0]) + inward * 0.010
@@ -366,12 +385,14 @@ def build_suit_top(b):
             root = a1[0] - d * 0.014
 
             def grow(q):
-                return root + (q - root) * 1.2  # fingers 20 percent longer than the rig phalanges
+                return root + (q - root) * 1.27  # fingers 27 percent longer than the rig phalanges
 
             tip = grow(a1[1]) if b.level == 3 else grow(a2[1])  # two phalanges per finger at lodH, one tapered capsule at lod0
-            capsule(fingers, root, tip, r, r * (0.95 if b.level == 3 else 0.80), S(10), R(3), 'suit_main', 'hands', mid=1)
+            capsule(fingers, root, tip, r, r * (0.96 if b.level == 3 else 0.88), S(10), R(3), 'suit_main', 'hands', mid=1)
             if b.level == 3:
-                capsule(fingers, grow(a2[0]), grow(a2[1]), r * 0.95, r * 0.80, S(10), R(3), 'suit_main', 'hands', mid=1)
+                capsule(fingers, grow(a2[0]), grow(a2[1]), r * 0.96, r * 0.88, S(10), R(3), 'suit_main', 'hands', mid=1)
+        roll_blocks(sh, n_sh, wr, d, s)
+        roll_blocks(fingers, n_fg, wr, d, s)
     return out
 
 
@@ -584,11 +605,28 @@ def pick_dirs(n, seed, ok):
     return found
 
 
-def lock(shape, b, d, size, mat='hair', push=0.0):
-    """A rounded lock on the hair shell in direction `d`, hanging down."""
+LOCK_SIZES = []  # (half width, half length) of every back/side lock of the last build, for the hair spread gate
+WHORL = np.array([0.0, 0.45, 0.89])  # crown whorl: the back and side locks fan out from here
+
+
+def jitter(r, k):
+    """Deterministic per-lock factors: length +-25 %, width +-20 %, yaw +-12 degrees (each in [-1, 1] times its bound)."""
+    h = [math.sin(12.9898 * k + 78.233 * r + 3.7 * j) for j in range(3)]
+    return 1.0 + 0.25 * h[0], 1.0 + 0.20 * h[1], 12.0 * h[2]
+
+
+def lock(shape, b, d, size, mat='hair', push=0.0, jit=None):
+    """A rounded lock on the hair shell in direction `d`, hanging down; jit = (length, width, yaw) jitter."""
     pos = HAIR_C + d * HAIR_R
     normal = shapes.unit(d / HAIR_R)
     down = shapes.unit(np.array([0.0, 0.0, -1.0]) - normal * (-normal[2]))
+    if jit:
+        size = (size[0] * jit[1], size[1], size[2] * jit[0])
+        LOCK_SIZES.append((size[0], size[2]))
+        # swirl: turn the hanging direction away from the whorl by up to 20 degrees, plus the jitter yaw
+        swirl = 20.0 * float(np.clip(2.5 * (d[0] - WHORL[0]), -1.0, 1.0)) * float(d[1] > -0.2)
+        ang = math.radians(jit[2] + swirl)
+        down = shapes.unit(down * math.cos(ang) + np.cross(normal, down) * math.sin(ang))
     side = shapes.unit(np.cross(normal, down))
     ellipsoid(shape, pos + normal * (0.004 + push), size, b.seg(8), b.rings(4), mat, 'hair', axes=np.array([side, normal, down]),
               share=('lock', (0.10, 0.14)))  # every lock paints the same small island
@@ -628,9 +666,10 @@ def build_hair_cap(out, b, cropped):
         for d in pick_dirs(b.pick(10, 6, 3, 0), 0, lambda d: True):
             lock(sh, b, d, (0.022, 0.0085, 0.034))
         return
+    del LOCK_SIZES[:]
     for r, dirs in lock_rows(b):
-        for d in dirs:
-            lock(sh, b, d, (0.024, 0.0085, 0.046), push=0.003 * r)
+        for k, d in enumerate(dirs):
+            lock(sh, b, d, (0.024, 0.0085, 0.046), push=0.003 * r, jit=jitter(r, k))
     # the fringe: a scalloped row of rounded locks just above the hairline, like the locks of the crown
     count = b.pick(11, 7, 4, 0)
     for i in range(count):
@@ -709,40 +748,77 @@ def key_of(node):
     return lambda label: f'{node}|{label}'
 
 
-def face_features(base, layout, parts):
-    """Paint the face (eyes, brows, mouth, cheeks, nose) into the head island, so lod1 and lod2 show it."""
+def face_features(base, layout, parts, legacy=False):
+    """Paint the face (eyes, brows, mouth, cheeks, nose) into the head island, so lod1 and lod2 show it.
+
+    Strokes (brows, mouth) are placed by barycentric lookup in the lodH head triangles, so they do not snap to the
+    coarse head vertices. legacy=True reproduces the round-3 nearest-vertex dots (the face gate's negative control)."""
     body = parts['body']
     label = body.marks['head']
     key = f'body|{label}'
     pts = body.main.points()
     vuv = {}
+    tris = []
     for f, uv, lab in zip(body.main.faces, body.main.uvs, body.main.labels):
         if lab == label:
             for vi, c in zip(f, uv):
                 vuv.setdefault(vi, c)
+            for k in range(1, len(f) - 1):
+                t = (f[0], f[k], f[k + 1])
+                if pts[list(t)][:, 1].max() < -0.02:
+                    tris.append(t)
     idx = np.array(sorted(vuv))
     front = idx[pts[idx][:, 1] < -0.05]
     size = atlas.PAGES['atlas']
     dens = atlas.DENSITY['atlas']
 
+    def uv_at(x, z):
+        for t in tris:
+            a, b, c = pts[t[0]], pts[t[1]], pts[t[2]]
+            m = np.array([[a[0] - c[0], b[0] - c[0]], [a[2] - c[2], b[2] - c[2]]])
+            if abs(np.linalg.det(m)) < 1e-12:
+                continue
+            l1, l2 = np.linalg.solve(m, [x - c[0], z - c[2]])
+            l3 = 1.0 - l1 - l2
+            if min(l1, l2, l3) >= -1e-9:
+                return l1 * np.array(vuv[t[0]]) + l2 * np.array(vuv[t[1]]) + l3 * np.array(vuv[t[2]])
+        return None
+
     def dot(x, z, r, colour, alpha=1.0, soft=None):
-        target = np.array([x, head_surface_y(x, z), z])
-        i = front[np.argmin(np.linalg.norm(pts[front] - target, axis=1))]
-        u, v = layout.map_uv(key, vuv[i])
+        uv = None if legacy else uv_at(x, z)
+        if uv is None:
+            target = np.array([x, head_surface_y(x, z), z])
+            uv = vuv[front[np.argmin(np.linalg.norm(pts[front] - target, axis=1))]]
+        u, v = layout.map_uv(key, uv)
         atlas.paint_dot(base, u * size, (1.0 - v) * size, r * dens, colour, alpha, soft * dens if soft else None)
 
+    def stroke(path, r, colour, alpha=1.0):
+        path = np.asarray(path, float)
+        for a, b in zip(path[:-1], path[1:]):
+            for t in np.linspace(0.0, 1.0, max(2, int(np.linalg.norm(b - a) / (r * 0.35)))):
+                x, z = a + (b - a) * t
+                dot(x, z, r, colour, alpha)
+
+    hair, lip = atlas.rgb(atlas.CLASSES['hair'][0]), atlas.rgb(atlas.CLASSES['lip'][0])
     for s in (1, -1):
         x = EYE_X * s
         dot(x, 0.928, 0.026, atlas.rgb('#8a5a48'), 0.30, soft=0.024)  # baked soft AO under the lower lid
         dot(x, 0.975, 0.0165, atlas.rgb(atlas.CLASSES['iris'][0]))
         dot(x, 0.975, 0.0095, atlas.rgb(atlas.CLASSES['pupil'][0]))
         dot(x + 0.006, 0.982, 0.0045, atlas.rgb('#ffffff'))
-        dot(x, 1.046, 0.014, atlas.rgb(atlas.CLASSES['hair'][0]), 0.9)
+        if legacy:
+            dot(x, 1.046, 0.014, hair, 0.9)
+        else:
+            stroke([(p[0], p[2]) for p in brow_path(s)], BROW_R, hair, 0.95)
         dot(x + 0.026 * s, 0.925, 0.024, atlas.rgb('#e58f7f'), 0.35, soft=0.020)
-    for i in range(7):
-        xm = (i - 3) * 0.0115
-        dot(xm, 0.905 + 0.016 * (xm / 0.0345) ** 2, 0.0045, atlas.rgb(atlas.CLASSES['lip'][0]))
-    dot(0.0, 0.945, 0.012, atlas.rgb('#d49b78'), 0.5)
+    if legacy:
+        for i in range(7):
+            xm = (i - 3) * 0.0115
+            dot(xm, 0.905 + 0.016 * (xm / 0.0345) ** 2, 0.0045, lip)
+        dot(0.0, 0.945, 0.012, atlas.rgb('#d49b78'), 0.5)
+    else:
+        stroke([((i - 3) * 0.0115, 0.905 + 0.016 * ((i - 3) * 0.0115 / 0.0345) ** 2) for i in range(7)], 0.0055, lip)
+        dot(0.0, 0.942, 0.019, atlas.rgb('#c98a66'), 0.75, soft=0.012)  # nose tint
 
 
 def island_quality(shape):
@@ -777,8 +853,15 @@ def prepare(out_dir):
                 need = atlas.MIN_DENSITY.get(atlas.page_of(isl['mat']), 0.0) / atlas.DENSITY[atlas.page_of(isl['mat'])]
                 islands[f'{node}|{label}'] = dict(isl, scale=max(1.0, need / quality.get(label, 1.0)))
     layout = atlas.Layout.pack(islands)
+    faces = {}
+
+    def painted(base):
+        faces['pre'] = base.copy()
+        face_features(base, layout, parts)
+        faces['now'] = base.copy()
+
     pages = {
-        'atlas': atlas.paint_atlas(layout, islands, post=lambda base: face_features(base, layout, parts)),
+        'atlas': atlas.paint_atlas(layout, islands, post=painted),
         'hair': atlas.paint_hair(layout, islands),
         'glass': atlas.paint_glass(layout, islands),
     }
@@ -786,6 +869,7 @@ def prepare(out_dir):
     paths = {page: {slot: Path(out_dir) / rel for slot, rel in materials_json['materials'][PAGE_MATERIAL[page]].items()
                     if slot != 'tinted'} for page in pages}
     _ASSETS = Assets(layout, paths, materials_json)
+    _ASSETS.faces = faces
     return _ASSETS
 
 
@@ -914,13 +998,110 @@ def build_character(bands=('lodH', 'lod0'), assets=None, suffix='', location=(0,
     return arm, objects, stats
 
 
+def left_hand_metrics(top):
+    from lib import hand_gate as hg
+    pts, tris, off = [], [], 0
+    for name, sh in [('main', top.main)] + list(top.det.items()):
+        if name not in ('main', 'fingers'):
+            continue
+        p, tg = sh.points(), np.array(sh.vtags)
+        m = (tg == 'hands') & (p[:, 0] > 0)
+        if not m.any():
+            continue
+        idx = np.cumsum(m) - 1
+        tris += [tuple(int(idx[i]) + off for i in f) for f in sh.faces if all(m[i] for i in f)]
+        off += int(m.sum())
+        pts.append(p[m])
+    return hg.hand_metrics(np.vstack(pts), tris, rigspec.joint_positions()['j09_hand_l'][0], arm_dir(1))
+
+
+def body_visibility_report(bands=('lod1', 'lod2')):
+    """No body pixel below the collar at lod2 front and 3/4 (lod1 is reported); the control strips the hands' mitts."""
+    from lib import body_gate as bg
+    for band in bands:
+        parts = build_parts(band, [n for n in NODES if n not in ('hair_03_short_cropped', 'headwear_01_cosmonaut_dome')])
+        body = parts['body']
+        body_tris = bg.fan(body.main.points(), body.main.faces)
+        other, no_hands = [], []
+        for node, out in parts.items():
+            if node == 'body':
+                continue
+            for shape in [out.main, *out.det.values()]:
+                pts = shape.points()
+                other.append(bg.fan(pts, shape.faces))
+                keep = [f for f, t in zip(shape.faces, shape.tags) if t not in ('hands', 'arms')]
+                if keep:
+                    no_hands.append(bg.fan(pts, keep))
+        other, no_hands = np.vstack(other), np.vstack(no_hands)
+        row = []
+        for view in ('front', 'threeq'):
+            n = bg.worst_body_pixels(body_tris, other, view)
+            ctl = bg.worst_body_pixels(body_tris, no_hands, view)
+            row.append(f'{view}={n} control_no_sleeves={ctl}')
+            assert ctl > 0, f'body gate control found no body without sleeves or mitts at {band} {view}'
+            assert band != 'lod2' or n == 0, f'{n} body pixels visible below the collar at lod2 {view}'
+        print('BODY_GATE', band, ' '.join(row))
+
+
+def hair_gate_report(bands=('lodH', 'lod0')):
+    """Lock spread (coefficient of variation of width and length) per band; uniform round-3 locks must fail."""
+    from lib import hair_gate as hg
+    for band in bands:
+        build_parts(band, ['hair_03_short'])
+        cw, cl, fails = hg.check(LOCK_SIZES)
+        uni = hg.check([(0.024, 0.046)] * len(LOCK_SIZES) if len(LOCK_SIZES) > 1 else [(1, 1)])
+        print(f'HAIR_GATE {band} locks={len(LOCK_SIZES)} cv_width={cw:.3f} cv_length={cl:.3f}', 'PASS' if not fails else 'FAIL')
+        print(f'HAIR_GATE_CONTROL uniform locks', 'FAILS' if uni[2] else 'PASSES')
+        assert not fails and uni[2], (band, fails)
+
+
+def face_gate_report(assets, bands=ALL_BANDS):
+    """Face gate on the painted atlas through each band's own head UVs; the round-3 painting must fail it."""
+    from lib import face_gate as fg
+    layout, size = assets.layout, atlas.PAGES['atlas']
+    legacy = assets.faces['pre'].copy()
+    face_features(legacy, layout, build_parts('lodH', ['body']), legacy=True)
+    hair, lip = (atlas.rgb(atlas.CLASSES[k][0]) for k in ('hair', 'lip'))
+    rigs = {}
+    for band in bands:
+        body = build_parts(band, ['body'])['body']
+        label = body.marks['head']
+        pts = body.main.points()
+        tris, uvs = [], []
+        for f, uv, lab in zip(body.main.faces, body.main.uvs, body.main.labels):
+            if lab != label:
+                continue
+            for k in range(1, len(f) - 1):
+                tris.append(pts[[f[0], f[k], f[k + 1]]])
+                px = [layout.map_uv(f'body|{label}', uv[i]) for i in (0, k, k + 1)]
+                uvs.append([(u * size, (1.0 - v) * size) for u, v in px])
+        rigs[band] = (np.array(tris), np.array(uvs))
+    for band in bands:
+        need_nose = band in ('lod1', 'lod2')
+        m = fg.measure(fg.render(assets.faces['now'], *rigs[band]), hair, lip, None)
+        fails = fg.check(band, m, need_nose)
+        print('FACE_GATE', fg.summary(band, m), 'PASS' if not fails else 'FAIL ' + '; '.join(fails))
+        assert not fails, fails
+        if band in ('lod1', 'lod2'):
+            old = fg.measure(fg.render(legacy, *rigs[band]), hair, lip, None)
+            bad = fg.check(band, old, need_nose)
+            print('FACE_GATE_CONTROL round3', fg.summary(band, old), 'FAILS' if bad else 'PASSES')
+            assert bad, f'face gate control (round-3 painting) passed at {band}'
+
+
 def shape_gate_report(bands=ALL_BANDS):
     """Numbers for the shape gates (brow mirror, crotch flatness, hair over the brows); asserts them."""
+    from lib import hand_gate as hg
     from lib import shape_gates as sg
     sg.negative_controls()
+    hg.negative_controls()
     rows = []
     for band in bands:
         parts = build_parts(band, ['body', 'top_01_cosmonaut_suit', 'bottom_01_cosmonaut_suit', 'hair_03_short'])
+        hm = left_hand_metrics(parts['top_01_cosmonaut_suit'])
+        bad = hg.check_hand(band, hm, hg.ROUND2[band])
+        print('HAND_GATE', band, ' '.join(f'{k}_mm={v * 1000:.1f}' for k, v in hm.items()), 'FAIL ' + '; '.join(bad) if bad else 'ok')
+        assert not bad, bad
         suit = [parts[n].main.points() for n in ('top_01_cosmonaut_suit', 'bottom_01_cosmonaut_suit')]
         for n in ('top_01_cosmonaut_suit', 'bottom_01_cosmonaut_suit'):
             suit += [sh.points() for sh in parts[n].det.values()]
@@ -966,6 +1147,9 @@ def main():
         size = atlas.PAGES[page]
         print(f'ATLAS {page} {size}px rows_used={rows} fill={area / (size * size):.3f} density={atlas.DENSITY[page]}')
     shape_gate_report()
+    body_visibility_report()
+    face_gate_report(assets)
+    hair_gate_report()
     bare, total = measure_height(objects['lodH'])
     print(f'HEIGHT bare={bare:.4f} total={total:.4f}')
     assert abs(bare - 1.2) <= 0.05 and abs(total - 1.262) <= 0.02, (bare, total)
