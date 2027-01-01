@@ -133,6 +133,14 @@ describe('POST /api/characters', () => {
 });
 
 describe('PATCH /api/characters/:id', () => {
+  it('takes one monotonic sample per edit', async () => {
+    const created = await withCharacter(ada);
+    const before = h.clock.monoReads;
+    const res = await patch(created.id, { name: 'Bea', appearance: lookCode(3, 'female') });
+    expect(res.status).toBe(200);
+    expect(h.clock.monoReads - before).toBe(1);
+  });
+
   it('renames and re-looks a sleeping character, bumping the revision and keeping last_active_at', async () => {
     const created = await withCharacter(ada);
     h.clock.advance(3 * DAY);

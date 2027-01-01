@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { APPEARANCE_BYTES, WORLD_SIZE_M } from '@stansworld/protocol';
+import { APPEARANCE_BYTES, U48_MAX, WORLD_SIZE_M } from '@stansworld/protocol';
 import type { Clock } from '../clock';
 import { isExpired } from '../expiry';
 import { migrate } from './migrate';
@@ -67,6 +67,22 @@ export type WakeResult =
   // Already awake: the room decides between takeover and busy.
   | { ok: false; reason: 'awake'; character: CharacterRow };
 
+// Where and when one character falls asleep. `lastActiveAt` defaults to the store's clock.
+export interface SleepAt extends Spawn {
+  lastActiveAt?: number;
+}
+
+// One wake as a single transaction: the target character wakes at `position` and, when the player's
+// other awake character was standing in its grace period, that one is put to sleep in the same commit.
+export interface WakeRequest {
+  playerId: Uint8Array;
+  id: number;
+  // The operation's single wall-clock sample (an integer below 2^48).
+  now: number;
+  position: { x: number; z: number; heading: number };
+  retire?: { id: number; x: number; z: number; heading: number; lastActiveAt: number };
+}
+
 export type DeleteResult = 'deleted' | 'not_found' | 'awake';
 
 export interface Store {
@@ -79,7 +95,7 @@ export interface Store {
 
   getPlayer(id: Uint8Array): PlayerRow | undefined;
   createPlayer(id: Uint8Array): PlayerRow;
-  touchPlayer(id: Uint8Array): boolean;
+  touchPlayer(id: Uint8Array, at?: number): boolean;
 
   createCharacter(input: NewCharacter): CharacterRow;
   getCharacter(id: number): CharacterRow | undefined;
@@ -93,7 +109,9 @@ export interface Store {
   getThumb(characterId: number): Uint8Array | undefined;
 
   wakeCharacter(playerId: Uint8Array, id: number): WakeResult;
-  sleepCharacter(id: number, at: Spawn): boolean;
+  // All-or-nothing: on any failure nothing is written and the error is thrown.
+  wakeAtomic(request: WakeRequest): WakeResult;
+  sleepCharacter(id: number, at: SleepAt): boolean;
   checkpointAwake(rows: readonly CheckpointRow[]): number;
   removeAsleepWhere(expired: (lastActiveAt: number) => boolean): number[];
 
@@ -136,6 +154,14 @@ function checkPosition(x: number, z: number, heading: number): void {
   if (!Number.isInteger(heading) || heading < 0 || heading > 255) {
     throw new RangeError(`heading ${heading} is not a byte`);
   }
+}
+
+// Every persisted time is a whole millisecond count that fits the wire's u48.
+function checkTime(value: number, what: string): number {
+  if (!Number.isInteger(value) || value < 0 || value > U48_MAX) {
+    throw new RangeError(`${what} ${value} is not a whole number of ms below 2^48`);
+  }
+  return value;
 }
 
 function checkAppearance(bytes: Uint8Array): void {
@@ -217,11 +243,9 @@ export function openStore(path: string, options: OpenStoreOptions): Store {
         return { id: Uint8Array.from(id), createdAt: now, lastSeenAt: now };
       },
 
-      touchPlayer(id) {
-        return (
-          Number(run('UPDATE players SET last_seen_at = ? WHERE id = ?', clock.now(), id).changes) >
-          0
-        );
+      touchPlayer(id, at) {
+        const now = checkTime(at ?? clock.now(), 'time');
+        return Number(run('UPDATE players SET last_seen_at = ? WHERE id = ?', now, id).changes) > 0;
       },
 
       createCharacter({ playerId, name, appearance, spawn }) {
@@ -273,6 +297,7 @@ export function openStore(path: string, options: OpenStoreOptions): Store {
             if (lookChanged) run('DELETE FROM thumbs WHERE character_id = ?', id);
           }
           if (activeAt !== undefined) {
+            checkTime(activeAt, 'last_active_at');
             run('UPDATE characters SET last_active_at = ? WHERE id = ?', activeAt, id);
           }
           return readCharacter(id);
@@ -322,22 +347,64 @@ export function openStore(path: string, options: OpenStoreOptions): Store {
         });
       },
 
+      wakeAtomic({ playerId, id, now, position, retire }) {
+        checkTime(now, 'time');
+        checkPosition(position.x, position.z, position.heading);
+        if (retire) {
+          checkPosition(retire.x, retire.z, retire.heading);
+          checkTime(retire.lastActiveAt, 'last_active_at');
+        }
+        return transaction(() => {
+          const row = readCharacter(id);
+          if (!row || Buffer.compare(row.playerId, playerId) !== 0)
+            return { ok: false, reason: 'unavailable' };
+          if (row.state === CharacterState.awake)
+            return { ok: false, reason: 'awake', character: row };
+          if (isExpired(now, row.lastActiveAt, ttlMs)) return { ok: false, reason: 'unavailable' };
+          if (retire) {
+            run(
+              'UPDATE characters SET state = 0, x = ?, z = ?, heading = ?, last_active_at = ? WHERE id = ? AND state = 1 AND player_id = ?',
+              retire.x,
+              retire.z,
+              retire.heading,
+              retire.lastActiveAt,
+              retire.id,
+              playerId,
+            );
+          }
+          run(
+            'UPDATE characters SET state = 1, x = ?, z = ?, heading = ?, last_active_at = ? WHERE id = ?',
+            position.x,
+            position.z,
+            position.heading,
+            now,
+            id,
+          );
+          run('UPDATE players SET last_seen_at = ? WHERE id = ?', now, playerId);
+          return { ok: true, character: readCharacter(id)! };
+        });
+      },
+
       sleepCharacter(id, at) {
         const { x, z, heading = 0 } = at;
         checkPosition(x, z, heading);
+        const lastActiveAt = checkTime(at.lastActiveAt ?? clock.now(), 'last_active_at');
         const result = run(
           'UPDATE characters SET state = 0, x = ?, z = ?, heading = ?, last_active_at = ? WHERE id = ? AND state = 1',
           x,
           z,
           heading,
-          clock.now(),
+          lastActiveAt,
           id,
         );
         return Number(result.changes) > 0;
       },
 
       checkpointAwake(rows) {
-        for (const row of rows) checkPosition(row.x, row.z, row.heading);
+        for (const row of rows) {
+          checkPosition(row.x, row.z, row.heading);
+          checkTime(row.lastActiveAt, 'last_active_at');
+        }
         return transaction(() => {
           let written = 0;
           const update = db.prepare(

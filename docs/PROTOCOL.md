@@ -18,7 +18,7 @@ client and the bandwidth gates that use it arrive in M2a-2 onwards.
 
 - `PROTOCOL_VERSION = 1`.
 - **Positions.** x and z are u16 steps of 1/64 m (1.5625 cm) over the 1,024 m island. Values clamp
-  at the ends; the interior error is at most 0.78 cm. See `quantise` and `dequantise`.
+  at the ends; the interior error is at most 0.78125 cm. See `quantise` and `dequantise`.
 - **Interest cells.** The island is a 16 by 16 grid of 64 m cells, so a cell is one byte:
   `cellIndex(x, z) = (x >> 12) | ((z >> 12) << 4)` on quantised coordinates.
 
@@ -131,7 +131,93 @@ Every failure is a `ProtocolError` with a stable `code`, and nothing else can es
 input cannot allocate more than its own length. It is not the decoder's job to check the rate
 limits, the session rules or whether a name or look is acceptable; the server does.
 
+## Session rules (implemented in `apps/server/src/room`)
+
+- **Entry.** The first frame must be HELLO or RESUME within 5 s of `connect`; a decode failure
+  (bad varint, unknown or reserved op, reserved state bits, over 256 B, wrong length, a server-only
+  op), a second HELLO/RESUME, or a late first frame closes the session with no reply.
+- **HELLO** with a wrong version is BYE(version, 4). A character that is not the player's, does not
+  exist or is expired is BYE(unavailable, 5). Asleep: a full world (awake count at `MAX_AWAKE`) is
+  BYE(full, 2); another awake character of the player with a live socket is BYE(busy, 1); one in
+  grace is put to sleep first. The wake saves state, time and position (`wakeSpot` if the saved spot
+  is blocked) before WELCOME. The same character in grace is taken over: WELCOME, position
+  unchanged, no full check, activity not reset. Held by another live socket: BYE(busy).
+- **RESUME** works only in grace: asleep is BYE(asleep, 0), live elsewhere BYE(busy), unknown,
+  foreign or expired BYE(unavailable); otherwise the same takeover.
+- **Sleep.** 120 s without activity (a changed MOVE, an accepted APPEARANCE or RENAME, a waking
+  HELLO, ACTIVE) sends BYE(asleep). HEARTBEAT, PING, a rejected edit, a discarded, dropped or
+  unchanged MOVE and a resync that stands still are not activity. SLEEP op and BYE(kicked) sleep at
+  once. `disconnected()` keeps the character awake and standing for 15 s, then it sleeps in place
+  with no message. Shutdown sleeps everyone with BYE(restart, 3).
+- **MOVE.** 20/s with burst 40; an over-rate MOVE is dropped silently (never a close). A rejection
+  queues CORRECT (6 B) and later MOVEs are discarded until the client's resync MOVE; 5 s without
+  resync is BYE(kicked, 6) and sleep.
+- **APPEARANCE / RENAME.** Refusals are REJECT(name 0 | catalog 1 | rate 2) and save nothing. A
+  value equal to the current one is accepted without a token or a revision bump. An accepted change
+  bumps `revision` in the same write and is echoed as PROFILE. A refused write spends no token.
+- **PROFILE_REQ.** 4/s (extra ones dropped); answers only the requester's own, non-expired
+  characters, once each.
+- **Checkpoint.** Every 5 s, one transaction for awake characters whose position, heading or
+  `last_active_at` changed.
+
+- **Deadlines on entry.** `receive`, `disconnected` and every join first apply the due deadlines of
+  that session or character (HELLO 5 s, idle 120 s, grace end 15 s, all `>=`) with the sample the
+  operation uses, and a frame applies them before EACH record with its one sample. HELLO at 5,000 ms
+  is refused, ACTIVE at exactly 120,000 ms is too late: the character sleeps first and the frame is
+  ignored. A malformed frame is no exception: the deadlines are applied before the frame is decoded,
+  and a due one ends the frame (no protocol reply, no second close); only a frame that finds nothing
+  due and is malformed closes the connection quietly, which starts the grace period.
+- **Grace rule.** While a character has no live socket its only sleep deadline is the grace end
+  (disconnect time + 15,000 ms). The 120 s idle deadline applies while a socket is attached and
+  counts from the preserved last activity; takeover or RESUME never resets it. A takeover after the
+  idle time has passed yields WELCOME, then BYE(asleep) at the next settle.
+- **Atomic wake.** Everything is validated first (owner, `isExpired`, version, busy, full, relocation),
+  then one transaction retires the player's other grace character and wakes the target. Any failure
+  rolls back, answers BYE(unavailable) and changes nothing.
+- **Clock policy.** One sample per public call, taken when the call is made (`connect`, `receive`,
+  `advance`: exactly one wall and one monotonic reading; a terminal or unknown session takes none).
+  Wall is an integer in [0, 2^48). Monotonic is finite, >= 0 and <= MONO_MAX (2^53 - 1); on execution
+  it is clamped to the high-water mark. An invalid sample makes `connect`, `receive` and `advance`
+  throw `ClockError` to the caller before anything is queued or changed; `disconnected` and
+  `shutdown` use the last good sample (the latest valid ingress reading; an advance floor never
+  enters it) and never throw. Deadlines saturate: HELLO, idle and grace
+  deadlines are `min(now + span, MONO_MAX)`, so at MONO_MAX everything with a deadline is due at
+  once (the end of the representable clock, never a stranded state).
+- **Commit, then notify.** A transition finishes all state changes (database, SLEEP queued, slot freed
+  after it, maps, session terminal) before any sink callback runs. Sink calls happen in one flush
+  step; an exception from `send` or `close` is caught there and disconnects the session. A quiet
+  close discards the outbox. A session that is terminal and has delivered its last output leaves
+  every registry in the same step; it accepts no inbound work, and its queued BYE is delivered once.
+- **One queue.** Calls made by a sink (or any hook) while a flush runs are appended to one FIFO queue
+  with their ingress sample and run, in call order, after the operation that is flushing; their
+  caller input (frame bytes, id arrays) is copied first. A chain is capped at 1,000 operations per
+  outermost call (`MAX_CHAINED_OPERATIONS`); the cap is checked before an operation starts, so an
+  executed operation is always flushed, and at the cap the rest is dropped and the outermost call
+  throws `RoomError('reentry_limit')`. The dropped jobs are disposed (`disposeQueue`), never just
+  cleared: a dropped connect is terminal, its sink closed once (it sent nothing), removed from the
+  registry, so its handle wakes nothing. Disposal is one pass and nothing joins the queue while it runs: a connect made by a close
+  callback returns a dead handle (terminal, no clock sample, queues nothing); handleFrame, advance,
+  handleDisconnected, forget and shutdown called then are validated but dropped with the rest of the
+  chain. A dead handle still pending after the settle bound (100 passes) is closed by the next
+  operation's flush. `deliverAll` isolates an encoder fault per session: the first programming
+  error is rethrown (it wins over the operation's own error and the cap), later ones are logged,
+  and the drain always resets. A handle this room did not issue takes no clock sample and is
+  ignored (ownership is checked before its state is read). User code (sinks, hooks, the logger)
+  runs only inside the drain loop (calls queue FIFO), inside the disposal pass (calls validated,
+  then dropped) or once the room is quiet (a call is an ordinary new operation). Malformed input
+  gets no decoder reply, but a due idle transition still emits
+  BYE(asleep). The cap bounds executed work, not the queue length: what one callback queues
+  is that callback's own business.
+- **Observers cannot affect the room.** `log` and every listener hook (`onAttach`, `onSleep`,
+  `onMove`, `onProfile`, `onForget`) are wrapped once: an error in a hook is logged and swallowed,
+  a logger that throws is dropped silently, a value that cannot be printed gets a fixed text (one safe printer covers every message the room builds), a thrown value that escapes the disposal of the queue is printed only when the room is quiet (its text conversion may call back into the room; those calls are ordinary new operations, and `pendingOperations` is zero when the call returns or throws; every other diagnostic that prints a user value is built in one of three places: the drain loop, a disposal pass, or a quiet room (the chain-cap log and the late-fault log run in a quiet room); values checked at ingress are printed in the caller's state, before anything is queued), the helpers of the room core are not public members (`bye` and the like cannot be called on a `Room`), and every executed operation is flushed in a `finally` (defence in depth). An error of
+  the outermost operation itself (for example a failed SLEEP write) still reaches its caller; a
+  queued operation's error is logged.
+- **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.
+
 ## Targets for M2
+
+These are budgets to be measured in M2a-3b to 3d. None is measured by the room PR (3a).
 
 | Case                            | Budget     |
 | ------------------------------- | ---------- |

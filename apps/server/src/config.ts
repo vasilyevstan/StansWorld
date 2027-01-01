@@ -1,10 +1,12 @@
 import { HOUR_MS, INACTIVE_TTL_MS } from './expiry';
+import { MAX_AWAKE_LIMIT, ROOM_DEFAULTS } from './room/config';
 
 export interface ServerConfig {
   host: string;
   port: number;
   webPort: number;
   inactiveTtlMs: number;
+  maxAwake: number;
   allowedOrigins: string[];
 }
 
@@ -30,8 +32,20 @@ export function readConfig(
     port,
     webPort,
     inactiveTtlMs: readTtl(env.INACTIVE_TTL_MS, allowShort),
+    maxAwake: readMaxAwake(env.MAX_AWAKE),
     allowedOrigins: readOrigins(host, port, webPort, env.PUBLIC_APP_URL),
   };
+}
+
+// Unset means the default cap; a blank, non-numeric or out-of-range value stops startup.
+function readMaxAwake(value: string | undefined): number {
+  if (value === undefined) return ROOM_DEFAULTS.maxAwake;
+  const text = value.trim();
+  const n = Number(text);
+  if (!/^\d+$/.test(text) || n < 1 || n > MAX_AWAKE_LIMIT) {
+    throw new Error(`MAX_AWAKE must be an integer from 1 to ${MAX_AWAKE_LIMIT}, got "${text}"`);
+  }
+  return n;
 }
 
 function readPort(name: string, value: string | undefined, fallback: number): number {
