@@ -49,9 +49,10 @@ environment or starts anything.
   and passes every check: next to a folder that is a link or a file, is empty, lists no pack, has
   a broken or unreadable manifest or fails a check, it says "keep it until it does, it may be the
   only good copy". The neighbours of a folder are listed even when a link or a file stands in its
-  place. An entry of the runtime folder that cannot be read (a folder, a link to itself or a named
-  pipe where a file should be, a folder that cannot be listed) is a finding that names it, not an
-  exception; a named pipe is refused by name, without waiting for a writer.
+  place. An entry of the runtime folder that cannot be read (a folder, a link to itself, a named
+  pipe or a device where a file should be, a folder that cannot be listed) is a finding that names
+  it, not an exception; a named pipe or a device is refused by name, without waiting for a writer
+  and without reading it as an empty file.
 - `npm run assets:verify [-- <target>]` (Blender, `ktx`, scratch folder) is G7: it builds twice and
   compares every hash, then damages copies of the result four ways (a flipped byte in a buffer, a
   missing texture, a stray file, a stray link to a buffer) and requires the checker to reject each.

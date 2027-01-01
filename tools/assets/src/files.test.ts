@@ -133,6 +133,25 @@ describe('diskReader and a named pipe', () => {
   });
 });
 
+describe('diskReader and a device', () => {
+  let place = '';
+  beforeEach(async () => {
+    place = await mkdtemp(path.join(os.tmpdir(), 'sw-device-'));
+    await symlink('/dev/null', path.join(place, 'null-link'));
+  });
+  afterEach(async () => {
+    await rm(place, { recursive: true, force: true });
+  });
+
+  it('refuses a link to a device by name instead of reading it as an empty file', async () => {
+    const refusal = await diskReader(place)('null-link').then(
+      () => 'read it',
+      (error: Error) => error.message,
+    );
+    expect(refusal).toBe('it is a device, not a regular file');
+  });
+});
+
 describe('listFiles', () => {
   const expected = {
     files: ['B.txt', 'a.txt', 'a/z.bin', 'b/c/d.bin', 'real/inside.bin'],

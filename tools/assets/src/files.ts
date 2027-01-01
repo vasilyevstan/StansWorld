@@ -8,9 +8,7 @@ import { MaterialsError, resolveInside } from './materials';
 /** What a file is that is neither a regular file nor a folder, in words. */
 function oddKind(stat: Stats): string {
   if (stat.isFIFO()) return 'a named pipe';
-  if (stat.isSocket()) return 'a socket';
-  if (stat.isCharacterDevice()) return 'a character device';
-  if (stat.isBlockDevice()) return 'a block device';
+  if (stat.isCharacterDevice() || stat.isBlockDevice()) return 'a device';
   return 'an unusual kind of file';
 }
 
