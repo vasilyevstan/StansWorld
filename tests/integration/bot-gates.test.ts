@@ -7,6 +7,7 @@ import {
   sleeperFailures,
   healthFailures,
   type Band,
+  type Bot,
   type Decode,
 } from '../../tools/bots';
 import { decodeServerFrame } from '@stansworld/protocol';
@@ -122,17 +123,60 @@ describe.each([
   }, 120_000);
 });
 
+// The 10 s gate for every viewer: a gate that samples some receivers misses a starved one. A failure
+// names the viewer (1-based).
+export function viewerFailures(
+  bots: readonly Bot[],
+  from: number,
+  to: number,
+  movers: number,
+  band: Band,
+): string[] {
+  const failures: string[] = [];
+  bots.forEach((bot, i) => {
+    const own = bot.meter.tally(from, to);
+    for (const f of moverFailures(bot.meter, own, movers, band))
+      failures.push(`viewer ${i + 1}: ${f}`);
+    for (const f of healthFailures(bot)) failures.push(`viewer ${i + 1}: ${f}`);
+  });
+  return failures;
+}
+
 describe('swarm gate', () => {
-  it('100 bots, each seeing 99 movers: 7.00 KB/s', async () => {
+  it('100 bots, each seeing 99 movers: 7.00 KB/s, every viewer', async () => {
     const s = await movers(99);
     const w = await measureWindow(s);
-    for (const bot of s.bots.slice(0, 5)) {
+    expect(s.bots).toHaveLength(100);
+    expect(viewerFailures(s.bots, w.fromMs, w.toMs, 99, BANDS.swarm100)).toEqual([]);
+    for (const [i, bot] of s.bots.entries()) {
       const own = bot.meter.tally(w.fromMs, w.toMs);
-      expect(moverFailures(bot.meter, own, 99, BANDS.swarm100)).toEqual([]);
-      expect(own.down.bytes, JSON.stringify(own.down.byType)).toBe(70000);
+      expect(own.down.bytes, `viewer ${i + 1} ${JSON.stringify(own.down.byType)}`).toBe(70000);
     }
-    for (const bot of s.bots) expect(healthFailures(bot)).toEqual([]);
+    // What every viewer holds is what the server holds (real-wire coordinates, slot by slot).
+    for (const [i, bot] of s.bots.entries()) {
+      expect(bot.world.players.size, `viewer ${i + 1}`).toBe(99);
+      for (const [slot, known] of bot.world.players) {
+        const truth = s.fx.app.room.awakeById.get(known.id)!.validator.authority;
+        expect([i + 1, slot, known.x, known.z]).toEqual([i + 1, slot, truth.x, truth.z]);
+      }
+    }
   }, 300_000);
+
+  it('NEGATIVE: one viewer whose UPDATEs are suppressed fails the gate and is named', async () => {
+    const dropUpdates: Decode = (bytes) =>
+      decodeServerFrame(bytes).filter((m) => m.type !== 'UPDATE');
+    sim = await Sim.start({
+      bots: 21,
+      walk: true,
+      bot: (i) => (i === 20 ? { decode: dropUpdates } : {}),
+    });
+    await sim.connectAll();
+    await sim.joinAll();
+    const w = await measureWindow(sim);
+    const failures = viewerFailures(sim.bots, w.fromMs, w.toMs, 20, BANDS.movers20);
+    expect(failures.length).toBeGreaterThan(0);
+    expect(failures.every((f) => f.startsWith('viewer 21:'))).toBe(true);
+  }, 120_000);
 });
 
 describe('sleepers in view', () => {

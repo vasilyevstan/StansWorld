@@ -28,6 +28,26 @@ async function measure(slowTickMs: number): Promise<number[]> {
   return samples;
 }
 
+describe('every step is exactly one real tick', () => {
+  it('each step reports one room tick (kills: the tick count not reported)', async () => {
+    sim = await RemoteSim.start(2);
+    await sim.connectAll();
+    await sim.joinAll();
+    const timing = (await sim.step()) as { ticks?: number };
+    expect(timing.ticks).toBe(1);
+  }, 60_000);
+
+  it('NEGATIVE: a child that fires no tick makes the step throw (kills: the fences passing with no tick)', async () => {
+    const start = RemoteSim.start as unknown as (
+      count: number,
+      options: { skipTick: boolean },
+    ) => Promise<RemoteSim>;
+    sim = await start(2, { skipTick: true });
+    await sim.connectAll();
+    await expect(sim.step()).rejects.toThrow(/tick/);
+  }, 60_000);
+});
+
 describe('the timed process reports what it measures', () => {
   it('NEGATIVE: a 6 ms tick inside the server child fails the gate (kills: whole = 0, slowTickMs ignored)', async () => {
     const samples = await measure(6);

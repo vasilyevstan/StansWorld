@@ -71,4 +71,69 @@ describe('the tick gate runs alone', () => {
       'test:tickgate is not the tick gate file alone',
     ]);
   });
+
+  it('NEGATIVE: a comment in a script, which could hide an exclusion, is refused', () => {
+    const good = {
+      test: 'vitest run packages apps tools',
+      'test:integration': `vitest run tests/integration --exclude ${GATE}`,
+      'test:tickgate': `vitest run ${GATE}`,
+      check: 'npm test && npm run test:integration && npm run test:tickgate',
+    };
+    expect(
+      splitProblems({
+        ...good,
+        'test:integration': `vitest run tests/integration --exclude ${GATE} # note`,
+      }),
+    ).toEqual(['test:integration contains a comment', EXACT]);
+    expect(splitProblems({ ...good, check: `${good.check} # done` })).toEqual([
+      'check contains a comment',
+    ]);
+    expect(splitProblems({ ...good, 'test:tickgate': `${good['test:tickgate']} #` })).toEqual([
+      'test:tickgate contains a comment',
+      'test:tickgate is not the tick gate file alone',
+    ]);
+    // An exclusion that only exists inside a comment is not an exclusion.
+    expect(
+      splitProblems({
+        ...good,
+        'test:integration': `vitest run tests/integration # --exclude ${GATE}`,
+      }),
+    ).toEqual(['test:integration contains a comment', EXACT]);
+  });
+});
+
+// The CI job that calls `npm run check` must be the only place the integration suite runs; a step
+// that runs the folder beside it would run the tick gate next to other files.
+export function ciProblems(workflow: string): string[] {
+  const runs = [...workflow.matchAll(/^\s*-?\s*run:\s*(.+?)\s*$/gm)].map((m) => m[1]);
+  const problems: string[] = [];
+  if (runs.filter((r) => r === 'npm run check').length !== 1) {
+    problems.push('the workflow does not run `npm run check` exactly once');
+  }
+  for (const r of runs) {
+    if (/tests\/integration|test:integration|test:tickgate|vitest/.test(r)) {
+      problems.push(`a CI step runs tests on its own: ${r}`);
+    }
+  }
+  return problems;
+}
+
+describe('the CI workflow runs the split through npm run check', () => {
+  const file = resolve(__dirname, '../../.github/workflows/ci.yml');
+
+  it('the check job runs npm run check and nothing else runs the integration folder', () => {
+    expect(ciProblems(readFileSync(file, 'utf8'))).toEqual([]);
+  });
+
+  it('NEGATIVE: an integration-only CI, or a second integration step, is refused', () => {
+    const only = '    steps:\n      - run: npm ci\n      - run: npm run test:integration\n';
+    expect(ciProblems(only)).toEqual([
+      'the workflow does not run `npm run check` exactly once',
+      'a CI step runs tests on its own: npm run test:integration',
+    ]);
+    const extra = '      - run: npm run check\n      - run: npx vitest run tests/integration\n';
+    expect(ciProblems(extra)).toEqual([
+      'a CI step runs tests on its own: npx vitest run tests/integration',
+    ]);
+  });
 });

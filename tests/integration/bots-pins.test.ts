@@ -35,6 +35,20 @@ describe('BotWorld applies the server messages it tracks', () => {
     expect(world.sleeperCount).toBe(1);
   });
 
+  it('asks for the 40 nearest sleepers, not the farthest (kills: sort reversed or unsorted)', () => {
+    const world = new BotWorld();
+    const sleepers = Array.from({ length: 50 }, (_, i) => ({
+      ...sleeper(i + 1),
+      x: (50 - i) * 10,
+      z: 0,
+    }));
+    world.apply(msg({ type: 'CELL', cell: 5, overflow: 0, sleepers }));
+    const asked = world.missingProfiles(0, 0);
+    expect(asked).toHaveLength(40);
+    // x falls with the id, so the nearest are ids 50 down to 11.
+    expect([...asked].sort((a, b) => a - b)).toEqual(Array.from({ length: 40 }, (_, i) => i + 11));
+  });
+
   it('an id already requested is not requested again (kills: requested ids not filtered)', () => {
     const world = new BotWorld();
     world.apply(msg({ type: 'ENTER', slot: 3, id: 9, revision: 1, x: 0, z: 0 }));

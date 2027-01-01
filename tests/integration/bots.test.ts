@@ -107,7 +107,10 @@ describe('bots over a real socket', () => {
     await sim.run(2 * SECOND);
     const moves = a.meter.ups.filter((u) => u.type === 'MOVE' && u.t > from);
     expect(moves.length).toBeGreaterThan(10);
-    expect(moves[0].t - from).toBeGreaterThanOrEqual(300);
+    // The first MOVE is generated one step after the fault is set and written exactly 300 ms later,
+    // and every later one keeps the 100 ms spacing: a 400 ms delay writes at +500 and fails.
+    expect(moves[0].t - from).toBe(100 + 300);
+    for (let i = 1; i < moves.length; i++) expect(moves[i].t - moves[i - 1].t).toBe(100);
   });
 
   it('FAULT silent loss: dropped frames never reach the server', async () => {
@@ -131,13 +134,22 @@ describe('bots over a real socket', () => {
     const [a] = sim.bots;
     await sim.run(SECOND);
     sim.stall(a);
-    await sim.run(3 * SECOND);
-    const during = a.connWireDown;
-    sim.unstall(a);
-    await sim.runUntil(() => a.connWireDown > during, 'the stalled reader to catch up');
-    await sim.run(SECOND);
     const index = sim.bots.indexOf(a);
-    expect(sim.serverSockets[index].bytesWritten - sim.handshake[index]).toBe(a.connWireDown);
+    const readAtStall = a.connWireDown;
+    const writtenAtStall = sim.serverSockets[index].bytesWritten;
+    await sim.run(3 * SECOND);
+    // The server kept writing while the paused reader read nothing.
+    expect(sim.serverSockets[index].bytesWritten).toBeGreaterThan(writtenAtStall);
+    expect(a.connWireDown).toBe(readAtStall);
+    sim.unstall(a);
+    // No step: the bot sends nothing while it catches up, yet it reads every byte written.
+    const sentAtResume = a.connFramesSent;
+    await sim.fx.wait(
+      () => sim!.serverSockets[index].bytesWritten - sim!.handshake[index] === a.connWireDown,
+      'the stalled reader to catch up',
+    );
+    expect(a.connWireDown).toBeGreaterThan(readAtStall);
+    expect(a.connFramesSent).toBe(sentAtResume);
   });
 
   it('an idle silent socket is cut by the server: a bot that sends nothing is gone at 45 s', async () => {

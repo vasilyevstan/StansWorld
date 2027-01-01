@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { quantise } from '@stansworld/protocol';
+import { cellOf } from '../../apps/server/src/room/aoi';
 import { bandFailures, healthFailures, type Band, type Bot } from '../../tools/bots';
 import { TestClock } from '../../apps/server/src/clock';
 import { hashToken, IDENTITY_COOKIE, issueToken } from '../../apps/server/src/identity';
@@ -195,14 +197,24 @@ describe('20 alternating crossings of one interior cell border at the WebSocket'
     });
     const from = sim!.now;
     const before = total(bot);
+    const mover = sim!.fx.app.room.awakeById.get(bot.characterId)!;
+    const columns: number[] = [];
     for (let i = 0; i < 20; i++) {
-      bot.moveTo(i % 2 === 0 ? 576.1 : 575.9, CENTRE, 0);
+      const target = i % 2 === 0 ? 576.1 : 575.9;
+      bot.moveTo(target, CENTRE, 0);
       await sim!.run(200);
+      const { x, z } = mover.validator.authority;
+      expect(x).toBe(quantise(target));
+      columns.push(cellOf(x, z) & 15);
     }
+    // Twenty accepted transitions across the border, not one: the byte total is only a ceiling.
+    expect(columns).toEqual(Array.from({ length: 20 }, (_, i) => 9 - (i % 2)));
     await sim!.run(1000);
     const t = bot.meter.tally(from, from + 21_000);
     expect(bot.corrects).toEqual([]);
     expect(t.down.byType).toEqual({ CELL: 5 });
+    expect(total(bot) - before).toBe(3144);
+    expect(CROSSINGS).toEqual({ calculated: 3175, budget: 3175 });
     expect(total(bot) - before).toBe(MEASURED_WS.crossings);
     expect(bandFailures('crossings', total(bot) - before, CROSSINGS)).toEqual([]);
   });
