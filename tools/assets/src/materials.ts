@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { GltfJson } from './gltfJson';
 
 export const MAP_SLOTS = ['baseColor', 'normal', 'orm', 'tintMask'] as const;
 export type MapSlot = (typeof MAP_SLOTS)[number];
@@ -86,6 +87,25 @@ export function checkMaterialSlots(file: MaterialsFile): string[] {
     }
     if (spec.tinted && !spec.tintMask) {
       findings.push(`material "${name}" is tinted but declares no tintMask map`);
+    }
+  }
+  return findings;
+}
+
+/**
+ * G8 (bindings): every primitive names a material that exists. A primitive without one is drawn
+ * with the default white material and is invisible to the map and density gates.
+ */
+export function checkMaterialBindings(json: GltfJson): string[] {
+  const findings: string[] = [];
+  const materials = json.materials ?? [];
+  for (const [meshIndex, mesh] of (json.meshes ?? []).entries()) {
+    for (const [index, primitive] of mesh.primitives.entries()) {
+      const where = `mesh "${mesh.name ?? meshIndex}" primitive ${index}`;
+      if (primitive.material === undefined) findings.push(`${where} has no material`);
+      else if (!materials[primitive.material]) {
+        findings.push(`${where} uses material ${primitive.material}, which does not exist`);
+      }
     }
   }
   return findings;

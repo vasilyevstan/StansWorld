@@ -3,13 +3,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type PackChecks, checkRuntimeAssets } from './check';
-import { type BuildRecord, MANIFEST_NAME, parseManifest, serialiseManifest } from './manifest';
+import {
+  type BuildRecord,
+  MANIFEST_NAME,
+  type Manifest,
+  parseManifest,
+  serialiseManifest,
+} from './manifest';
 import { sha256Hex } from './maps';
 import {
   type TestPack,
   commitPack,
   makeCheckablePack,
   savePack,
+  setVertexCount,
   testRecord,
   tinyChecks,
 } from './packTesting';
@@ -129,9 +136,7 @@ describe('assets:check on a runtime folder', () => {
       ],
       [
         'G2: a LOD over its triangle budget',
-        (pack) => {
-          pack.json.accessors![0].count = 13_000 * 3;
-        },
+        (pack) => setVertexCount(pack, 13_000 * 3),
         /characters\/test\.gltf: lod0: 13000 triangles exceed the budget of 12000/,
       ],
       [
@@ -229,6 +234,144 @@ describe('assets:check on a runtime folder', () => {
       expect((await run()).findings).toContainEqual(
         `${pack.gltf}: texture ${pack.textures.orm} has no entry in the manifest`,
       );
+    });
+  });
+
+  describe('damage whose hashes were brought up to date, so only the gate of its own kind can notice', () => {
+    /** Changes the pack or its manifest, then rewrites the manifest's hashes of the files that changed. */
+    async function rehashed(change: (pack: TestPack, manifest: Manifest) => Promise<void> | void) {
+      const pack = await built();
+      const manifest = parseManifest(await readFile(path.join(root, MANIFEST_NAME), 'utf8'));
+      await change(pack, manifest);
+      await savePack(pack);
+      for (const file of [pack.gltf, 'characters/test.bin']) {
+        const bytes = await readFile(path.join(root, file));
+        manifest.files[file] = { bytes: bytes.length, sha256: sha256Hex(bytes) };
+      }
+      await writeFile(path.join(root, MANIFEST_NAME), serialiseManifest(manifest));
+      return pack;
+    }
+    const recordedDensity = (manifest: Manifest) => manifest.packs['characters/test.gltf'].density;
+
+    it('accepts a change that leaves the pack whole (the control for the cases below)', async () => {
+      await rehashed(() => undefined);
+      expect(await run()).toEqual({ findings: [] });
+    });
+
+    it.each<[string, (pack: TestPack, manifest: Manifest) => Promise<void> | void, RegExp[]]>([
+      [
+        'G11: a one-byte .bin',
+        () => writeFile(path.join(root, 'characters/test.bin'), new Uint8Array(1)),
+        [
+          /characters\/test\.gltf: buffer file characters\/test\.bin has 1 bytes, but buffer 0 declares 3600/,
+        ],
+      ],
+      [
+        'G11: a glTF without an asset',
+        (pack) => {
+          delete pack.json.asset;
+        },
+        [/^characters\/test\.gltf: asset\.version must be "2\.0"$/],
+      ],
+      [
+        'G11: a buffer view over a buffer that does not exist',
+        (pack) => {
+          pack.json.bufferViews![0].buffer = 7;
+        },
+        [/^characters\/test\.gltf: buffer view 0: buffer 7 does not exist$/],
+      ],
+      [
+        'G11: a texture over an image that does not exist',
+        (pack) => {
+          pack.json.textures![0].extensions = { KHR_texture_basisu: { source: 9 } };
+        },
+        [/^characters\/test\.gltf: texture 0: image 9 does not exist$/],
+      ],
+      [
+        'G11: a glTF whose root is not an object',
+        (pack) => {
+          pack.json = null as unknown as TestPack['json'];
+        },
+        [/^characters\/test\.gltf: is not glTF JSON/],
+      ],
+      [
+        'G8: no material on any primitive',
+        (pack) => {
+          delete pack.json.meshes![0].primitives[0].material;
+        },
+        [
+          /characters\/test\.gltf: mesh "0" primitive 0 has no material/,
+          /"body_lod0" material "mat_body": the pack has 0 primitives and the manifest records 1 density measurement/,
+        ],
+      ],
+      [
+        'G9: every density measurement removed from the manifest',
+        (_pack, manifest) => {
+          recordedDensity(manifest).length = 0;
+        },
+        [
+          /"body_lod0" material "mat_body": the pack has 1 primitive and the manifest records 0 density measurements/,
+          /no texel density was measured for materials matching \/\^mat_body\$\/ in lod0 \(the minimum is 50 px\/m\)/,
+        ],
+      ],
+      [
+        'G9: a measurement for a node the pack does not have',
+        (_pack, manifest) => {
+          recordedDensity(manifest).push({
+            node: 'ghost_lod0',
+            band: 'lod0',
+            material: 'mat_body',
+            pxPerMetre: 99,
+            triangles: 5,
+          });
+        },
+        [
+          /"ghost_lod0" material "mat_body": the pack has 0 primitives and the manifest records 1 density measurement/,
+        ],
+      ],
+      [
+        'G8: the normal map also read as the ORM map through a second image entry',
+        (pack) => {
+          pack.json.images![1].uri = pack.json.images![2].uri;
+        },
+        [
+          /its manifest entry lists tex\/[0-9a-f]{16}\.ktx2, which the pack does not use/,
+          /is recorded as a orm map but the pack uses it as normal and orm/,
+        ],
+      ],
+      [
+        'the recorded width of a texture',
+        (pack, manifest) => {
+          manifest.textures[pack.textures.baseColor].width = 4096;
+        },
+        [
+          /the manifest records tex\/[0-9a-f]{16}\.ktx2 as 4096x16, 5 mip levels, etc1s but the file is 16x16, 5 mip levels, etc1s/,
+        ],
+      ],
+      [
+        'the recorded level count of a texture',
+        (pack, manifest) => {
+          manifest.textures[pack.textures.normal].levels = 12;
+        },
+        [
+          /the manifest records tex\/[0-9a-f]{16}\.ktx2 as 16x16, 12 mip levels, uastc but the file is 16x16, 5 mip levels, uastc/,
+        ],
+      ],
+      [
+        'the recorded compression model of a texture',
+        (pack, manifest) => {
+          manifest.textures[pack.textures.orm].model = 'uastc';
+        },
+        [
+          /the manifest records tex\/[0-9a-f]{16}\.ktx2 as 16x16, 5 mip levels, uastc but the file is 16x16, 5 mip levels, etc1s/,
+        ],
+      ],
+    ])('notices %s', async (_name, change, expected) => {
+      await rehashed(change);
+      const { findings } = await run();
+      expect(findings).toHaveLength(expected.length);
+      for (const pattern of expected)
+        expect(findings).toContainEqual(expect.stringMatching(pattern));
     });
   });
 

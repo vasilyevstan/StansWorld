@@ -11,6 +11,7 @@ import {
   read,
 } from 'ktx-parse';
 import type { GltfJson, GltfTextureInfo } from './gltfJson';
+import { checkGltfShape, isEntry } from './gltfShape';
 import { sha256Hex } from './maps';
 import type { MapSlot } from './materials';
 
@@ -78,7 +79,9 @@ export function inspectKtx2(bytes: Uint8Array): { info: KtxInfo | null; findings
   else
     findings.push(`has transfer function ${descriptor?.transferFunction}, expected sRGB or linear`);
 
-  if (width % 4 !== 0 || height % 4 !== 0) {
+  if (width < 1 || height < 1) {
+    findings.push(`is ${width}x${height}; both sides must be above zero`);
+  } else if (width % 4 !== 0 || height % 4 !== 0) {
     findings.push(`is ${width}x${height}; both sides must be a multiple of 4`);
   }
   if (container.faceCount !== 1 || container.layerCount > 0 || container.pixelDepth > 0) {
@@ -86,12 +89,14 @@ export function inspectKtx2(bytes: Uint8Array): { info: KtxInfo | null; findings
   }
   // ktx-parse stores as many levels as the header says (at least one), so the header is the count.
   const expected = Math.floor(Math.log2(Math.max(width, height))) + 1;
-  if (container.levelCount !== expected) {
+  if (width >= 1 && height >= 1 && container.levelCount !== expected) {
     findings.push(
       `has ${container.levels.length} mip levels (header says ${container.levelCount}), ` +
         `expected the complete chain of ${expected}`,
     );
   }
+  const empty = container.levels.findIndex((level) => level.levelData.byteLength === 0);
+  if (empty >= 0) findings.push(`has no data in mip level ${empty}`);
   const info =
     model && transfer ? { width, height, levels: container.levels.length, model, transfer } : null;
   return { info, findings };
@@ -147,6 +152,8 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
   const textures = new Map<string, KtxInfo>();
   const uses = new Map<string, Set<TextureUse>>();
   const fail = (message: string) => findings.push(`${gltfPath}: ${message}`);
+  let parsed: unknown;
+  // Null until the file is known to have the shape every later check reads.
   let json: GltfJson | null = null;
   const done = (): PackCheck => ({ findings, files: [...files], textures, uses, json });
 
@@ -156,11 +163,20 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
     return done();
   }
   try {
-    json = JSON.parse(new TextDecoder().decode(source)) as GltfJson;
+    parsed = JSON.parse(new TextDecoder().decode(source));
   } catch {
+    parsed = undefined;
+  }
+  if (!isEntry(parsed)) {
     fail('is not glTF JSON (runtime packs are .gltf files, not .glb)');
     return done();
   }
+  const malformed = checkGltfShape(parsed);
+  if (malformed.length > 0) {
+    for (const message of malformed) fail(message);
+    return done();
+  }
+  json = parsed as GltfJson;
 
   for (const extension of REQUIRED_EXTENSIONS) {
     if (!json.extensionsUsed?.includes(extension)) fail(`${extension} is not in extensionsUsed`);
@@ -190,7 +206,13 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
       continue;
     }
     files.add(file);
-    if (!(await readFile(file))) fail(`buffer file ${file} is missing`);
+    const data = await readFile(file);
+    if (!data) fail(`buffer file ${file} is missing`);
+    else if (data.byteLength < (buffer.byteLength ?? 0)) {
+      fail(
+        `buffer file ${file} has ${data.byteLength} bytes, but buffer ${index} declares ${buffer.byteLength}`,
+      );
+    }
   }
   // The fallback has no data, so every view over it must be compressed, and the compressed bytes
   // must come from a stored buffer.
@@ -226,6 +248,8 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
     imageUsage.set(image, merged);
   }
 
+  // Two images can name one file: it is inspected once and judged on everything that uses it.
+  const inspectedFiles = new Map<string, KtxInfo | null>();
   for (const [index, image] of (json.images ?? []).entries()) {
     if (!usedImages.has(index)) fail(`image ${index} is not used by any texture`);
     if (image.bufferView !== undefined || image.uri === undefined) {
@@ -241,25 +265,33 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
       fail(`image ${index} has mime type ${image.mimeType}, expected image/ktx2`);
     }
     files.add(file);
-    const data = await readFile(file);
-    if (!data) {
-      fail(`texture file ${file} is missing`);
-      continue;
+    if (!inspectedFiles.has(file)) {
+      const data = await readFile(file);
+      if (!data) {
+        fail(`texture file ${file} is missing`);
+        inspectedFiles.set(file, null);
+      } else {
+        if (sha256Hex(data).slice(0, 16) !== path.posix.basename(file, '.ktx2')) {
+          fail(`${file} does not match its content hash`);
+        }
+        const inspected = inspectKtx2(data);
+        for (const message of inspected.findings) fail(`${file} ${message}`);
+        inspectedFiles.set(file, inspected.info);
+      }
     }
-    if (sha256Hex(data).slice(0, 16) !== path.posix.basename(file, '.ktx2')) {
-      fail(`${file} does not match its content hash`);
-    }
-    const inspected = inspectKtx2(data);
-    for (const message of inspected.findings) fail(`${file} ${message}`);
-    if (!inspected.info) continue;
-    textures.set(file, inspected.info);
-    const wanted = imageUsage.get(index) ?? new Set<TextureUse>();
-    uses.set(file, wanted);
-    const transfers = new Set([...wanted].map((use) => TRANSFER_OF_USE[use]));
+    const info = inspectedFiles.get(file);
+    if (!info) continue;
+    textures.set(file, info);
+    const merged = uses.get(file) ?? new Set<TextureUse>();
+    imageUsage.get(index)?.forEach((use) => merged.add(use));
+    uses.set(file, merged);
+  }
+  for (const [file, info] of textures) {
+    const transfers = new Set([...(uses.get(file) ?? [])].map((use) => TRANSFER_OF_USE[use]));
     if (transfers.size > 1) {
       fail(`${file} is used both as a colour texture and as a data texture`);
-    } else if (transfers.size === 1 && !transfers.has(inspected.info.transfer)) {
-      fail(`${file} is stored as ${inspected.info.transfer} but used as ${[...transfers][0]}`);
+    } else if (transfers.size === 1 && !transfers.has(info.transfer)) {
+      fail(`${file} is stored as ${info.transfer} but used as ${[...transfers][0]}`);
     }
   }
   return done();

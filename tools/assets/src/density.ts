@@ -1,4 +1,5 @@
 import type { Document, Primitive } from '@gltf-transform/core';
+import { type GltfJson, nodesOf } from './gltfJson';
 import { type LodBand, bandOfNode } from './lod';
 
 export interface TextureSize {
@@ -118,6 +119,72 @@ export function judgeDensity(
             `below the ${min} px/m minimum for ${measured.band}`,
         );
       }
+    }
+  }
+  return findings;
+}
+
+/**
+ * A rule that matches nothing judges nothing: without this, a pack that lost every measurement, or
+ * a band no primitive is in, passes {@link judgeDensity}. Run it once the measurements could be made.
+ */
+export function checkDensityCoverage(
+  measurements: readonly DensityMeasurement[],
+  rules: readonly DensityRule[],
+): string[] {
+  const findings: string[] = [];
+  for (const rule of rules) {
+    for (const [band, min] of Object.entries(rule.min)) {
+      const seen = measurements.some(
+        (measured) => measured.band === band && rule.material.test(measured.material),
+      );
+      if (min !== undefined && !seen) {
+        findings.push(
+          `no texel density was measured for materials matching ${rule.material} in ${band} ` +
+            `(the minimum is ${min} px/m)`,
+        );
+      }
+    }
+  }
+  return findings;
+}
+
+/**
+ * The recorded measurements must describe the pack: one per primitive, by node and material name.
+ * A manifest edited to hold fewer, more or other measurements than the pack has surfaces fails.
+ */
+export function reconcileDensity(
+  json: GltfJson,
+  measurements: readonly DensityMeasurement[],
+): string[] {
+  const key = (node: string, material: string) => JSON.stringify([node, material]);
+  const primitives = new Map<string, number>();
+  for (const node of nodesOf(json)) {
+    if (node.mesh === undefined) continue;
+    for (const primitive of json.meshes?.[node.mesh]?.primitives ?? []) {
+      const material =
+        primitive.material === undefined ? undefined : json.materials?.[primitive.material]?.name;
+      // A primitive without a material or a material name is reported by its own gate.
+      if (!material) continue;
+      const at = key(node.name ?? '', material);
+      primitives.set(at, (primitives.get(at) ?? 0) + 1);
+    }
+  }
+  const recorded = new Map<string, number>();
+  for (const measured of measurements) {
+    const at = key(measured.node, measured.material);
+    recorded.set(at, (recorded.get(at) ?? 0) + 1);
+  }
+  const findings: string[] = [];
+  for (const at of new Set([...primitives.keys(), ...recorded.keys()])) {
+    const [node, material] = JSON.parse(at) as [string, string];
+    const have = primitives.get(at) ?? 0;
+    const said = recorded.get(at) ?? 0;
+    if (have !== said) {
+      findings.push(
+        `"${node}" material "${material}": the pack has ${have} primitive${have === 1 ? '' : 's'} ` +
+          `and the manifest records ${said} density measurement${said === 1 ? '' : 's'}`,
+      );
     }
   }
   return findings;

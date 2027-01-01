@@ -476,7 +476,7 @@ describe('verifyFiles (the hash chain)', () => {
     const { manifest } = await committed();
     await truncate(path.join(root, 'characters/test.bin'), 10);
     expect(await verifyFiles(root, manifest)).toEqual([
-      'characters/test.bin is 10 bytes, the manifest says 64',
+      'characters/test.bin is 10 bytes, the manifest says 3600',
       'characters/test.bin does not match its manifest hash',
     ]);
   });
@@ -485,7 +485,7 @@ describe('verifyFiles (the hash chain)', () => {
     const { manifest } = await committed();
     await appendFile(path.join(root, 'characters/test.bin'), 'x');
     expect(await verifyFiles(root, manifest)).toEqual([
-      'characters/test.bin is 65 bytes, the manifest says 64',
+      'characters/test.bin is 3601 bytes, the manifest says 3600',
       'characters/test.bin does not match its manifest hash',
     ]);
   });

@@ -49,6 +49,8 @@ export interface KtxOptions {
   depth?: number;
   /** Changes the bytes without changing the structure, so two textures do not collide. */
   salt?: number;
+  /** Mip levels whose stored data is empty. */
+  emptyLevels?: number[];
 }
 
 /** A structurally valid KTX2 file without real pixel data: the gates read headers, not pixels. */
@@ -66,7 +68,9 @@ export function syntheticKtx2(options: KtxOptions = {}): Uint8Array {
   container.faceCount = options.faces ?? 1;
   container.levelCount = options.headerLevels ?? levels;
   container.levels = Array.from({ length: levels }, (_, level) => ({
-    levelData: new Uint8Array(16).fill(salt + level),
+    levelData: options.emptyLevels?.includes(level)
+      ? new Uint8Array(0)
+      : new Uint8Array(16).fill(salt + level),
     uncompressedByteLength: model === 'uastc' ? 16 : 0,
   }));
   const descriptor = container.dataFormatDescriptor[0];
@@ -121,6 +125,12 @@ export interface TestPack {
   textures: Record<MapSlot, string>;
 }
 
+/** Vertices of the one accessor every pack has, and the .bin that holds them (3 x float). */
+const VERTEX_BYTES = 12;
+const STARTING_VERTICES = 3;
+
+const binName = (gltf: string) => `${path.posix.basename(gltf, '.gltf')}.bin`;
+
 /** Write a valid pack (four textures, one material using all of them) under `root`. */
 export async function makePack(
   root: string,
@@ -136,15 +146,27 @@ export async function makePack(
   }
   const folder = path.posix.dirname(gltf);
   const up = path.posix.relative(folder, 'tex');
-  const bin = `${path.posix.basename(gltf, '.gltf')}.bin`;
+  const bin = binName(gltf);
+  const binBytes = 64;
   await mkdir(path.join(root, folder), { recursive: true });
-  await writeFile(path.join(root, folder, bin), new Uint8Array(64));
+  await writeFile(path.join(root, folder, bin), new Uint8Array(binBytes));
   const json: GltfJson = {
+    asset: { version: '2.0' },
     extensionsUsed: ['EXT_meshopt_compression', 'KHR_texture_basisu', 'STANSWORLD_tint_mask'],
     extensionsRequired: ['EXT_meshopt_compression', 'KHR_texture_basisu'],
-    buffers: [{ uri: bin }],
-    bufferViews: [{ buffer: 0, extensions: { EXT_meshopt_compression: { buffer: 0 } } }],
-    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    buffers: [{ uri: bin, byteLength: binBytes }],
+    bufferViews: [
+      {
+        buffer: 0,
+        byteOffset: 0,
+        byteLength: binBytes,
+        extensions: {
+          EXT_meshopt_compression: { buffer: 0, byteOffset: 0, byteLength: binBytes },
+        },
+      },
+    ],
+    accessors: [{ bufferView: 0, componentType: 5126, type: 'VEC3', count: STARTING_VERTICES }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
     images: SLOT_ORDER.map((slot) => ({
       uri: `${up}/${path.posix.basename(textures[slot])}`,
       mimeType: 'image/ktx2',
@@ -193,6 +215,18 @@ export const tinyChecks: PackChecks = {
   density: [{ material: /^mat_body$/, min: { lod0: 50 } }],
 };
 
+/** Give the pack `count` vertices: the accessor, the view over it and the .bin all grow to hold them. */
+export async function setVertexCount(pack: TestPack, count: number): Promise<void> {
+  const bytes = count * VERTEX_BYTES;
+  const bin = path.join(pack.root, path.posix.dirname(pack.gltf), binName(pack.gltf));
+  await writeFile(bin, new Uint8Array(bytes));
+  pack.json.accessors![0].count = count;
+  pack.json.buffers![0].byteLength = bytes;
+  const view = pack.json.bufferViews![0];
+  view.byteLength = bytes;
+  view.extensions = { EXT_meshopt_compression: { buffer: 0, byteOffset: 0, byteLength: bytes } };
+}
+
 /** A `makePack` pack whose glTF also has the nodes, skin and 100 triangles that {@link tinyChecks} wants. */
 export async function makeCheckablePack(
   root: string,
@@ -210,9 +244,13 @@ export async function makeCheckablePack(
       { name: 'body_lod0', mesh: 0, skin: 0 },
     ],
     skins: [{ joints: [1] }],
-    meshes: [{ primitives: [{ attributes: { POSITION: 0, JOINTS_0: 0, WEIGHTS_0: 0 } }] }],
-    accessors: [{ count: 300 }],
+    meshes: [
+      {
+        primitives: [{ attributes: { POSITION: 0, JOINTS_0: 0, WEIGHTS_0: 0 }, material: 0 }],
+      },
+    ],
   });
+  await setVertexCount(pack, 300);
   await savePack(pack);
   return pack;
 }

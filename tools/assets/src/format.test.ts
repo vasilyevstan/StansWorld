@@ -135,6 +135,22 @@ describe('G11 KTX2 files', () => {
       'has 1 mip levels (header says 0), expected the complete chain of 5',
     ]);
   });
+
+  it.each([
+    ['a height of zero (a 1D texture)', { width: 16, height: 0 }, 'is 16x0'],
+    ['a width of zero', { width: 0, height: 16 }, 'is 0x16'],
+    ['both sides zero', { width: 0, height: 0, levels: 1 }, 'is 0x0'],
+  ])('fails %s, and does not judge a mip chain it cannot have', (_name, options, size) => {
+    expect(inspectKtx2(syntheticKtx2(options)).findings).toEqual([
+      `${size}; both sides must be above zero`,
+    ]);
+  });
+
+  it.each([0, 2, 4])('fails a file whose mip level %i holds no data', (level) => {
+    expect(inspectKtx2(syntheticKtx2({ emptyLevels: [level] })).findings).toEqual([
+      `has no data in mip level ${level}`,
+    ]);
+  });
 });
 
 describe('G11 runtime packs', () => {
@@ -182,7 +198,7 @@ describe('G11 runtime packs', () => {
 
   it('fails a pack that declares meshopt but compresses nothing', async () => {
     const pack = await makePack(root);
-    pack.json.bufferViews = [{ buffer: 0 }];
+    pack.json.bufferViews = [{ buffer: 0, byteLength: 64 }];
     await savePack(pack);
     expect((await check(pack)).findings).toEqual([
       'characters/test.gltf: declares EXT_meshopt_compression but no buffer view is compressed',
@@ -204,7 +220,7 @@ describe('G11 runtime packs', () => {
 
   it('fails a buffer without a file (a GLB-style embedded buffer)', async () => {
     const pack = await makePack(root);
-    pack.json.buffers = [{}];
+    pack.json.buffers = [{ byteLength: 64 }];
     await savePack(pack);
     expect((await check(pack)).findings).toEqual([
       'characters/test.gltf: buffer 0 must be an external .bin next to the .gltf (uri: undefined)',
@@ -213,8 +229,8 @@ describe('G11 runtime packs', () => {
 
   it('fails a buffer that is not a .bin file, even when the file exists', async () => {
     const pack = await makePack(root);
-    await writeFile(path.join(root, 'characters/test.dat'), new Uint8Array(8));
-    pack.json.buffers = [{ uri: 'test.dat' }];
+    await writeFile(path.join(root, 'characters/test.dat'), new Uint8Array(64));
+    pack.json.buffers = [{ uri: 'test.dat', byteLength: 64 }];
     await savePack(pack);
     expect((await check(pack)).findings).toEqual([
       'characters/test.gltf: buffer 0 must be an external .bin next to the .gltf (uri: test.dat)',
@@ -223,7 +239,7 @@ describe('G11 runtime packs', () => {
 
   it('fails a buffer file that is missing', async () => {
     const pack = await makePack(root);
-    pack.json.buffers = [{ uri: 'missing.bin' }];
+    pack.json.buffers = [{ uri: 'missing.bin', byteLength: 64 }];
     await savePack(pack);
     expect((await check(pack)).findings).toEqual([
       'characters/test.gltf: buffer file characters/missing.bin is missing',
@@ -233,20 +249,26 @@ describe('G11 runtime packs', () => {
   it('does not ask a pack without meshes for a compressed buffer view (false-positive control)', async () => {
     const pack = await makePack(root);
     pack.json.meshes = [];
+    pack.json.accessors = [];
     pack.json.bufferViews = [];
     await savePack(pack);
     expect((await check(pack)).findings).toEqual([]);
   });
 
   describe('the meshopt fallback buffer', () => {
-    const fallback = { extensions: { EXT_meshopt_compression: { fallback: true } } };
+    const fallback = {
+      byteLength: 64,
+      extensions: { EXT_meshopt_compression: { fallback: true } },
+    };
+    const compressed = { buffer: 0, byteOffset: 0, byteLength: 64 };
 
     it('is allowed: it is never stored and only compressed views read it', async () => {
       const pack = await makePack(root);
       pack.json.buffers!.push(fallback);
       pack.json.bufferViews!.push({
         buffer: 1,
-        extensions: { EXT_meshopt_compression: { buffer: 0 } },
+        byteLength: 64,
+        extensions: { EXT_meshopt_compression: compressed },
       });
       await savePack(pack);
       expect((await check(pack)).findings).toEqual([]);
@@ -254,7 +276,10 @@ describe('G11 runtime packs', () => {
 
     it('is not an excuse for a buffer that merely has no file', async () => {
       const pack = await makePack(root);
-      pack.json.buffers!.push({ extensions: { EXT_meshopt_compression: { fallback: false } } });
+      pack.json.buffers!.push({
+        byteLength: 64,
+        extensions: { EXT_meshopt_compression: { fallback: false } },
+      });
       await savePack(pack);
       expect((await check(pack)).findings).toEqual([
         'characters/test.gltf: buffer 1 must be an external .bin next to the .gltf (uri: undefined)',
@@ -273,7 +298,7 @@ describe('G11 runtime packs', () => {
     it('fails a view over it that is not compressed (its bytes do not exist)', async () => {
       const pack = await makePack(root);
       pack.json.buffers!.push(fallback);
-      pack.json.bufferViews!.push({ buffer: 1 });
+      pack.json.bufferViews!.push({ buffer: 1, byteLength: 64 });
       await savePack(pack);
       expect((await check(pack)).findings).toEqual([
         'characters/test.gltf: buffer view 1 reads the meshopt fallback buffer but is not compressed',
@@ -283,7 +308,9 @@ describe('G11 runtime packs', () => {
     it('fails compressed data that is taken from it', async () => {
       const pack = await makePack(root);
       pack.json.buffers!.push(fallback);
-      pack.json.bufferViews![0].extensions = { EXT_meshopt_compression: { buffer: 1 } };
+      pack.json.bufferViews![0].extensions = {
+        EXT_meshopt_compression: { ...compressed, buffer: 1 },
+      };
       await savePack(pack);
       expect((await check(pack)).findings).toEqual([
         'characters/test.gltf: buffer view 0 takes its compressed data from the fallback buffer, which is not stored',
@@ -300,7 +327,7 @@ describe('G11 runtime packs', () => {
     ['a backslash path', '..\\test.bin'],
   ])('fails a buffer URI that is %s', async (_name, uri) => {
     const pack = await makePack(root);
-    pack.json.buffers = [{ uri }];
+    pack.json.buffers = [{ uri, byteLength: 64 }];
     await savePack(pack);
     const { findings } = await check(pack);
     expect(findings).toHaveLength(1);
@@ -402,6 +429,142 @@ describe('G11 runtime packs', () => {
     const { findings } = await check(pack);
     expect(findings).toContain(
       `characters/test.gltf: ${pack.textures.baseColor} is used both as a colour texture and as a data texture`,
+    );
+  });
+
+  describe('a file that two image entries name', () => {
+    it('keeps every use of it, not the last one (the normal map reads the ORM file)', async () => {
+      const pack = await makePack(root);
+      pack.json.images![1].uri = pack.json.images![2].uri;
+      await savePack(pack);
+      const result = await check(pack);
+      expect(result.findings).toEqual([]);
+      expect(result.uses.get(pack.textures.orm)).toEqual(new Set(['normal', 'orm']));
+      expect(result.files).not.toContain(pack.textures.normal);
+    });
+
+    it('fails it as both a colour and a data texture, whichever entry comes last', async () => {
+      const pack = await makePack(root);
+      pack.json.images![1].uri = pack.json.images![0].uri;
+      await savePack(pack);
+      expect((await check(pack)).findings).toEqual([
+        `characters/test.gltf: ${pack.textures.baseColor} is used both as a colour texture and as a data texture`,
+      ]);
+    });
+
+    it('inspects it once: a broken file is reported once, not once per entry', async () => {
+      const pack = await makePack(root);
+      const name = await replaceTexture(pack, 1, syntheticKtx2({ ...SLOT_KTX.normal, levels: 2 }));
+      pack.json.images![2].uri = `../${name}`;
+      await savePack(pack);
+      expect((await check(pack)).findings).toEqual([
+        `characters/test.gltf: ${name} has 2 mip levels (header says 2), expected the complete chain of 5`,
+      ]);
+    });
+  });
+
+  it('fails an image that has both a uri and a buffer view: it is embedded', async () => {
+    const pack = await makePack(root);
+    pack.json.images![0] = { ...pack.json.images![0], bufferView: 0 };
+    await savePack(pack);
+    expect((await check(pack)).findings).toEqual([
+      'characters/test.gltf: image 0 is embedded; only external .ktx2 files are allowed',
+    ]);
+  });
+
+  it('fails a fallback source at index zero, which is an image like any other', async () => {
+    const pack = await makePack(root);
+    pack.json.textures![1].source = 0;
+    await savePack(pack);
+    expect((await check(pack)).findings).toEqual([
+      'characters/test.gltf: texture 1 has a fallback image; only KHR_texture_basisu images are allowed',
+    ]);
+  });
+
+  describe('a file that does not have the shape of glTF', () => {
+    it('is reported with what is wrong, and nothing else is judged of it', async () => {
+      const pack = await makePack(root);
+      pack.json.bufferViews![0].buffer = 7;
+      await savePack(pack);
+      const result = await check(pack);
+      expect(result.findings).toEqual([
+        'characters/test.gltf: buffer view 0: buffer 7 does not exist',
+      ]);
+      expect(result.json).toBeNull();
+      expect(result.files).toEqual(['characters/test.gltf']);
+    });
+
+    it.each([
+      ['null', 'null'],
+      ['an array', '[]'],
+      ['a number', '5'],
+    ])('fails a root that is %s instead of crashing', async (_name, text) => {
+      const pack = await makePack(root);
+      await writeFile(path.join(root, pack.gltf), text);
+      const result = await check(pack);
+      expect(result.findings).toEqual([
+        'characters/test.gltf: is not glTF JSON (runtime packs are .gltf files, not .glb)',
+      ]);
+      expect(result.json).toBeNull();
+    });
+
+    it('fails a file without an asset version', async () => {
+      const pack = await makePack(root);
+      delete pack.json.asset;
+      await savePack(pack);
+      expect((await check(pack)).findings).toEqual([
+        'characters/test.gltf: asset.version must be "2.0"',
+      ]);
+    });
+
+    it('fails a texture over an image that does not exist', async () => {
+      const pack = await makePack(root);
+      pack.json.textures![0].extensions = { KHR_texture_basisu: { source: 9 } };
+      await savePack(pack);
+      expect((await check(pack)).findings).toEqual([
+        'characters/test.gltf: texture 0: image 9 does not exist',
+      ]);
+    });
+
+    it.each([
+      ['a URI that is a number', 'buffers', 0, 7],
+      [
+        'an extension list that is not a list',
+        'extensionsUsed',
+        undefined,
+        'EXT_meshopt_compression',
+      ],
+    ])('fails %s instead of crashing on it', async (_name, key, index, value) => {
+      const pack = await makePack(root);
+      const table = pack.json as unknown as Record<string, unknown>;
+      if (index === undefined) table[key] = value;
+      else (table[key] as Record<string, unknown>[])[index].uri = value;
+      await savePack(pack);
+      const { findings } = await check(pack);
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatch(/must be (text|a list of names)/);
+    });
+  });
+
+  describe('a buffer file against the length its glTF declares', () => {
+    it.each([
+      [1, 'has 1 bytes'],
+      [63, 'has 63 bytes'],
+    ])('fails a file of %i bytes when the buffer declares 64', async (size, has) => {
+      const pack = await makePack(root);
+      await writeFile(path.join(root, 'characters/test.bin'), new Uint8Array(size));
+      expect((await check(pack)).findings).toEqual([
+        `characters/test.gltf: buffer file characters/test.bin ${has}, but buffer 0 declares 64`,
+      ]);
+    });
+
+    it.each([64, 65, 4096])(
+      'accepts a file of %i bytes (as long as declared, or longer)',
+      async (size) => {
+        const pack = await makePack(root);
+        await writeFile(path.join(root, 'characters/test.bin'), new Uint8Array(size));
+        expect((await check(pack)).findings).toEqual([]);
+      },
     );
   });
 });

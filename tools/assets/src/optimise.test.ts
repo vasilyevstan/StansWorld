@@ -598,6 +598,27 @@ describe('optimise: what it refuses', () => {
     );
   });
 
+  it('a density rule for a band that no primitive is in, instead of passing without a measurement', async () => {
+    await refused(
+      {},
+      [
+        'no texel density was measured for materials matching /^mat_body$/ in lodH ' +
+          '(the minimum is 50 px/m)',
+      ],
+      { checks: { ...checks, density: [{ material: /^mat_body$/, min: { lod0: 50, lodH: 50 } }] } },
+    );
+  });
+
+  it('a primitive without a material, which no map or density gate would see', async () => {
+    const doc = exportedDocument();
+    const lod1 = doc
+      .getRoot()
+      .listMeshes()
+      .find((mesh) => mesh.getName() === 'body_lod1');
+    lod1?.listPrimitives()[0].setMaterial(null);
+    await refused({ doc }, ['mesh "body_lod1" primitive 0 has no material']);
+  });
+
   it('weights that do not add up to one', async () => {
     const doc = rigDocument({
       material: 'mat_body',

@@ -1,12 +1,13 @@
-import { type DensityRule, judgeDensity } from './density';
+import { type DensityRule, checkDensityCoverage, judgeDensity, reconcileDensity } from './density';
 import { diskReader, listFiles } from './files';
-import { type TextureUse, checkRuntimePack } from './format';
+import { type KtxInfo, type TextureUse, checkRuntimePack } from './format';
 import { type PartsConfig, checkParts } from './gates/parts';
 import { type RigContract, checkRigStructure } from './gates/rig';
 import { judgeTriangles, measureTriangles } from './gates/triangles';
 import type { GltfJson } from './gltfJson';
 import type { LodBand } from './lod';
 import { checkMapStats } from './maps';
+import { checkMaterialBindings } from './materials';
 import {
   MANIFEST_NAME,
   ManifestError,
@@ -30,24 +31,26 @@ export interface PackChecks {
   density: DensityRule[];
 }
 
-/** G3, G2 and the structural half of G5 on glTF JSON; the same function runs at build time and in CI. */
+/** G3, G2, G8 (bindings) and the structural half of G5 on glTF JSON; the same function runs at build time and in CI. */
 export function checkPackStructure(json: GltfJson, checks: PackChecks): string[] {
   const counts = measureTriangles(json, checks.composition, checks.bands);
   return [
     ...checkParts(json, checks.parts),
     ...judgeTriangles(counts, checks.bands),
+    ...checkMaterialBindings(json),
     ...checkRigStructure(json, checks.rig),
   ];
 }
 
 const useName = (uses: ReadonlySet<TextureUse>) => [...uses].sort().join(' and ') || 'nothing';
 
-/** The recorded G8 statistics and the manifest's slot for one texture, against what the pack does with it. */
+/** The recorded G8 statistics, slot and KTX2 facts of one texture, against what the pack and the file say. */
 function checkRecordedTexture(
   gltfPath: string,
   file: string,
   manifest: Manifest,
   uses: ReadonlySet<TextureUse>,
+  info: KtxInfo | undefined,
 ): string[] {
   const entry = manifest.textures[file];
   if (!entry) return [`${gltfPath}: texture ${file} has no entry in the manifest`];
@@ -56,6 +59,15 @@ function checkRecordedTexture(
     findings.push(
       `${gltfPath}: ${file} is recorded as a ${entry.slot} map but the pack uses it as ${useName(uses)}`,
     );
+  }
+  if (info) {
+    const recorded = `${entry.width}x${entry.height}, ${entry.levels} mip levels, ${entry.model}`;
+    const actual = `${info.width}x${info.height}, ${info.levels} mip levels, ${info.model}`;
+    if (recorded !== actual) {
+      findings.push(
+        `${gltfPath}: the manifest records ${file} as ${recorded} but the file is ${actual}`,
+      );
+    }
   }
   return findings;
 }
@@ -96,6 +108,9 @@ export async function checkRuntimeAssets(
   for (const [gltfPath, pack] of Object.entries(manifest.packs)) {
     const result = await checkRuntimePack(gltfPath, read);
     findings.push(...result.findings);
+    // A glTF that is missing, not JSON or malformed leaves the list of files it uses incomplete,
+    // so everything below would only repeat the failure already reported.
+    if (!result.json) continue;
     const listed = new Set(pack.files);
     for (const file of result.files) {
       if (!listed.has(file))
@@ -107,17 +122,21 @@ export async function checkRuntimeAssets(
       }
     }
     for (const [file, uses] of result.uses) {
-      findings.push(...checkRecordedTexture(gltfPath, file, manifest, uses));
+      findings.push(
+        ...checkRecordedTexture(gltfPath, file, manifest, uses, result.textures.get(file)),
+      );
     }
     const checks = await checksFor(pack.target);
     if (!checks) {
       findings.push(`${gltfPath}: no checks are defined for target "${pack.target}"`);
       continue;
     }
-    if (result.json) {
-      findings.push(...checkPackStructure(result.json, checks).map((m) => `${gltfPath}: ${m}`));
-    }
-    findings.push(...judgeDensity(pack.density, checks.density).map((m) => `${gltfPath}: ${m}`));
+    findings.push(
+      ...checkPackStructure(result.json, checks).map((m) => `${gltfPath}: ${m}`),
+      ...reconcileDensity(result.json, pack.density).map((m) => `${gltfPath}: ${m}`),
+      ...judgeDensity(pack.density, checks.density).map((m) => `${gltfPath}: ${m}`),
+      ...checkDensityCoverage(pack.density, checks.density).map((m) => `${gltfPath}: ${m}`),
+    );
   }
   return { findings };
 }

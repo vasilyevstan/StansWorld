@@ -10,19 +10,41 @@ export interface GltfNode {
   scale?: number[];
 }
 
+export interface GltfPrimitive {
+  attributes: Record<string, number>;
+  indices?: number;
+  material?: number;
+  mode?: number;
+}
+
+export interface GltfAccessor {
+  count: number;
+  bufferView?: number;
+  byteOffset?: number;
+  componentType?: number;
+  type?: string;
+}
+
 export interface GltfJson {
+  asset?: { version?: string };
   scenes?: { nodes?: number[] }[];
   nodes?: GltfNode[];
-  meshes?: {
-    name?: string;
-    primitives: { attributes: Record<string, number>; indices?: number; mode?: number }[];
-  }[];
-  accessors?: { count: number }[];
+  meshes?: { name?: string; primitives: GltfPrimitive[] }[];
+  accessors?: GltfAccessor[];
   skins?: { joints: number[]; inverseBindMatrices?: number }[];
-  animations?: { channels: { target: { node?: number; path: string } }[] }[];
+  animations?: {
+    samplers?: { input?: number; output?: number }[];
+    channels: { sampler?: number; target: { node?: number; path: string } }[];
+  }[];
   images?: { uri?: string; mimeType?: string; bufferView?: number }[];
-  buffers?: { uri?: string; extensions?: Record<string, unknown> }[];
-  bufferViews?: { buffer: number; extensions?: Record<string, unknown> }[];
+  buffers?: { uri?: string; byteLength?: number; extensions?: Record<string, unknown> }[];
+  bufferViews?: {
+    buffer: number;
+    byteOffset?: number;
+    byteLength?: number;
+    byteStride?: number;
+    extensions?: Record<string, unknown>;
+  }[];
   textures?: {
     source?: number;
     extensions?: { KHR_texture_basisu?: { source?: number } } & Record<string, unknown>;

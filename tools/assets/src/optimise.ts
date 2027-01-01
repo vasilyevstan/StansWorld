@@ -11,7 +11,13 @@ import { ALL_EXTENSIONS, KHRTextureBasisu } from '@gltf-transform/extensions';
 import { meshopt, prune } from '@gltf-transform/functions';
 import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer';
 import { type PackChecks, checkPackStructure } from './check';
-import { type DensityMeasurement, type TextureSize, judgeDensity, measureDensity } from './density';
+import {
+  type DensityMeasurement,
+  type TextureSize,
+  checkDensityCoverage,
+  judgeDensity,
+  measureDensity,
+} from './density';
 import { checkRigData } from './gates/rig';
 import { type GltfJson, findNodes, nodesOf, triangleCount } from './gltfJson';
 import type { BuildRecord } from './manifest';
@@ -183,6 +189,8 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
   findings.push(...judgeDensity(density, checks.density));
   const before = (await io.writeJSON(doc)).json as unknown as GltfJson;
   findings.push(...checkPackStructure(before, checks));
+  // A measurement that could not be made because of a failure above would only repeat that failure.
+  if (findings.length === 0) findings.push(...checkDensityCoverage(density, checks.density));
   const verticesBefore = vertexTotal(doc);
   const record: BuildRecord = { target: options.target, textures: {}, density };
   if (findings.length > 0) return { findings, gltf: gltfPath, record };

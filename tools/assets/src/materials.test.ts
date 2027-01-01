@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { GltfJson } from './gltfJson';
 import {
   MaterialsError,
   type MaterialsFile,
+  checkMaterialBindings,
   checkMaterialSlots,
   parseMaterials,
   resolveInside,
@@ -166,6 +168,49 @@ describe('G8 material slots', () => {
       'material "mat_a" declares no normal map',
       'material "mat_a" declares no orm map',
       'material "mat_a" is tinted but declares no tintMask map',
+    ]);
+  });
+});
+
+describe('G8 checkMaterialBindings', () => {
+  const primitive = (material?: number) => ({
+    attributes: { POSITION: 0 },
+    ...(material === undefined ? {} : { material }),
+  });
+
+  it('passes primitives that all name a material that exists (false-positive control)', () => {
+    const json: GltfJson = {
+      materials: [{ name: 'a' }, { name: 'b' }],
+      meshes: [{ primitives: [primitive(0), primitive(1)] }, { primitives: [primitive(1)] }],
+    };
+    expect(checkMaterialBindings(json)).toEqual([]);
+  });
+
+  it('passes a pack without meshes', () => {
+    expect(checkMaterialBindings({})).toEqual([]);
+  });
+
+  it('fails every primitive without a material, naming the mesh or its index', () => {
+    const json: GltfJson = {
+      materials: [{ name: 'a' }],
+      meshes: [
+        { name: 'body_lod0', primitives: [primitive(0), primitive()] },
+        { primitives: [primitive()] },
+      ],
+    };
+    expect(checkMaterialBindings(json)).toEqual([
+      'mesh "body_lod0" primitive 1 has no material',
+      'mesh "1" primitive 0 has no material',
+    ]);
+  });
+
+  it('fails a material that does not exist, and accepts material 0 (zero is a valid index)', () => {
+    const json: GltfJson = {
+      materials: [{ name: 'a' }],
+      meshes: [{ name: 'm', primitives: [primitive(0), primitive(1)] }],
+    };
+    expect(checkMaterialBindings(json)).toEqual([
+      'mesh "m" primitive 1 uses material 1, which does not exist',
     ]);
   });
 });

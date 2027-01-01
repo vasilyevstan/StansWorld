@@ -1,6 +1,14 @@
 import { Document, type Node } from '@gltf-transform/core';
 import { describe, expect, it } from 'vitest';
-import { type DensityRule, judgeDensity, measureDensity } from './density';
+import {
+  type DensityMeasurement,
+  type DensityRule,
+  checkDensityCoverage,
+  judgeDensity,
+  measureDensity,
+  reconcileDensity,
+} from './density';
+import type { GltfJson } from './gltfJson';
 
 const sizes = new Map([
   ['skin_face', { width: 2048, height: 2048 }],
@@ -205,5 +213,148 @@ describe('G9 judgeDensity', () => {
     expect(judgeDensity([hero], rules)).toEqual([
       '"body_lodH" material "skin_face": 512 px/m is below the 768 px/m minimum for lodH',
     ]);
+  });
+});
+
+const measured = (
+  node: string,
+  material: string,
+  band: DensityMeasurement['band'] = 'lod0',
+): DensityMeasurement => ({ node, band, material, pxPerMetre: 500, triangles: 10 });
+
+describe('G9 checkDensityCoverage', () => {
+  const rules: DensityRule[] = [
+    { material: /^skin_/, min: { lodH: 768, lod0: 384 } },
+    { material: /^cloth$/, min: { lod0: 256 } },
+  ];
+  const all = [
+    measured('body_lodH', 'skin_face', 'lodH'),
+    measured('body_lod0', 'skin_face'),
+    measured('top_lod0', 'cloth'),
+  ];
+
+  it('passes when every band of every rule has a measurement (false-positive control)', () => {
+    expect(checkDensityCoverage(all, rules)).toEqual([]);
+  });
+
+  it('fails a pack that lost every measurement, one finding per rule and band', () => {
+    expect(checkDensityCoverage([], rules)).toEqual([
+      'no texel density was measured for materials matching /^skin_/ in lodH (the minimum is 768 px/m)',
+      'no texel density was measured for materials matching /^skin_/ in lod0 (the minimum is 384 px/m)',
+      'no texel density was measured for materials matching /^cloth$/ in lod0 (the minimum is 256 px/m)',
+    ]);
+  });
+
+  it('names the band that has no measurement, and only that band', () => {
+    expect(checkDensityCoverage(all.slice(1), rules)).toEqual([
+      'no texel density was measured for materials matching /^skin_/ in lodH (the minimum is 768 px/m)',
+    ]);
+  });
+
+  it('does not count another material, another band, or a node outside the LOD naming', () => {
+    const others = [
+      measured('top_lod0', 'cloth'),
+      measured('body_lod1', 'skin_face', 'lod1'),
+      measured('lantern', 'skin_face', null),
+    ];
+    expect(checkDensityCoverage(others, rules)).toEqual([
+      'no texel density was measured for materials matching /^skin_/ in lodH (the minimum is 768 px/m)',
+      'no texel density was measured for materials matching /^skin_/ in lod0 (the minimum is 384 px/m)',
+    ]);
+  });
+
+  it('asks for nothing from a band without a minimum', () => {
+    expect(checkDensityCoverage([], [{ material: /^a/, min: { lod0: undefined } }])).toEqual([]);
+  });
+});
+
+describe('G9 reconcileDensity', () => {
+  /** A pack with one node per entry; `undefined` stands for a primitive without a material. */
+  function pack(...nodes: [name: string, materials: (string | undefined)[]][]): GltfJson {
+    const names = [...new Set(nodes.flatMap(([, list]) => list))].filter(
+      (name): name is string => name !== undefined,
+    );
+    return {
+      nodes: nodes.map(([name], index) => ({ name, mesh: index })),
+      meshes: nodes.map(([, list]) => ({
+        primitives: list.map((material) => ({
+          attributes: { POSITION: 0 },
+          ...(material === undefined ? {} : { material: names.indexOf(material) }),
+        })),
+      })),
+      materials: names.map((name) => ({ name })),
+    };
+  }
+
+  it('finds nothing when every primitive has exactly one measurement (false-positive control)', () => {
+    const json = pack(['body_lod0', ['skin', 'cloth', 'cloth']], ['hair_lod0', ['hair']]);
+    const recorded = [
+      measured('body_lod0', 'skin'),
+      measured('body_lod0', 'cloth'),
+      measured('body_lod0', 'cloth'),
+      measured('hair_lod0', 'hair'),
+    ];
+    expect(reconcileDensity(json, recorded)).toEqual([]);
+  });
+
+  it('finds a primitive that has no measurement', () => {
+    expect(reconcileDensity(pack(['body_lod0', ['skin']]), [])).toEqual([
+      '"body_lod0" material "skin": the pack has 1 primitive and the manifest records 0 density measurements',
+    ]);
+  });
+
+  it('finds a measurement for a node or a material the pack does not have', () => {
+    const json = pack(['body_lod0', ['skin']]);
+    expect(
+      reconcileDensity(json, [
+        measured('body_lod0', 'skin'),
+        measured('ghost_lod0', 'skin'),
+        measured('body_lod0', 'cloth'),
+      ]),
+    ).toEqual([
+      '"ghost_lod0" material "skin": the pack has 0 primitives and the manifest records 1 density measurement',
+      '"body_lod0" material "cloth": the pack has 0 primitives and the manifest records 1 density measurement',
+    ]);
+  });
+
+  it('counts per node and material: two primitives of one material need two measurements', () => {
+    const json = pack(['body_lod0', ['cloth', 'cloth']]);
+    expect(reconcileDensity(json, [measured('body_lod0', 'cloth')])).toEqual([
+      '"body_lod0" material "cloth": the pack has 2 primitives and the manifest records 1 density measurement',
+    ]);
+    expect(
+      reconcileDensity(json, [
+        measured('body_lod0', 'cloth'),
+        measured('body_lod0', 'cloth'),
+        measured('body_lod0', 'cloth'),
+      ]),
+    ).toEqual([
+      '"body_lod0" material "cloth": the pack has 2 primitives and the manifest records 3 density measurements',
+    ]);
+  });
+
+  it('measures two nodes that share one mesh separately', () => {
+    const json: GltfJson = {
+      nodes: [
+        { name: 'a_lod0', mesh: 0 },
+        { name: 'b_lod0', mesh: 0 },
+      ],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+      materials: [{ name: 'skin' }],
+    };
+    expect(
+      reconcileDensity(json, [measured('a_lod0', 'skin'), measured('b_lod0', 'skin')]),
+    ).toEqual([]);
+    expect(reconcileDensity(json, [measured('a_lod0', 'skin')])).toEqual([
+      '"b_lod0" material "skin": the pack has 1 primitive and the manifest records 0 density measurements',
+    ]);
+  });
+
+  it('leaves a primitive without a material to the binding gate, and nodes without a mesh alone', () => {
+    const json: GltfJson = {
+      ...pack(['body_lod0', ['skin', undefined]]),
+      nodes: [{ name: 'body_lod0', mesh: 0 }, { name: 'Parts' }, {}],
+    };
+    expect(reconcileDensity(json, [measured('body_lod0', 'skin')])).toEqual([]);
   });
 });
