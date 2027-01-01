@@ -21,6 +21,23 @@ BACK_Y = 0.07
 # Coverage: region pixels of the bare head (no hair, no other mesh) from each view. The floor is 80 % of the smallest
 # count measured over the four bands and three views (11,666 px at lod2 from 140 degrees; docs/CHARACTERS.md).
 MIN_REGION_PIXELS = 9300
+CUTOFF = 0.5  # the hair page material is alpha-tested (MASK, alphaCutoff 0.5)
+
+
+def opaque(page, samples):
+    """Whether a face is drawn opaque by the runtime. `page` is the face's material page; `samples` are the painted
+    alpha values (0..255) of the hair page at the face's corners and centroid (None for the other pages).
+    An atlas face is opaque; a glass face never is; a hair-page (alpha-tested) face counts only when every sample
+    reaches the cutoff, so it hides what is behind it only where the strands are; anything else fails closed."""
+    if page == 'atlas':
+        return True
+    if page == 'hair':
+        return bool(samples) and min(samples) / 255.0 >= CUTOFF
+    return False
+
+
+def opaque_faces(pages, samples):
+    return [opaque(p, s) for p, s in zip(pages, samples)]
 
 
 def render(skin_tris, cover_tris, azimuth_deg, pixel=PIXEL):
@@ -132,3 +149,13 @@ def negative_controls():
         assert check('control', visible, bare) and visible[0] == 0, 'an oblique-only hole is missed or seen from the back'
     small = _sphere(0.20, 32, 16, 1.0, keep=lambda c: not (c[1] > 0.10 and abs(c[0]) < 0.03 and 1.0 < c[2] < 1.04))
     assert run(small), 'a small hole (about 600 px) is tolerated'
+    # what counts as an occluder: page and alpha decide, never the geometry
+    n = len(full)
+    for page, samples, expect in (('atlas', None, True), ('glass', None, False), ('hair', [255] * 5, True), ('hair', [0] * 5, False),
+                                  ('hair', [255, 255, 255, 255, 0], False), ('hair', [127] * 5, False), ('hair', [128] * 5, True),
+                                  ('hair', None, False), ('other', None, False)):
+        assert opaque(page, samples) is expect, (page, samples, expect)
+    for page, samples in (('hair', [0] * 5), ('glass', None)):  # a full shell of cutout or glass faces hides nothing
+        keep = opaque_faces([page] * n, [samples] * n)
+        assert run(full[np.array(keep, bool)]), f'a full shell of {page} faces with samples {samples} hides the skin'
+    assert run(full[np.array(opaque_faces(['hair'] * n, [[255] * 5] * n), bool)]) == [], 'an opaque-texel shell does not cover'

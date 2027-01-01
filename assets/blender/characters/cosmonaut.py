@@ -206,6 +206,8 @@ LEGACY_DECALS = False  # True puts the flag and patches back under the pack stra
 LEGACY_CARDS = False  # True leaves the strand cards where 1b471ef put them (up to 9 mm off the hair shell): the card gate's control
 LEGACY_ROOTS = False  # True anchors each card by its vertex nearest the shell (1a1d71c: root edge up to 14.7 mm off): the card gate's control
 LEGACY_CAP1A = False  # True rebuilds the 1a1d71c lod1 hair cap (45/192/0 skin pixels in the back region): the hair cover control
+PROBE_TIP_ROOTS = False  # True records each card's TIP vertices as its roots (the closure-2 liar probe for the card gates)
+LEGACY_SNAP_RECORD = False  # True snaps the recorded root pair, not the UV-derived one (the d2872cb snap): the card gate's control
 
 
 def roll_blocks(shape, first, origin, axis, s, degrees=None):
@@ -335,15 +337,22 @@ def build_suit_top(b):
     for mat, dx in (('suit_accent', -0.025), ('light_green', 0.0), ('light_red', 0.025)):
         ellipsoid(panel, (dx, -0.1345, 0.584), (0.0085, 0.0045, 0.0085), S(12), R(5), mat, 'torso')
     patches = out.d('patches')
+    f0 = len(patches.faces)
     fx, fz = (0.088, 0.642) if LEGACY_DECALS else (0.062, 0.672)  # inside the strap (x 0.089..0.121), clear of the panel
     ny = suit_y(fx, fz)
     disc(patches, (fx, ny - 0.002, fz), (0.35, -0.93, 0), 0.024 if LEGACY_DECALS else 0.02, 0.006, S(20), 'suit_trim', 'torso')
+    fm = len(patches.faces)
     disc(patches, (fx, ny - 0.005, fz), (0.35, -0.93, 0), 0.015 if LEGACY_DECALS else 0.0125, 0.006, S(20), 'suit_accent', 'torso')
+    f1 = len(patches.faces)
     px0 = -0.088 if LEGACY_DECALS else -0.064
+    bounds = [f1]
     for i, mat in enumerate(('suit_trim', 'suit_main', 'suit_accent')):
         pz = (0.642 if LEGACY_DECALS else 0.672) + 0.009 * (1 - i)
         pillbox(patches, (px0, suit_y(px0, pz) - 0.003, pz), (0.0045, 0.022 if LEGACY_DECALS else 0.02, 0.0045), S(8), mat, 'torso',
                 axis_dir=(0, -1, 0), front=(0, 0, 1), p=3.0)
+        bounds.append(len(patches.faces))
+    # the named identities the decal gate judges, one face range per primitive
+    out.marks['decals'] = {'flag': [(f0, fm), (fm, f1)], 'patch': list(zip(bounds[:-1], bounds[1:]))}
     zip_ = out.d('zip')
     path_tube(zip_, [(0.0, suit_y(0, z) - 0.002, z) for z in np.linspace(0.73, 0.47, 6)], 0.0045, S(8), 'metal', 'torso')
     pillbox(zip_, (0, suit_y(0, 0.715) - 0.006, 0.705), (0.010, 0.0055, 0.003), S(8), 'metal', 'torso',
@@ -751,16 +760,26 @@ def root_cards(cards, shell):
 
 
 def snap_roots(cards, shell):
-    """Move both root vertices of every card onto the hair shell; the offset fades to zero towards the tip."""
+    """Move both root vertices of every card onto the hair shell; the offset fades to zero towards the tip.
+    The root pair is the one the card's own UVs give (the end row with the lowest v); the recorded pair is only
+    cross-checked by the card gate (LEGACY_SNAP_RECORD moves the recorded pair instead, the d2872cb behaviour)."""
     from lib import card_gate as cg
     pts = cards.points().copy()
     samples = cg.surface_samples(shell.points(), shell.faces)
-    for comp in cg.components(len(pts), cards.faces):
-        members = set(int(c) for c in comp)
-        roots = [(i, j) for i, j in cards.roots if i in members and j in members]
-        if len(roots) != 1:
+    comps = cg.components(len(pts), cards.faces)
+    if LEGACY_SNAP_RECORD:
+        pairs = []
+        for comp in comps:
+            members = set(int(c) for c in comp)
+            found = [(i, j) for i, j in cards.roots if i in members and j in members]
+            pairs.append(found[0] if len(found) == 1 else None)
+    else:
+        pairs = [r for r, _t in cg.ends(cards.faces, cards.uvs)]
+        assert all(set(p) <= set(int(c) for c in comp) for p, comp in zip(pairs, comps)), 'the UV roots and the card pieces disagree'
+    for comp, pair in zip(comps, pairs):
+        if pair is None:
             continue
-        i, j = roots[0]
+        i, j = pair
         offs = []
         for r in (i, j):
             offs.append(samples[np.argmin(np.linalg.norm(samples - pts[r], axis=1))] - pts[r])
@@ -783,6 +802,9 @@ def build_hair(b):
     hair_cards(out.d('cards', 0), b, pick_dirs(b.pick(44, 6, 6, 2), 1, card_ok), 0.075, 0.040, 1, 0.45)
     hair_cards(out.d('flyaways'), b, pick_dirs(b.pick(18, 4, 0, 0), 2, flyaway_ok), 0.085, 0.014, 2, 0.95)
     for shape in out.det.values():
+        if PROBE_TIP_ROOTS:
+            from lib import card_gate as cg
+            shape.roots = [t for _r, t in cg.ends(shape.faces, shape.uvs)]  # the liar probe: tips recorded as roots
         if b.level >= 2 and not LEGACY_CARDS:
             root_cards(shape, out.main)
         clamp_to_dome(shape)
@@ -961,6 +983,7 @@ def prepare(out_dir):
                     if slot != 'tinted'} for page in pages}
     _ASSETS = Assets(layout, paths, materials_json)
     _ASSETS.faces = faces
+    _ASSETS.pages = pages
     return _ASSETS
 
 
@@ -1154,23 +1177,53 @@ def body_visibility_report(bands=('lod1', 'lod2')):
         assert min(old.values()) > 0, f'the open-wrist lod2 passes the body gate: {old}'
 
 
-def hair_cover_report(bands=ALL_BANDS):
-    """No head skin visible through the hair from behind (region clipped at the planes, whole head skin as occluder);
-    the bare head must have a region; the 1b471ef lod1/lod2 hair cap must fail the same test."""
+def occluder_mask(shape, node, assets, override=None):
+    """Per face: does the runtime draw it opaque? By the face's page and, on the alpha-tested hair page, by the painted
+    page's alpha at the face's own corner UVs and centroid. `override` ('masked' or 'opaque') is the closure-2 probe:
+    the hair shell's faces are moved onto the hair page with every UV in a fully masked (alpha 0) or fully opaque
+    (alpha 255) texel of the painted page."""
+    from lib import card_gate as cg
+    from lib import hair_cover_gate as hc
+    alpha = assets.pages['hair']['baseColor'][..., 3]
+    corners = assets.layout.corner_uvs(shape, key_of(node))
+    probe_uv = None
+    if override:
+        r, c = np.argwhere(alpha == (0 if override == 'masked' else 255))[0]
+        probe_uv = ((c + 0.5) / alpha.shape[1], 1.0 - (r + 0.5) / alpha.shape[0])
+    pages, samples = [], []
+    for mat, corner in zip(shape.mats, corners):
+        page, uv = atlas.page_of(mat), corner
+        if override and node == 'hair_03_short' and mat != 'hair_card':
+            page, uv = 'hair', [probe_uv] * len(corner)
+        pages.append(page)
+        samples.append(cg.sample_page(alpha[..., None], uv, 0) if page == 'hair' else None)
+    return hc.opaque_faces(pages, samples)
+
+
+def hair_cover_report(assets, bands=ALL_BANDS):
+    """No head skin visible through the hair from behind (region clipped at the planes, whole head skin as occluder, only
+    faces the runtime draws opaque count as occluders); the bare head must have a region; the 1b471ef and 1a1d71c lod1/lod2
+    hair caps and the masked-texel cap must fail the same test, the opaque-texel cap must pass."""
     from lib import hair_cover_gate as hc
     from lib import body_gate as bg
     global LEGACY_HAIRCAP, LEGACY_CAP1A
     hc.negative_controls()
     z_min = float(HEAD_C[2]) - 0.07  # above the scalloped nape hairline, where bare skin is legitimate
 
-    def measure(band):
+    def measure(band, override=None):
         parts = build_parts(band, [n for n in NODES if n not in ('hair_03_short_cropped', 'headwear_01_cosmonaut_dome')])
         body = parts['body']
         is_head = [t == 'head' for t in body.main.tags]
         head = [f for f, h in zip(body.main.faces, is_head) if h]
-        rest = [f for f, h in zip(body.main.faces, is_head) if not h]
+        rest_mask = occluder_mask(body.main, 'body', assets)
+        rest = [f for f, h, o in zip(body.main.faces, is_head, rest_mask) if not h and o]
         cover = [bg.fan(body.main.points(), rest)]
-        cover += [bg.fan(s.points(), s.faces) for n, o in parts.items() if n != 'body' for s in [o.main, *o.det.values()]]
+        for n, o in parts.items():
+            if n == 'body':
+                continue
+            for s in [o.main, *o.det.values()]:
+                keep = occluder_mask(s, n, assets, override)
+                cover.append(bg.fan(s.points(), [f for f, k in zip(s.faces, keep) if k]))
         return hc.measure(bg.fan(body.main.points(), head), np.vstack(cover), z_min)
 
     for band in bands:
@@ -1187,6 +1240,12 @@ def hair_cover_report(bands=ALL_BANDS):
                 LEGACY_HAIRCAP = False
             print('HAIR_COVER_CONTROL 1b471ef', band, 'visible_px(180/140/220)=' + '/'.join(map(str, old)), 'FAILS' if hc.check(band, old, bare) else 'PASSES')
             assert hc.check(band, old, bare), f'the 1b471ef hair cap passes the hair cover gate at {band}'
+        override = measure(band, 'masked')
+        print('HAIR_COVER_CONTROL masked-texel cap', band, 'visible_px(180/140/220)=' + '/'.join(map(str, override[0])), 'FAILS' if hc.check(band, *override) else 'PASSES')
+        assert hc.check(band, *override), f'a hair shell on masked texels of the cutout page passes the hair cover gate at {band}'
+        solid = measure(band, 'opaque')
+        print('HAIR_COVER_CONTROL opaque-texel cap', band, 'visible_px(180/140/220)=' + '/'.join(map(str, solid[0])), 'ok' if not hc.check(band, *solid) else 'FAILS')
+        hc.enforce(band, *solid)
     if 'lod1' in bands:
         LEGACY_CAP1A = True
         try:
@@ -1197,64 +1256,158 @@ def hair_cover_report(bands=ALL_BANDS):
         assert hc.check('lod1', old, bare), 'the 1a1d71c lod1 hair cap passes the hair cover gate'
 
 
-def card_report(bands=('lodH', 'lod0')):
-    """The root edge of every strand card lies on the hair shell within 4 mm; the 1a1d71c cards (nearest vertex anchored,
-    13-15 mm) and the 1b471ef cards (up to 9 mm by the nearest vertex) must fail the same test."""
+def card_report(assets, bands=('lodH', 'lod0')):
+    """Card roots from the exported UVs and the painted page (never from the record): the UV-derived root pair of every
+    card and flyaway equals the recorded pair and lies on the hair shell within 4 mm. The 1a1d71c and 1b471ef cards, the
+    tip-indices-as-roots probe (with the recorded-pair snap and with the UV snap) and a UV flip must fail. The tip gate:
+    no card rooted at or below the head centre ends farther than MAX_TIP from the head and the hair shell."""
     from lib import card_gate as cg
-    global LEGACY_CARDS, LEGACY_ROOTS
+    global LEGACY_CARDS, LEGACY_ROOTS, PROBE_TIP_ROOTS, LEGACY_SNAP_RECORD
     cg.negative_controls()
+    tint = assets.pages['hair']['tintMask']
 
-    def roots(band):
+    def measure(band, flip=False):
         h = build_parts(band, ['hair_03_short'])['hair_03_short']
-        out, cards = [], 0
+        dist, cards, mismatch = [], 0, 0
         for s in h.det.values():
-            out += cg.root_distances(s.points(), s.roots, h.main.points(), h.main.faces)
-            cards += len(cg.components(len(s.points()), s.faces))
-        return out, cards
+            uvs = [[(u, 1.0 - v) for u, v in f] for f in s.uvs] if flip else s.uvs
+            flipped = shapes.Shape()
+            flipped.faces, flipped.uvs, flipped.mats, flipped.labels = s.faces, uvs, s.mats, s.labels
+            corners = assets.layout.corner_uvs(flipped, key_of('hair_03_short'))
+            chan = [cg.sample_page(tint, c, 2)[:len(c)] for c in corners]
+            derived = cg.ends(s.faces, uvs, chan)
+            mismatch += len(cg.check_record(derived, s.roots))
+            dist += cg.root_distances(s.points(), [r for r, _t in derived], h.main.points(), h.main.faces)
+            cards += len(derived)
+        return dist, cards, mismatch
 
-    def line(tag, band, d, cards):
-        return f'{tag} {band} cards={cards} max_root_mm={max(d) * 1000:.2f} over_4mm={sum(1 for x in d if x > cg.MAX_ROOT)}'
+    def line(tag, band, d, cards, mismatch):
+        return (f'{tag} {band} cards={cards} uv_roots_max_mm={max(d) * 1000:.2f} over_4mm={sum(1 for x in d if x > cg.MAX_ROOT)} '
+                f'record_mismatch={mismatch}')
+
+    def verdict(band, d, cards, mismatch):
+        return cg.check(band, d, cards) + (['record'] if mismatch else [])
 
     for band in bands:
-        d, cards = roots(band)
-        print(line('CARD_ROOT', band, d, cards), 'ok' if not cg.check(band, d, cards) else 'FAIL')
+        d, cards, mismatch = measure(band)
+        print(line('CARD_ROOT', band, d, cards, mismatch), 'ok' if not verdict(band, d, cards, mismatch) else 'FAIL')
         cg.enforce(band, d, cards)
-    for flag, tag in (('LEGACY_ROOTS', '1a1d71c'), ('LEGACY_CARDS', '1b471ef')):
-        globals()[flag] = True
+        assert not mismatch, f'{band}: the recorded card roots differ from the UV-derived roots'
+    probes = (('1a1d71c cards (nearest vertex anchored)', ('LEGACY_ROOTS',)), ('1b471ef cards (unsnapped)', ('LEGACY_CARDS',)),
+              ('d2872cb snap with tip indices recorded as roots', ('PROBE_TIP_ROOTS', 'LEGACY_SNAP_RECORD')),
+              ('tip indices recorded as roots, UV snap', ('PROBE_TIP_ROOTS',)))
+    for name, flags in probes:
+        for f in flags:
+            globals()[f] = True
         try:
             for band in bands:
-                d, cards = roots(band)
-                print(line(f'CARD_ROOT_CONTROL {tag}', band, d, cards), 'FAILS' if cg.check(band, d, cards) else 'PASSES')
-                assert cg.check(band, d, cards), f'the {tag} cards pass the card gate at {band}'
+                d, cards, mismatch = measure(band)
+                bad = verdict(band, d, cards, mismatch)
+                print(line(f'CARD_ROOT_CONTROL {name}', band, d, cards, mismatch), 'FAILS' if bad else 'PASSES')
+                assert bad, f'the probe "{name}" passes the card gate at {band}'
+                if len(flags) == 2 and flags[0] == 'PROBE_TIP_ROOTS':  # the closure-2 probe fails twice: the record and the roots
+                    assert mismatch and cg.check(band, d, cards), f'the tip-record probe must fail twice at {band}'
         finally:
-            globals()[flag] = False
+            for f in flags:
+                globals()[f] = False
+    for band in bands:
+        d, cards, mismatch = measure(band, flip=True)
+        bad = verdict(band, d, cards, mismatch)
+        print(line('CARD_ROOT_CONTROL uv_flip', band, d, cards, mismatch), 'FAILS' if bad else 'PASSES')
+        assert bad, f'a UV flip passes the card gate at {band}'
+    tip_report(assets, bands)
+
+
+def tip_report(assets, bands=('lodH', 'lod0')):
+    """Tip gate: every card (not the flyaways) rooted at or below cg.LOWER_ROOT_Z_MAX stands within cg.MAX_TIP of the head skin
+    and the hair shell (cap and locks, no other card); the count of such cards per band is a constant. A card re-rooted
+    above the cut must fail the count."""
+    from lib import card_gate as cg
+    tint = assets.pages['hair']['tintMask']
+
+    def measure(band):
+        parts = build_parts(band, ['body', 'hair_03_short'])
+        body, h = parts['body'], parts['hair_03_short']
+        head = [f for f, t in zip(body.main.faces, body.main.tags) if t == 'head']
+        shell_p = np.vstack([body.main.points(), h.main.points()])
+        shell_f = head + [tuple(i + len(body.main.points()) for i in f) for f in h.main.faces]
+        s = h.det['cards']
+        corners = assets.layout.corner_uvs(s, key_of('hair_03_short'))
+        derived = cg.ends(s.faces, s.uvs, [cg.sample_page(tint, c, 2)[:len(c)] for c in corners])
+        return s.points(), derived, shell_p, shell_f
+
+    def line(tag, band, d):
+        worst = max(d) * 1000 if d else 0.0
+        print(f'{tag} {band} lower_cards={len(d)} expected={cg.EXPECTED_LOWER[band]} max_tip_mm={worst:.2f} '
+              f'limit_mm={cg.MAX_TIP * 1000:.1f} margin={cg.MAX_TIP * 1000 / worst - 1 if worst else 0:+.1%}',
+              'FAILS' if cg.check_tips(band, d) else 'ok')
+
+    for band in bands:
+        pts, derived, shell_p, shell_f = measure(band)
+        d = cg.tip_distances(pts, derived, shell_p, shell_f, cg.LOWER_ROOT_Z_MAX)
+        line('CARD_TIP', band, d)
+        if band == 'lod0':
+            moved = pts.copy()
+            root = derived[int(np.argmin([pts[list(r)][:, 2].mean() for r, _t in derived]))][0]
+            moved[list(root), 2] += 0.2
+            d2 = cg.tip_distances(moved, derived, shell_p, shell_f, cg.LOWER_ROOT_Z_MAX)
+            line('CARD_TIP_CONTROL one_card_rerooted_above_the_cut', band, d2)
+            assert cg.check_tips(band, d2), 'a card re-rooted above the cut must fail the count'
+        cg.enforce_tips(band, d)
 
 
 def decal_report(bands=('lodH', 'lod0')):
-    """The chest flag and patches stay at least 90 % visible from the front; the 1b471ef placement must fail."""
-    from lib import body_gate as bg
+    """The chest flag (2 discs) and the mission patch (3 bars) are each at least 90 % visible from the front, judged by
+    identity; the 1b471ef placement and every identity probe must fail."""
     from lib import decal_gate as dg
     global LEGACY_DECALS
     dg.negative_controls()
-
-    def fraction(band):
-        nodes = ['top_01_cosmonaut_suit', 'back_01_cosmonaut_backpack', 'body']
-        parts = build_parts(band, nodes)
-        top = parts['top_01_cosmonaut_suit']
-        decal = top.det['patches']
-        cover = [bg.fan(s.points(), s.faces) for n, o in parts.items() for s in [o.main, *[d for k, d in o.det.items() if not (n == top_node and k == 'patches')]]]
-        return dg.fractions(decal.points(), decal.faces, np.vstack(cover))
-
     top_node = 'top_01_cosmonaut_suit'
+
+    def measure(band, edit=None):
+        parts = build_parts(band, ['top_01_cosmonaut_suit', 'back_01_cosmonaut_backpack', 'body'])
+        decal = parts[top_node].det['patches']
+        marks = parts[top_node].marks['decals']
+        groups = {n: [list(decal.faces[a:b]) for a, b in rs] for n, rs in marks.items()}
+        faces = list(decal.faces)
+        if edit:
+            groups, faces = edit(groups, faces)
+        cover = []
+        for n, o in parts.items():
+            for k, s in [('', o.main), *o.det.items()]:
+                if n == top_node and k == 'patches':
+                    continue
+                keep = [f for f, m in zip(s.faces, s.mats) if atlas.page_of(m) == 'atlas']  # only opaque-page faces occlude
+                cover.append(bg.fan(s.points(), keep))
+        return dg.measure(decal.points(), faces, groups, np.vstack(cover))
+
+    from lib import body_gate as bg
     for band in bands:
-        f = fraction(band)
-        print('DECAL_GATE', band, 'visible_from_front(pieces)=' + '/'.join(f'{v:.3f}' for v in f), 'ok' if not dg.check(band, f) else 'FAIL')
-        dg.enforce(band, f)
+        m = measure(band)
+        print('DECAL_GATE', band, dg.summary(m), 'ok' if not dg.check(band, m) else 'FAIL')
+        dg.enforce(band, m)
+
+        def remade(flag, patch):  # a probe: the named primitives as given, the mesh keeps only the faces they name
+            groups = {k: v for k, v in (('flag', flag), ('patch', patch)) if v}
+            return groups, [f for v in groups.values() for prim in v for f in prim]
+
+        probes = {
+            'badge and middle stripe removed': lambda g, f: remade([], [g['patch'][0], g['patch'][2]]),
+            'badge only': lambda g, f: remade(g['flag'][:1], []),
+            'one stripe only': lambda g, f: remade([], g['patch'][:1]),
+            'stripe relabelled into the flag': lambda g, f: ({'flag': g['flag'] + g['patch'][:1], 'patch': g['patch'][1:]}, f),
+            'flag omitted': lambda g, f: remade([], g['patch']),
+            'patch omitted': lambda g, f: remade(g['flag'], []),
+        }
+        for name, edit in probes.items():
+            m = measure(band, edit)
+            print('DECAL_GATE_CONTROL', name, band, dg.summary(m), 'FAILS' if dg.check(band, m) else 'PASSES')
+            assert dg.check(band, m), f'the decal probe "{name}" passes the decal gate at {band}'
     LEGACY_DECALS = True
     try:
         for band in bands:
-            old = fraction(band)
-            print('DECAL_GATE_CONTROL 1b471ef', band, 'visible_from_front=' + '/'.join(f'{v:.3f}' for v in old), 'FAILS' if dg.check(band, old) else 'PASSES')
+            old = measure(band)
+            print('DECAL_GATE_CONTROL 1b471ef', band, dg.summary(old), 'FAILS' if dg.check(band, old) else 'PASSES')
             assert dg.check(band, old), f'the 1b471ef decal placement passes the decal gate at {band}'
     finally:
         LEGACY_DECALS = False
@@ -1407,10 +1560,10 @@ def main():
         print(f'ATLAS {page} {size}px rows_used={rows} fill={area / (size * size):.3f} density={atlas.DENSITY[page]}')
     shape_gate_report()
     body_visibility_report()
-    hair_cover_report()
+    hair_cover_report(assets)
     boot_report()
     decal_report()
-    card_report()
+    card_report(assets)
     face_gate_report(assets)
     hair_gate_report()
     bare, total = measure_height(objects['lodH'])

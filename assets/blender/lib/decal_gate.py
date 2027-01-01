@@ -1,9 +1,12 @@
 """Decal visibility gate (pure numpy): the chest flag and the mission patch are each clear of the pack straps.
 
-The decal mesh is split into pieces: connected parts, merged when their front-view boxes touch (the flag's two discs, the
-patch's three bars). The expected number of pieces is present (a missing decal fails) and every piece is judged alone: an
-orthographic front z-buffer (the body gate's) draws the piece (id 1) against every other opaque mesh (id 0); the visible
-fraction is its visible pixels over its pixels with nothing in front. Pooling the pieces would let one hide the other."""
+Identity, not connectivity: the builder hands over two NAMED groups of decal faces, the flag (the two discs) and the
+patch (the three bars). The number of primitives of each (connected parts of the group) is a constant of this file
+(EXPECTED), never read back from the builder, so a missing, merged or relabelled primitive changes a count and fails.
+Every face of the decal mesh must belong to exactly one named group. Connectivity is only the second check: each group
+must be one piece (its front-view boxes touch). Each identity is then judged alone, pooled over its own primitives: an
+orthographic front z-buffer (the body gate's) draws the group (id 1) against every other opaque mesh (id 0); the visible
+fraction is its visible pixels over its pixels with nothing in front."""
 import numpy as np
 
 from . import body_gate as bg
@@ -12,12 +15,12 @@ from .controls import must_fail
 
 PIXEL = 0.001
 MIN_VISIBLE = 0.90
-EXPECTED_PIECES = 2  # the flag and the mission patch
-GAP = 0.002  # metres: boxes closer than this belong to one decal
+EXPECTED = {'flag': 2, 'patch': 3}  # primitives of each identity: the two discs; the three bars
+GAP = 0.002  # metres: boxes closer than this belong to one piece
 
 
 def pieces(points, faces):
-    """Triangles of each decal piece (connected parts whose x-z boxes are within GAP of each other are one piece)."""
+    """Triangles of each piece of a face group (connected parts whose x-z boxes are within GAP of each other are one piece)."""
     boxes = []
     for comp in cg.components(len(points), faces):
         p = points[comp][:, [0, 2]]
@@ -48,20 +51,45 @@ def visible_fraction(decal_tris, cover_tris, azimuth=0.0):
     return min(1.0, bg.visible_body_pixels(decal_tris, cover_tris, azimuth, neck_z=10.0, pixel=PIXEL) / total)
 
 
-def fractions(points, faces, cover_tris):
-    return [visible_fraction(t, cover_tris) for t in pieces(points, faces)]
+def measure(points, faces, groups, cover_tris):
+    """groups: identity -> list of primitives, each a list of faces. Per identity: primitives (non-empty lists), pieces (boxes merged) and the visible fraction from the front.
+    Also the number of decal faces that belong to no named group (or to two) and the group names nobody expects."""
+    named = [tuple(f) for g in groups.values() for prim in g for f in prim]
+    out = {'unnamed': len([f for f in faces if tuple(f) not in set(named)]) + len(named) - len(set(named)),
+           'unknown': sorted(set(groups) - set(EXPECTED))}
+    for name in EXPECTED:
+        prims = [[tuple(f) for f in prim] for prim in groups.get(name, []) if prim]
+        g = [f for prim in prims for f in prim]
+        if not g:
+            out[name] = (0, 0, 0.0)
+            continue
+        out[name] = (len(prims), len(pieces(points, g)), visible_fraction(bg.fan(points, g), cover_tris))
+    return out
 
 
-def check(name, values):
+def summary(m):
+    return ' '.join(f'{n}=primitives {m[n][0]}/pieces {m[n][1]}/visible {m[n][2]:.3f}' for n in EXPECTED)
+
+
+def check(name, m):
     fails = []
-    if len(values) != EXPECTED_PIECES:
-        fails.append(f'{name}: {len(values)} decals found, expected {EXPECTED_PIECES}')
-    fails += [f'{name}: decal {i} is {v:.0%} visible from the front, under {MIN_VISIBLE:.0%}' for i, v in enumerate(values) if v < MIN_VISIBLE]
+    for ident, expected in EXPECTED.items():
+        prims, parts, visible = m[ident]
+        if prims != expected:
+            fails.append(f'{name}: the {ident} has {prims} primitives, expected {expected}')
+        elif parts != 1:
+            fails.append(f'{name}: the {ident} is {parts} separate pieces, expected one')
+        if visible < MIN_VISIBLE:
+            fails.append(f'{name}: the {ident} is {visible:.0%} visible from the front, under {MIN_VISIBLE:.0%}')
+    if m['unnamed']:
+        fails.append(f'{name}: {m["unnamed"]} decal faces belong to no named identity (or to two)')
+    if m['unknown']:
+        fails.append(f'{name}: unexpected decal identities {m["unknown"]}')
     return fails
 
 
-def enforce(name, values):
-    fails = check(name, values)
+def enforce(name, m):
+    fails = check(name, m)
     assert not fails, fails
 
 
@@ -76,23 +104,43 @@ def _quad_mesh(rects, y=0.0):
 
 
 def negative_controls():
-    """Two decals with nothing in front pass. A strap over one decal (individually 100 % / 0 %, mostly visible if pooled),
-    a bar over half of a decal, a missing decal and an unexpected third piece all fail."""
-    pts, faces = _quad_mesh([(-0.06, -0.02, 0.0, 0.04), (0.02, 0.05, 0.0, 0.02)])
+    """Flag (two overlapping discs) and patch (three stacked bars) with nothing in front pass. A strap over one identity
+    (individually 0 %), a bar over half of one, a missing, extra, merged or relabelled primitive, badge and middle stripe
+    removed together (two stripes are two pieces but not the patch), an unnamed face and an unknown identity all fail."""
+    rects = [(-0.06, -0.02, 0.0, 0.04), (-0.05, -0.03, 0.01, 0.03),
+             (0.02, 0.05, 0.0, 0.006), (0.02, 0.05, 0.007, 0.013), (0.02, 0.05, 0.014, 0.02)]
+    pts, faces = _quad_mesh(rects)
+    flag, patch = [[f] for f in faces[:2]], [[f] for f in faces[2:]]  # one list of faces per primitive
     beside = bg._quad(0.08, 0.09, -0.01, 0.05, -0.12)
-    enforce('control', fractions(pts, faces, beside))
-    strap = bg._quad(0.015, 0.06, -0.01, 0.03, -0.12)  # hides the small decal completely, misses the large one
-    lone = fractions(pts, faces, strap)
-    assert min(lone) == 0.0 and max(lone) == 1.0, lone
-    must_fail(enforce, 'control', lone)
+
+    def run(groups, cover=beside, fs=faces):
+        return measure(pts, fs, groups, cover)
+
+    good = {'flag': flag, 'patch': patch}
+    enforce('control', run(good))
+    strap = bg._quad(0.015, 0.06, -0.01, 0.03, -0.12)  # hides the patch completely, misses the flag
+    hidden = run(good, strap)
+    assert hidden['patch'][2] == 0.0 and hidden['flag'][2] == 1.0, hidden
+    must_fail(enforce, 'control', hidden)
     pooled = visible_fraction(bg.fan(pts, faces), strap)
-    assert pooled > 0.5, pooled
-    half = bg._quad(-0.07, -0.04, -0.01, 0.05, -0.12)
-    must_fail(enforce, 'control', fractions(pts, faces, half))
-    one_pts, one_faces = _quad_mesh([(-0.06, -0.02, 0.0, 0.04)])
-    must_fail(enforce, 'control', fractions(one_pts, one_faces, beside))  # the smaller decal omitted
-    must_fail(enforce, 'control', [])
-    many = _quad_mesh([(-0.06, -0.02, 0.0, 0.04), (0.02, 0.05, 0.0, 0.02), (0.06, 0.08, 0.0, 0.02)])
-    must_fail(enforce, 'control', fractions(*many, beside))
+    assert pooled > 0.5, pooled  # pooled over both identities the strap would pass
+    must_fail(enforce, 'control', run(good, bg._quad(-0.07, -0.04, -0.01, 0.05, -0.12)))  # half of the flag hidden
+    must_fail(enforce, 'control', run({'patch': patch}))  # the flag omitted
+    must_fail(enforce, 'control', run({'flag': flag}))  # the patch omitted
+    must_fail(enforce, 'control', run({'flag': flag[:1], 'patch': patch}))  # one disc missing
+    must_fail(enforce, 'control', run({'flag': flag, 'patch': patch[:2]}))  # one stripe missing
+    must_fail(enforce, 'control', run({'patch': patch[:2]}, fs=faces[2:4]))  # badge and middle stripe removed: two stripes remain
+    must_fail(enforce, 'control', run({'patch': patch[:1] + patch[2:]}, fs=faces[2:3] + faces[4:]))  # badge and one stripe removed
+    must_fail(enforce, 'control', run({'flag': flag, 'patch': patch[:1] + patch[2:]}))  # middle stripe removed
+    must_fail(enforce, 'control', run({'flag': flag + patch[:1], 'patch': patch[1:]}))  # a stripe relabelled into the flag
+    must_fail(enforce, 'control', run({'flag': flag, 'patch': patch + [[faces[0]]]}))  # a face listed twice
+    must_fail(enforce, 'control', run({'flag': flag, 'patch': patch[:2]}, fs=faces))  # a face without an identity
+    must_fail(enforce, 'control', run({**good, 'badge': []}))  # an unexpected identity
+    wrap = lambda fs: [[f] for f in fs]
+    many = _quad_mesh(rects + [(0.06, 0.08, 0.0, 0.02)])
+    must_fail(enforce, 'control', measure(many[0], many[1], {'flag': wrap(many[1][:2]), 'patch': wrap(many[1][2:])}, beside))  # a sixth primitive
+    apart = _quad_mesh(rects[:4] + [(0.05, 0.06, 0.02, 0.03)])  # the third stripe moved away: two pieces
+    must_fail(enforce, 'control', measure(apart[0], apart[1], {'flag': wrap(apart[1][:2]), 'patch': wrap(apart[1][2:])}, beside))
     touching, tf = _quad_mesh([(0.0, 0.01, 0.0, 0.01), (0.0115, 0.02, 0.0, 0.01)])
     assert len(pieces(touching, tf)) == 1, 'decal parts whose boxes touch must be one piece'
+    must_fail(enforce, 'control', {'flag': (0, 0, 0.0), 'patch': (0, 0, 0.0), 'unnamed': 0, 'unknown': []})
