@@ -648,9 +648,11 @@ export class NetClient {
   }
 
   private emit(event: NetEvent): void {
+    const epoch = this.epoch;
     for (const listener of [...this.listeners]) {
-      // A listener that moved the session on has already announced the newer state to everyone.
-      if (event.type === 'state' && event.state !== this.current) return;
+      // A listener that moved the session on has already announced the newer state to everyone;
+      // one that disposed it has ended the announcement.
+      if (event.type === 'state' && (event.state !== this.current || epoch !== this.epoch)) return;
       try {
         listener(event);
       } catch (error) {
