@@ -13,7 +13,7 @@ import { createLimiters, type Limiters } from '../rateLimit';
 import { playerKey } from '../identity';
 import type { Spawn, Store } from '../store';
 import type { AwakeCharacter, RoomListener } from './awake';
-import { resolveRoomConfig, type RoomConfig } from './config';
+import { resolveRoomConfig, MAX_CHAINED_OPERATIONS, type RoomConfig } from './config';
 import type { RoomCore } from './core';
 import { ClockError, RoomError } from './errors';
 import { appearance, rename } from './edits';
@@ -46,26 +46,39 @@ export interface RoomOptions {
   log?: (message: string) => void;
 }
 
-const MAX_TIME = Number.MAX_SAFE_INTEGER;
+const MONO_MAX = Number.MAX_SAFE_INTEGER;
 const MAX_FORGET_ID = 268435455;
 const MAX_SETTLE_PASSES = 100;
 
-// The one clock reading an operation works with: wall time (an integer below 2^48) for everything
-// persisted or sent, monotonic time (finite, never below an earlier sample) for every timer.
+// The one clock reading an operation works with, taken once when the public call is made: wall
+// time (an integer below 2^48) for everything persisted or sent, monotonic time (finite, at most
+// MONO_MAX) for every timer.
 interface Sample {
   wall: number;
   mono: number;
 }
 
-type Op = () => void;
+// A public call waiting its turn. `sample` is undefined for calls that use no clock (forget).
+interface Job {
+  sample: Sample | undefined;
+  run: () => void;
+}
+
+// Every deadline saturates at the end of the representable clock, so none can lie beyond what any
+// accepted sample can reach (at MONO_MAX everything that has a deadline is due).
+function deadlineAfter(now: number, span: number): number {
+  return Math.min(now + span, MONO_MAX);
+}
 
 // The WorldRoom lifecycle: slots, awake characters and their validators, HELLO/RESUME, sleep and
 // wake, checkpoints. It owns no socket and no timer: the net layer feeds it `receive`,
 // `disconnected` and `advance(now)`, and it answers through each session's outbox.
 //
-// Commit, then notify: an operation first finishes every state change (database, maps, slots,
-// sessions marked terminal), then `drain` calls the sinks, in connect order. A sink that calls back
-// into the room has that call queued and run after the delivery, so transitions never nest.
+// One queue, one drain loop. Every public call takes its clock sample at once (a bad clock throws
+// ClockError to the caller, before anything is queued) and is appended to a FIFO queue; the
+// outermost call drains it. Each operation first finishes every state change (database, maps,
+// slots, sessions marked terminal), then the sinks are called, in connect order. A sink that calls
+// back into the room only appends to the queue, so transitions never nest and run in call order.
 export class Room implements RoomCore, SessionHost {
   readonly store: Store;
   readonly clock: Clock;
@@ -81,10 +94,11 @@ export class Room implements RoomCore, SessionHost {
   private readonly byPlayer = new Map<string, AwakeCharacter>();
   private readonly slots: (AwakeCharacter | undefined)[];
   private readonly sessions = new Set<Session>();
-  private readonly deferred: Op[] = [];
-  private busy = false;
+  private readonly queue: Job[] = [];
+  private draining = false;
   private highMono = 0;
   private cur: Sample;
+  private lastGood: Sample;
   private lastCheckpointMono: number;
   private stopped = false;
 
@@ -95,12 +109,15 @@ export class Room implements RoomCore, SessionHost {
     this.config = resolveRoomConfig(options.ttlMs, options.config);
     this.roomWorld = createRoomWorld(options.world, options.capsule);
     this.nameFilter = options.nameFilter ?? createNameFilter();
-    this.limiters = options.limiters ?? createLimiters(options.clock);
+    this.limiters = options.limiters ?? createLimiters();
     this.listener = options.listener ?? {};
     this.log = options.log ?? console.log;
     this.slots = new Array<AwakeCharacter | undefined>(this.config.maxAwake).fill(undefined);
-    this.cur = this.sample();
-    this.lastCheckpointMono = this.cur.mono;
+    const first = this.ingress();
+    this.cur = first;
+    this.lastGood = first;
+    this.highMono = first.mono;
+    this.lastCheckpointMono = first.mono;
     const { worldSeed, worldEpochMs } = this.store;
     if (!Number.isInteger(worldSeed) || worldSeed < 0 || worldSeed > 0xffffffff) {
       throw new RoomError('bad_config', `world seed ${worldSeed} is not a u32`);
@@ -145,31 +162,31 @@ export class Room implements RoomCore, SessionHost {
 
   // ----- time -----
 
-  // The clock policy: one validated sample per operation. A reading no clock may produce throws
-  // ClockError before anything was touched. A monotonic reading below an earlier one is clamped to
-  // the high-water mark; wall time may go backwards (last_active_at never does).
-  private sample(nowMs?: number): Sample {
+  // The clock policy: one validated sample per public call, taken when the call is made. A reading
+  // no clock may produce throws ClockError before anything was queued or touched. `nowMs` (advance)
+  // can only raise the monotonic reading. The high-water mark is applied when the operation runs.
+  private ingress(nowMs?: number): Sample {
     const wall = this.clock.now();
     if (!Number.isInteger(wall) || wall < 0 || wall > U48_MAX) {
       throw new ClockError(`wall clock returned ${wall}, not a whole number of ms below 2^48`);
     }
     const reading = this.clock.monotonic();
-    if (!Number.isFinite(reading) || reading < 0 || reading > MAX_TIME) {
+    if (!Number.isFinite(reading) || reading < 0 || reading > MONO_MAX) {
       throw new ClockError(`monotonic clock returned ${reading}, not a finite time`);
     }
-    const mono = Math.max(this.highMono, reading, nowMs ?? 0);
-    this.highMono = mono;
-    return { wall, mono };
+    const sample = { wall, mono: Math.max(reading, nowMs ?? 0) };
+    this.lastGood = sample;
+    return sample;
   }
 
   // For `disconnected` and `shutdown`, which must not lose work: the last good sample on a bad clock.
-  private trySample(): Sample {
+  private ingressOrLast(): Sample {
     try {
-      return this.sample();
+      return this.ingress();
     } catch (error) {
       if (!(error instanceof ClockError)) throw error;
       this.log(`room: ${error.message}; using the last good reading`);
-      return this.cur;
+      return this.lastGood;
     }
   }
 
@@ -184,51 +201,61 @@ export class Room implements RoomCore, SessionHost {
 
   // ----- running operations -----
 
-  // Runs `op` now, or after the delivery in progress when called re-entrantly; then delivers.
-  private run(op: Op): void {
-    if (this.busy) {
-      this.deferred.push(op);
-      return;
-    }
-    this.busy = true;
-    let failure: { error: unknown } | undefined;
+  // Appends a call to the queue; the outermost call drains it. An executed operation is always
+  // followed by its delivery. The cap is checked before an operation starts: at the cap the rest of
+  // the queue is dropped and the outermost call throws after the last flush. The outermost call
+  // rethrows its own operation's error; a queued operation's error is logged.
+  private submit(sample: Sample | undefined, run: () => void): void {
+    this.queue.push({ sample, run });
+    if (this.draining) return;
+    this.draining = true;
+    let own: { error: unknown } | undefined;
+    let capped = false;
+    let executed = 0;
     try {
-      op();
-    } catch (error) {
-      failure = { error };
-    }
-    try {
-      this.drain();
-    } finally {
-      this.busy = false;
-    }
-    if (failure) throw failure.error;
-  }
-
-  // Delivers every outbox, then runs what sinks asked for meanwhile, until nothing is left.
-  private drain(): void {
-    for (let round = 0; round < 1000; round++) {
-      this.deliverAll();
-      const next = this.deferred.shift();
-      if (!next) return;
-      try {
-        next();
-      } catch (error) {
-        this.log(`room: a queued operation failed: ${String(error)}`);
+      for (let job = this.queue.shift(); job; job = this.queue.shift()) {
+        if (executed >= MAX_CHAINED_OPERATIONS) {
+          capped = true;
+          break;
+        }
+        executed += 1;
+        try {
+          if (job.sample) {
+            const mono = Math.max(job.sample.mono, this.highMono);
+            this.highMono = mono;
+            this.cur = { wall: job.sample.wall, mono };
+          }
+          job.run();
+        } catch (error) {
+          if (executed === 1) own = { error };
+          else this.log(`room: a queued operation failed: ${String(error)}`);
+        }
+        this.deliverAll();
       }
+    } finally {
+      this.queue.length = 0;
+      this.draining = false;
     }
-    this.deferred.length = 0;
-    this.log('room: too many chained operations; dropped the rest');
+    if (own) throw own.error;
+    if (capped) {
+      this.log(`room: more than ${MAX_CHAINED_OPERATIONS} chained operations; dropped the rest`);
+      throw new RoomError(
+        'reentry_limit',
+        `more than ${MAX_CHAINED_OPERATIONS} chained operations`,
+      );
+    }
   }
 
-  // The only place sinks are called. A sink that throws is a socket that is gone.
+  // The only place sinks are called. A sink that throws is a socket that is gone. A session that is
+  // terminal and has delivered its last output leaves the registry in the same step.
   private deliverAll(): void {
     for (let pass = 0; pass < MAX_SETTLE_PASSES; pass++) {
       let any = false;
       for (const session of [...this.sessions]) {
-        if (!session.pending) continue;
-        any = true;
-        if (!session.deliver()) this.end(session, undefined, 'quiet');
+        if (session.pending) {
+          any = true;
+          if (!session.deliver()) this.end(session, undefined, 'quiet');
+        }
         if (session.state === 'closed' && !session.pending) this.sessions.delete(session);
       }
       if (!any) return;
@@ -244,26 +271,26 @@ export class Room implements RoomCore, SessionHost {
     if (typeof sink?.send !== 'function' || typeof sink.close !== 'function') {
       throw new RoomError('bad_argument', 'sink needs send and close');
     }
-    const sampled = this.sample();
-    if (!this.busy) this.cur = sampled;
+    const at = this.ingress();
     const id = Uint8Array.from(playerId);
-    const session = new Session(this, sink, id, playerKey(id), sampled.mono, this.clock);
-    this.sessions.add(session);
-    if (this.stopped) this.end(session, ByeReason.restart);
-    this.run(() => undefined);
+    const session = new Session(this, sink, id, playerKey(id));
+    this.submit(at, () => {
+      session.register(this.cur.mono);
+      this.sessions.add(session);
+      if (this.stopped) this.end(session, ByeReason.restart);
+    });
     return session;
   }
 
   handleFrame(session: Session, frame: unknown): void {
-    const early = this.busy ? undefined : this.sample();
-    this.run(() => {
-      this.cur = early ?? this.trySample();
-      this.frame(session, frame);
-    });
+    if (session.state === 'closed') return;
+    const at = this.ingress();
+    const bytes = this.draining && frame instanceof Uint8Array ? Uint8Array.from(frame) : frame;
+    this.submit(at, () => this.frame(session, bytes));
   }
 
   private frame(session: Session, frame: unknown): void {
-    if (session.state === 'closed' || this.applyDue(session)) return;
+    if (session.state === 'closed') return;
     let messages: ClientMessage[];
     try {
       if (!(frame instanceof Uint8Array))
@@ -275,15 +302,17 @@ export class Room implements RoomCore, SessionHost {
       this.end(session, undefined);
       return;
     }
+    // Deadlines are applied before EACH record, with this frame's one sample.
     for (const message of messages) {
-      if ((session.state as SessionState) === 'closed') break;
+      if ((session.state as SessionState) === 'closed' || this.applyDue(session)) break;
       this.dispatch(session, message);
     }
   }
 
   handleDisconnected(session: Session): void {
-    this.run(() => {
-      this.cur = this.trySample();
+    if (session.state === 'closed') return;
+    const at = this.ingressOrLast();
+    this.submit(at, () => {
       const character = session.character;
       if (character && character.session === session && this.dueKind(character) === 'idle') {
         // The idle time was already up: it sleeps now instead of starting a grace period.
@@ -311,7 +340,7 @@ export class Room implements RoomCore, SessionHost {
   }
 
   private helloDue(session: Session): boolean {
-    return this.cur.mono - session.connectedMono >= this.config.helloTimeoutMs;
+    return this.cur.mono >= deadlineAfter(session.connectedMono, this.config.helloTimeoutMs);
   }
 
   // Which sleep deadline, if any, has passed: with no socket only the grace end counts; with a
@@ -322,7 +351,7 @@ export class Room implements RoomCore, SessionHost {
         ? 'grace'
         : undefined;
     }
-    return this.cur.mono - character.lastActivityMono >= this.config.idleSleepMs
+    return this.cur.mono >= deadlineAfter(character.lastActivityMono, this.config.idleSleepMs)
       ? 'idle'
       : undefined;
   }
@@ -378,15 +407,13 @@ export class Room implements RoomCore, SessionHost {
   // (3) characters whose grace or idle time ran out, (4) the checkpoint. A reading below an
   // earlier one is treated as no time passing.
   advance(nowMs: number): void {
-    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs < 0 || nowMs > MAX_TIME) {
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs < 0 || nowMs > MONO_MAX) {
       throw new ClockError(`advance needs a finite time from 0 to 2^53, got ${String(nowMs)}`);
     }
-    const early = this.busy ? undefined : this.sample(nowMs);
-    this.run(() => {
-      const sampled = early ?? this.sample(nowMs);
-      this.cur = sampled;
+    const at = this.ingress(nowMs);
+    this.submit(at, () => {
       if (this.stopped) return;
-      const t = sampled.mono;
+      const t = this.cur.mono;
       for (const session of [...this.sessions]) {
         if (session.state === 'awaiting' && this.helloDue(session)) this.end(session, undefined);
       }
@@ -406,9 +433,9 @@ export class Room implements RoomCore, SessionHost {
   // Saves and sleeps everything awake, tells every connected client BYE(restart), closes the sinks
   // and refuses later connections with BYE(restart). Never throws on a bad clock.
   shutdown(): void {
-    this.run(() => {
+    const at = this.ingressOrLast();
+    this.submit(at, () => {
       if (this.stopped) return;
-      this.cur = this.trySample();
       this.stopped = true;
       for (const character of this.bySlot()) this.sleep(character, ByeReason.restart);
       for (const session of [...this.sessions]) {
@@ -419,7 +446,7 @@ export class Room implements RoomCore, SessionHost {
 
   // Expired characters were removed from the database (the purge's `onRemoved`): tell the listener.
   // An awake id can never be in the list (the store deletes asleep rows only); if one is, it is
-  // reported and kept out of the notification.
+  // reported and kept out of the notification. The ids are validated and copied at the call.
   forget(ids: readonly number[]): void {
     if (!Array.isArray(ids)) throw new RangeError('forget needs an array of character ids');
     for (const id of ids) {
@@ -429,9 +456,10 @@ export class Room implements RoomCore, SessionHost {
         );
       }
     }
-    this.run(() => {
-      const gone = ids.filter((id) => !this.byId.has(id));
-      if (gone.length !== ids.length) this.log('room: ignored awake ids in a purge notification');
+    const copy = this.draining ? [...ids] : ids;
+    this.submit(undefined, () => {
+      const gone = copy.filter((id) => !this.byId.has(id));
+      if (gone.length !== copy.length) this.log('room: ignored awake ids in a purge notification');
       if (gone.length > 0) this.listener.onForget?.(gone);
     });
   }
@@ -513,11 +541,11 @@ export class Room implements RoomCore, SessionHost {
     exit: SessionExit = reason === undefined ? 'quiet' : 'deliver',
   ): void {
     if (session.state === 'closed') return;
-    session.terminate(exit, reason === undefined ? undefined : { type: 'BYE', reason });
     const character = session.character;
+    session.terminate(exit, reason === undefined ? undefined : { type: 'BYE', reason });
     if (character && character.session === session) {
       character.session = undefined;
-      character.graceEndsMono = this.cur.mono + this.config.graceMs;
+      character.graceEndsMono = deadlineAfter(this.cur.mono, this.config.graceMs);
     }
   }
 

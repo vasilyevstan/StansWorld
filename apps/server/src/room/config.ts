@@ -26,6 +26,9 @@ export const ROOM_DEFAULTS = {
   checkpointMs: 5_000,
 } as const;
 
+// The most operations one outermost call may run: the one it made plus what sinks and hooks asked
+// for meanwhile. It only stops a sink that re-enters the room forever.
+export const MAX_CHAINED_OPERATIONS = 1000;
 function positive(name: string, value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
     throw new RoomError('bad_config', `${name} must be a positive number, got ${value}`);

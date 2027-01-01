@@ -38,7 +38,7 @@ export function compose(options: ComposeOptions): Composed {
   const store = openStore(dbPath, { clock, ttlMs: config.inactiveTtlMs, log });
   const catalog = options.catalog ?? loadCatalog();
   const world = options.world ?? createTestWorld('a');
-  const limiters = createLimiters(clock);
+  const limiters = createLimiters();
   const room = new Room({
     store,
     clock,

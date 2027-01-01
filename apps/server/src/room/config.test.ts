@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { TestClock } from '../clock';
-import { TokenBucket } from '../rateLimit';
 import { resolveRoomConfig } from './config';
 import { RoomError } from './errors';
 
@@ -31,19 +29,5 @@ describe('resolveRoomConfig', () => {
       }
     }
     expect(() => resolveRoomConfig(0)).toThrow(/ttlMs/);
-  });
-});
-
-describe('TokenBucket on the monotonic clock', () => {
-  it('ignores wall-clock steps and refills with monotonic time', () => {
-    const clock = new TestClock();
-    const bucket = new TokenBucket({ perSecond: 1, burst: 1 }, clock, 'monotonic');
-    expect(bucket.tryTake()).toBe(true);
-    clock.set(clock.now() + 3_600_000);
-    expect(bucket.tryTake()).toBe(false);
-    clock.advance(999);
-    expect(bucket.tryTake()).toBe(false);
-    clock.advance(1);
-    expect(bucket.tryTake()).toBe(true);
   });
 });

@@ -160,8 +160,11 @@ async function createCharacter(req: IncomingMessage, res: ServerResponse, deps: 
   const body = await readJsonObject(req, ['name', 'appearance']);
   const name = parseName(body.name, deps);
   const appearance = parseAppearance(body.appearance, deps);
-  const bucket = deps.limiters.create.bucket(playerKey(player.id));
-  if (!bucket.tryTake()) throw fail(429, 'rate_limited', { retryAfterMs: bucket.retryAfterMs() });
+  const wall = deps.clock.now();
+  const bucket = deps.limiters.create.bucket(playerKey(player.id), wall);
+  if (!bucket.tryTake(1, wall)) {
+    throw fail(429, 'rate_limited', { retryAfterMs: bucket.retryAfterMs(1, wall) });
+  }
   const row = deps.store.createCharacter({
     playerId: player.id,
     name,
@@ -192,17 +195,18 @@ async function editCharacter(req: IncomingMessage, res: ServerResponse, id: numb
 
   // Check both buckets before spending either, so a refusal consumes nothing.
   const key = playerKey(player.id);
-  const appearanceBucket = deps.limiters.appearance.bucket(key);
-  const renameBucket = deps.limiters.rename.bucket(key);
+  const mono = deps.clock.monotonic();
+  const appearanceBucket = deps.limiters.appearance.bucket(key, mono);
+  const renameBucket = deps.limiters.rename.bucket(key, mono);
   const blocked = [
-    relooks && !appearanceBucket.canTake() ? appearanceBucket.retryAfterMs() : 0,
-    renames && !renameBucket.canTake() ? renameBucket.retryAfterMs() : 0,
+    relooks && !appearanceBucket.canTake(1, mono) ? appearanceBucket.retryAfterMs(1, mono) : 0,
+    renames && !renameBucket.canTake(1, mono) ? renameBucket.retryAfterMs(1, mono) : 0,
   ];
   if (blocked.some((ms) => ms > 0)) {
     throw fail(429, 'rate_limited', { retryAfterMs: Math.max(...blocked) });
   }
-  if (relooks) appearanceBucket.tryTake();
-  if (renames) renameBucket.tryTake();
+  if (relooks) appearanceBucket.tryTake(1, mono);
+  if (renames) renameBucket.tryTake(1, mono);
 
   // Editing an asleep character in the roster never touches last_active_at.
   const row = deps.store.updateCharacter(id, { name, appearance });

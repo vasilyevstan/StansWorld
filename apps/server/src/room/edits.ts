@@ -74,12 +74,15 @@ export function appearance(
   }
   const code = encodeAppearance(decoded.appearance);
   const changed = Buffer.compare(code, current.appearance) !== 0;
-  const bucket = core.limiters.appearance.bucket(session.playerKey);
-  if (changed && !bucket.canTake()) {
+  const mono = core.mono();
+  const bucket = core.limiters.appearance.bucket(session.playerKey, mono);
+  if (changed && !bucket.canTake(1, mono)) {
     reject(session, RejectReason.rate);
     return;
   }
-  if (commit(core, session, character, current, { appearance: code }) && changed) bucket.tryTake();
+  if (commit(core, session, character, current, { appearance: code }) && changed) {
+    bucket.tryTake(1, mono);
+  }
 }
 
 // RENAME: the shared name rules and blocklist, then, for a name that actually changes, the
@@ -101,10 +104,13 @@ export function rename(
     return;
   }
   const changed = result.name !== current.name;
-  const bucket = core.limiters.rename.bucket(session.playerKey);
-  if (changed && !bucket.canTake()) {
+  const mono = core.mono();
+  const bucket = core.limiters.rename.bucket(session.playerKey, mono);
+  if (changed && !bucket.canTake(1, mono)) {
     reject(session, RejectReason.rate);
     return;
   }
-  if (commit(core, session, character, current, { name: result.name }) && changed) bucket.tryTake();
+  if (commit(core, session, character, current, { name: result.name }) && changed) {
+    bucket.tryTake(1, mono);
+  }
 }

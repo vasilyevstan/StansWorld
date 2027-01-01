@@ -1,6 +1,5 @@
 import { RATE_LIMITS, encodeServerFrame, type ServerMessage } from '@stansworld/protocol';
 import { TokenBucket } from '../rateLimit';
-import type { Clock } from '../clock';
 import type { AwakeCharacter } from './awake';
 
 // The transport the room writes to. `close` must be idempotent and must not call back into the
@@ -31,8 +30,10 @@ export class Session {
   state: SessionState = 'awaiting';
   character: AwakeCharacter | undefined;
   exit: SessionExit | undefined;
-  readonly moveBucket: TokenBucket;
-  readonly profileBucket: TokenBucket;
+  // Set by the room when the connect operation runs (in queue order).
+  connectedMono = 0;
+  moveBucket: TokenBucket = new TokenBucket(RATE_LIMITS.move, 0);
+  profileBucket: TokenBucket = new TokenBucket(RATE_LIMITS.profileReq, 0);
   private outbox: ServerMessage[] = [];
   private finished = false;
 
@@ -41,11 +42,13 @@ export class Session {
     private readonly sink: Sink,
     readonly playerId: Uint8Array,
     readonly playerKey: string,
-    readonly connectedMono: number,
-    clock: Clock,
-  ) {
-    this.moveBucket = new TokenBucket(RATE_LIMITS.move, clock, 'monotonic', connectedMono);
-    this.profileBucket = new TokenBucket(RATE_LIMITS.profileReq, clock, 'monotonic', connectedMono);
+  ) {}
+
+  // The connect operation ran at `mono`: the HELLO deadline and both buckets start there.
+  register(mono: number): void {
+    this.connectedMono = mono;
+    this.moveBucket = new TokenBucket(RATE_LIMITS.move, mono);
+    this.profileBucket = new TokenBucket(RATE_LIMITS.profileReq, mono);
   }
 
   // One client WebSocket frame: a whole number of messages, 1 to 256 bytes.
@@ -74,12 +77,15 @@ export class Session {
     );
   }
 
-  // Makes the session terminal. State only: the sink is not touched until `deliver`.
+  // Makes the session terminal. State only: the sink is not touched until `deliver`. The links to
+  // its character are dropped here; the room drops the session from its registry once `deliver`
+  // has sent the last output.
   terminate(exit: SessionExit, farewell?: ServerMessage): void {
     if (this.state === 'closed') return;
     if (farewell) this.outbox.push(farewell);
     this.state = 'closed';
     this.exit = exit;
+    this.character = undefined;
     if (exit !== 'deliver') this.outbox = [];
     if (exit === 'dead') this.finished = true;
   }

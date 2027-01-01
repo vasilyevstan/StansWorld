@@ -25,8 +25,7 @@ let room: Room;
 // The room and the HTTP API run on the same store, clock and limiters, as in index.ts.
 beforeEach(async () => {
   const world = createTestWorld('a');
-  const clock = { now: () => h.clock.now(), monotonic: () => h.clock.monotonic() };
-  const limiters = createLimiters(clock);
+  const limiters = createLimiters();
   h = await startHarness({
     limiters,
     spawn: (id) => room.spawnFor(id),

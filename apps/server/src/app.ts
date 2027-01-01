@@ -40,7 +40,7 @@ export function createApp(deps?: AppDeps): Server {
     nameFilter: deps.nameFilter ?? createNameFilter(),
     allowedOrigins: normaliseOrigins(deps.allowedOrigins),
     ttlMs: deps.ttlMs,
-    limiters: deps.limiters ?? createLimiters(deps.clock),
+    limiters: deps.limiters ?? createLimiters(),
     spawn: deps.spawn ?? defaultSpawn,
     log: deps.log ?? console.log,
   };
