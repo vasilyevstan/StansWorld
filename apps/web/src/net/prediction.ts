@@ -1,6 +1,7 @@
-import { Motion } from '@stansworld/protocol';
+import { Motion, quantise } from '@stansworld/protocol';
 import {
   MOTION_SPEED_MPS,
+  MoveValidator,
   Nav,
   PATH_SAMPLE_M,
   groundY,
@@ -57,6 +58,12 @@ export class LocalPlayer {
     this.state = Motion.idle;
     this.jumpLeftS = 0;
     this.jumpSpeed = 0;
+    this.anchor = undefined;
+    try {
+      this.anchor = { x: quantise(x), z: quantise(z) };
+    } catch {
+      // a pose outside the world is never sent either
+    }
   }
 
   step(dtSec: number, intent: MoveIntent): void {
@@ -108,13 +115,29 @@ export class LocalPlayer {
   private advanceStep(ux: number, uz: number, speed: number, dtSec: number): void {
     const dx = ux * speed * dtSec;
     const dz = uz * speed * dtSec;
-    if (isWalkable(this.world, this.x + dx, this.z + dz)) {
+    if (this.canStand(this.x + dx, this.z + dz)) {
       this.x += dx;
       this.z += dz;
-    } else if (dx !== 0 && isWalkable(this.world, this.x + dx, this.z)) {
+    } else if (dx !== 0 && this.canStand(this.x + dx, this.z)) {
       this.x += dx;
-    } else if (dz !== 0 && isWalkable(this.world, this.x, this.z + dz)) {
+    } else if (dz !== 0 && this.canStand(this.x, this.z + dz)) {
       this.z += dz;
     }
+  }
+
+  // Walkable, and the straight line from the last pose sent is one the server's path check
+  // accepts: the server validates that chord, not the route taken.
+  private canStand(x: number, z: number): boolean {
+    if (!isWalkable(this.world, x, z)) return false;
+    const anchor = this.anchor;
+    if (!anchor) return true;
+    // A fresh validator with a full bucket judges only the path (a blocked path is reported as
+    // blocked even when the distance is over budget as well).
+    const judge = new MoveValidator(this.world, { x: anchor.x, z: anchor.z, heading: 0 }, 0);
+    const decision = judge.move(
+      { x: quantise(x), z: quantise(z), heading: 0, state: Motion.run },
+      10_000,
+    );
+    return !(decision.kind === 'correct' && decision.reason === 'blocked');
   }
 }

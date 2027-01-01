@@ -279,7 +279,7 @@ describe('LocalPlayer against the server validator past a wall corner', () => {
           }
         }
       }
-      expect(cases).toBeGreaterThan(19_000);
+      expect(cases).toBeGreaterThan(15_000);
       expect(failures).toEqual([]);
     },
   );

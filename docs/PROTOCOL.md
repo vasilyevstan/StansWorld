@@ -288,7 +288,9 @@ limits, the session rules or whether a name or look is acceptable; the server do
   CORRECT the client applies it, discards pending MOVEs and sends one for the corrected position.
   Heading byte = atan2(dx, dz) / 2pi * 256 (0 is +z, 64 is +x). The local prediction moves in steps of
   at most 0.2 s, each checked against the walkable test (the server samples a path every 1 m), so a
-  long frame cannot cross a wall.
+  long frame cannot cross a wall. The server validates the straight chord from the last accepted
+  MOVE, not the route, so a step is also taken only when that chord from the last pose the client
+  sent (the corrected pose after a CORRECT) passes the server's own path check.
 - **World pack.** A WELCOME `worldHash` different from the loaded world's sends no MOVE, calls
   `reload()` and HELLOs again (not when the session was left meanwhile); a second mismatch in a row
   ends in outdated(world).

@@ -181,7 +181,10 @@ export class NetClient {
       },
       now,
     );
-    if (move) this.send(move);
+    if (move) {
+      this.player.anchorAt(move.x, move.z);
+      this.send(move);
+    }
     this.pumpProfiles();
     return {
       x: this.player.x,
@@ -213,6 +216,10 @@ export class NetClient {
   // ---- sockets
 
   private openSocket(phase: Phase): void {
+    if (phase === 'resume' && this.deps.clock.now() >= this.graceEndsAtMs) {
+      this.endGrace();
+      return;
+    }
     this.detach(CLOSE_NORMAL);
     this.phase = phase;
     const socket = this.deps.connect();
@@ -403,7 +410,8 @@ export class NetClient {
     this.lastProfilePlanMs = -Infinity;
     const epoch = this.epoch;
     this.setState({ kind: 'world' });
-    if (epoch !== this.epoch) return;
+    // A listener may have gone Back, disposed or moved the session on inside the announcement.
+    if (epoch !== this.epoch || this.leaving || this.sleepRequested) return;
     this.armActivity();
     this.armPing();
     const now = this.deps.clock.now();
@@ -542,13 +550,21 @@ export class NetClient {
     const epoch = this.epoch;
     this.setState({ kind: 'disconnected' });
     if (epoch !== this.epoch) return;
-    this.arm('grace', GRACE_MS, () => {
-      this.cancelAll();
-      this.detach(CLOSE_NORMAL);
-      this.epoch++;
-      this.toTitle('grace_over');
-    });
+    // A listener may have let time pass inside the announcement.
+    const left = this.graceEndsAtMs - this.deps.clock.now();
+    if (left <= 0) {
+      this.endGrace();
+      return;
+    }
+    this.arm('grace', left, () => this.endGrace());
     this.openSocket('resume');
+  }
+
+  private endGrace(): void {
+    this.cancelAll();
+    this.detach(CLOSE_NORMAL);
+    this.epoch++;
+    this.toTitle('grace_over');
   }
 
   // ---- timers
