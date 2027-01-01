@@ -16,6 +16,17 @@ const PACKAGE = {
 };
 const PKG_NAME = `KTX-Software-${KTX_VERSION}-Darwin-arm64`;
 
+/** The downloaded package must be exactly the pinned one: same size and same SHA-256. */
+export function verifyPackage(
+  bytes: Uint8Array,
+  pinned: { bytes: number; sha256: string } = PACKAGE,
+): void {
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (bytes.length !== pinned.bytes || sha256 !== pinned.sha256) {
+    throw new Error(`KTX-Software package does not match the pinned checksum (got ${sha256})`);
+  }
+}
+
 async function installedVersion(bin: string): Promise<string | null> {
   try {
     await access(bin);
@@ -52,10 +63,7 @@ export async function installKtx(
     const response = await fetch(PACKAGE.url);
     if (!response.ok) throw new Error(`download failed: HTTP ${response.status}`);
     const bytes = new Uint8Array(await response.arrayBuffer());
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    if (bytes.length !== PACKAGE.bytes || sha256 !== PACKAGE.sha256) {
-      throw new Error(`KTX-Software package does not match the pinned checksum (got ${sha256})`);
-    }
+    verifyPackage(bytes);
     const pkg = path.join(work, 'ktx.pkg');
     await writeFile(pkg, bytes);
     const expanded = path.join(work, 'expanded');
