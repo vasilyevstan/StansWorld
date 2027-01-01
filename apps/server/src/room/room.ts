@@ -1,6 +1,7 @@
 import { createNameFilter, type Catalog, type NameFilter } from '@stansworld/characters';
 import {
   ByeReason,
+  ForgetReason,
   ProtocolError,
   U48_MAX,
   decodeClientFrame,
@@ -22,6 +23,7 @@ import {
 import type { RoomCore } from './core';
 import { ClockError, describeError, RoomError } from './errors';
 import { appearance, rename } from './edits';
+import { Interest } from './interest';
 import { join } from './join';
 import { move, ping, profileRequest } from './play';
 import {
@@ -100,6 +102,7 @@ export class Room implements SessionHost {
   private readonly byPlayer = new Map<string, AwakeCharacter>();
   private readonly slots: (AwakeCharacter | undefined)[];
   private readonly sessions = new Set<Session>();
+  private readonly skippedIds = new Set<number>();
   private readonly queue: Job[] = [];
   private draining = false;
   private disposing = false;
@@ -109,6 +112,8 @@ export class Room implements SessionHost {
   // What the message handlers may use: a frozen object of closures, so the helpers behind it are
   // not members of the exported class (a foreign handle cannot reach them).
   private readonly core: RoomCore;
+  // Which sleepers each client is told about (CELL, CELL_DROP, FORGET); fed by the hooks below.
+  private readonly interest: Interest;
   private highMono = 0;
   private cur: Sample;
   private lastGood: Sample;
@@ -123,7 +128,7 @@ export class Room implements SessionHost {
     this.roomWorld = createRoomWorld(options.world, options.capsule);
     this.nameFilter = options.nameFilter ?? createNameFilter();
     this.limiters = options.limiters ?? createLimiters();
-    this.listener = this.guarded(options.listener ?? {});
+    this.listener = this.composeListener(options.listener ?? {});
     const log = options.log ?? console.log;
     // A logger that throws is dropped silently: logging can never affect the room.
     this.log = (message) => {
@@ -146,6 +151,13 @@ export class Room implements SessionHost {
     if (!Number.isInteger(worldEpochMs) || worldEpochMs < 0 || worldEpochMs > U48_MAX) {
       throw new RoomError('bad_config', `world epoch ${describeError(worldEpochMs)} is not a u48`);
     }
+    this.interest = new Interest({
+      store: this.store,
+      ttlMs: this.config.ttlMs,
+      mono: () => this.cur.mono,
+      wall: () => this.cur.wall,
+      log: this.log,
+    });
     this.core = Object.freeze<RoomCore>({
       store: this.store,
       clock: this.clock,
@@ -166,6 +178,37 @@ export class Room implements SessionHost {
       markActive: (character, mono) => this.markActive(character, mono),
       sleepIfDue: (character) => this.sleepIfDue(character),
     });
+  }
+
+  // The room's own interest hooks run first, then the caller's listener; each is guarded, so
+  // neither can stop the other or the operation.
+  private composeListener(user: RoomListener): RoomListener {
+    const own = this.guarded({
+      onAttach: (character, session, kind) => this.interest.attach(character, session, kind),
+      onMove: (character) => this.interest.moved(character),
+      onSleep: (character) => this.interest.slept(character),
+      onForget: (ids) => this.interest.forgotten(ids, ForgetReason.expired),
+    });
+    const theirs = this.guarded(user);
+    return {
+      onAttach: (character, session, kind) => {
+        own.onAttach?.(character, session, kind);
+        theirs.onAttach?.(character, session, kind);
+      },
+      onMove: (character) => {
+        own.onMove?.(character);
+        theirs.onMove?.(character);
+      },
+      onSleep: (character) => {
+        own.onSleep?.(character);
+        theirs.onSleep?.(character);
+      },
+      onProfile: (character, revision) => theirs.onProfile?.(character, revision),
+      onForget: (ids) => {
+        own.onForget?.(ids);
+        theirs.onForget?.(ids);
+      },
+    };
   }
 
   // Observers (listener hooks) can never interrupt a transition or a flush: an error in one is
@@ -543,6 +586,7 @@ export class Room implements SessionHost {
         }
       }
       for (const character of this.bySlot()) this.sleepIfDue(character);
+      this.interest.tick();
       if (t - this.lastCheckpointMono >= this.config.checkpointMs) {
         this.lastCheckpointMono = t;
         this.checkpoint();
@@ -566,22 +610,46 @@ export class Room implements SessionHost {
 
   // Expired characters were removed from the database (the purge's `onRemoved`): tell the listener.
   // An awake id can never be in the list (the store deletes asleep rows only); if one is, it is
-  // reported and kept out of the notification. The ids are validated and copied at the call.
+  // reported and kept out of the notification. The ids are validated and copied at the call. An
+  // integer above the wire limit cannot be announced: it is skipped (logged once per id) and the
+  // rest of the batch is processed; anything that is not a positive integer is refused.
   forget(ids: readonly number[]): void {
     if (!Array.isArray(ids)) throw new RangeError('forget needs an array of character ids');
     for (const id of ids) {
-      if (!Number.isInteger(id) || id < 1 || id > MAX_FORGET_ID) {
+      if (!Number.isInteger(id) || id < 1) {
         throw new RangeError(
           `character id ${describeError(id)} is not an integer from 1 to ${MAX_FORGET_ID}`,
         );
       }
     }
-    const copy = this.draining ? [...ids] : ids;
+    const big = ids.filter((id) => id > MAX_FORGET_ID);
+    const copy = ids.filter((id) => id <= MAX_FORGET_ID);
     this.submit(undefined, () => {
+      // Ids the wire cannot carry leave the interest index silently; their skip is logged (user
+      // code) here, inside the operation, so anything the logger calls queues behind the purge.
+      this.interest.discard(big);
+      for (const id of big) {
+        if (this.skippedIds.has(id)) continue;
+        this.skippedIds.add(id);
+        this.log(`room: purge id ${id} is above ${MAX_FORGET_ID} and cannot be announced; skipped`);
+      }
       const gone = copy.filter((id) => !this.byId.has(id));
       if (gone.length !== copy.length) this.log('room: ignored awake ids in a purge notification');
       if (gone.length > 0) this.listener.onForget?.(gone);
     });
+  }
+
+  // A sleeper was created, edited or deleted outside the room (the HTTP API): re-read it from the
+  // store. Clients that list it hear about a change in their next CELL (after the next `advance`),
+  // and about a deleted one at once with FORGET. Takes one clock sample like the other calls.
+  refreshSleeper(id: number): void {
+    if (!Number.isInteger(id) || id < 1 || id > MAX_FORGET_ID) {
+      throw new RangeError(
+        `character id ${describeError(id)} is not an integer from 1 to ${MAX_FORGET_ID}`,
+      );
+    }
+    const at = this.ingress();
+    this.submit(at, () => this.interest.changed(id));
   }
 
   // ----- what the core object offers the handlers -----

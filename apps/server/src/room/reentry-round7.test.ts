@@ -83,9 +83,9 @@ describe('R7-1 the logger runs in a state where a call is an ordinary new operat
     expect(forgotten).toEqual([[77]]);
     expect([...fx.room.registeredSessions].some((s) => s.state === 'closed')).toBe(false);
     expect(state.late!.sink.closed).toBe(1);
-    const welcomes = logger.sink.messages.length;
+    const welcomes = logger.sink.all.length;
     handles[2].session.receive(ping(4));
-    expect(logger.sink.messages).toHaveLength(welcomes);
+    expect(logger.sink.all).toHaveLength(welcomes);
     expect(logger.sink.messages.filter((m) => m.type === 'WELCOME')).toHaveLength(1);
     expect(forgotten).toEqual([[77]]);
   });

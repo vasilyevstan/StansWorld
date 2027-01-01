@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { CharacterState } from '../store';
 import { MAX_CHAINED_OPERATIONS, MAX_SETTLE_PASSES } from './config';
-import { frame, hello, leaks, makeFixture, moveTo, playerBytes, resume } from './kit';
+import {
+  frame,
+  hello,
+  leaks,
+  makeFixture,
+  moveTo,
+  playerBytes,
+  resume,
+  spyRefreshSleeper,
+} from './kit';
 import type { Session, Sink } from './session';
 
 // Class-level evidence for re-entrancy: sinks and the logger that call back into the room (valid and
@@ -44,6 +53,9 @@ interface Item {
 // Steps whose before/after snapshot comparison was skipped because a dead handle was still pending.
 let steps = 0;
 let skipped = 0;
+// How often refreshSleeper reached the room, counted by a spy at the room boundary (not beside the
+// call sites), split by the two switches: the re-entrant action and the main step.
+const refreshes = { action: 0, step: 0 };
 
 function runSeed(seed: number): void {
   const rng = mulberry32(0x5a17c0de ^ seed);
@@ -100,6 +112,10 @@ function runSeed(seed: number): void {
     },
   });
   try {
+    let inAction = 0;
+    spyRefreshSleeper(f.room, () => {
+      refreshes[inAction > 0 ? 'action' : 'step'] += 1;
+    });
     const charIds = Array.from({ length: PLAYERS }, (_, i) => f.character(i + 1, `P${i + 1}`).id);
 
     const connectNew = (forever = chance(0.05)): void => {
@@ -127,6 +143,7 @@ function runSeed(seed: number): void {
 
     action = (): void => {
       const pick = (): Item | undefined => items[int(items.length)];
+      inAction += 1;
       try {
         switch (int(6)) {
           case 0:
@@ -146,11 +163,14 @@ function runSeed(seed: number): void {
             break;
           default:
             if (chance(0.05)) f.room.shutdown();
-            else f.room.forget([100 + int(50)]);
+            else if (chance(0.4)) {
+              f.room.refreshSleeper(charIds[int(PLAYERS)]);
+            } else f.room.forget([100 + int(50)]);
         }
       } catch {
         // a re-entrant call may be refused or throw: nothing to report to
       }
+      inAction -= 1;
     };
 
     const hook = (site: 'send' | 'close', forever: boolean): void => {
@@ -230,7 +250,9 @@ function runSeed(seed: number): void {
             f.room.advance(f.clock.monotonic() + int(30_000));
             break;
           case 6:
-            f.room.forget([100 + int(50)]);
+            if (chance(0.4)) {
+              f.room.refreshSleeper(charIds[int(PLAYERS)]);
+            } else f.room.forget([100 + int(50)]);
             break;
           default:
             if (chance(0.15)) f.room.shutdown();
@@ -294,7 +316,11 @@ describe('R6-6 re-entrancy fuzz', () => {
         failures.push(`seed ${seed}: ${(error as Error).message.split('\n')[0]}`);
       }
     }
-    console.log(`fuzz: ${skipped} of ${steps} snapshot comparisons skipped`);
+    console.log(
+      `fuzz: ${skipped} of ${steps} snapshot comparisons skipped, refreshes ${refreshes.action} re-entrant + ${refreshes.step} in steps`,
+    );
+    expect(refreshes.action).toBeGreaterThan(0);
+    expect(refreshes.step).toBeGreaterThan(0);
     expect(failures).toEqual([]);
   }, 600_000);
 });

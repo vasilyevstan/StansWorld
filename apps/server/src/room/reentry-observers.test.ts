@@ -46,7 +46,7 @@ describe('F18 a connect dropped at the chain cap is disposed, never left half al
     expect((error as RoomError).code).toBe('reentry_limit');
     const { session, sink } = dropped!;
     expect(sink.closed).toBe(1);
-    expect(sink.messages).toEqual([]);
+    expect(sink.all).toEqual([]);
     expect(session.state).toBe('closed');
     expect(fx.room.registeredSessions.has(session)).toBe(false);
 

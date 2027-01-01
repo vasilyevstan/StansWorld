@@ -132,7 +132,7 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   state: the thrown value is kept raw until the room is quiet, so printing it (its `toString` is user code) is an ordinary new operation's business too. Every other diagnostic that prints a user value (a hook or queued-operation failure, a fault while delivering) is built in the drain loop or a disposal pass; the chain-cap log and the late-fault log run in a quiet room; a value checked at ingress (clock reading, arguments) is printed in the caller's state, before anything is queued.
   Public surface of `Room`: the readonly fields and getters (`pendingOperations` is the queue length, zero whenever the room is quiet),
   `slotOccupant`, `spawnFor`, `connect`, `handleFrame` and `handleDisconnected` (issued handles only),
-  `advance`, `shutdown`, `forget`. The helpers the message handlers need (`bye`, `addAwake`, `sleep`,
+  `advance`, `shutdown`, `forget`, `refreshSleeper`. The helpers the message handlers need (`bye`, `addAwake`, `sleep`,
   `markActive`, `sleepIfDue`, the operation's `mono` and `wall`) are not members of the class: the
   constructor builds a private, frozen `RoomCore` object of closures and hands that to the
   handlers, so a foreign session cannot be terminalised through them. Listener hooks (the fixed list `onAttach`, `onMove`,
@@ -144,6 +144,43 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
 - **Atomic wake and composition.** `store.wakeAtomic` retires the grace character and wakes the target in
   one transaction; room maps change only after commit. `compose.ts` builds store, one shared `Limiters`,
   app and room; `index.ts` only listens and handles signals.
+- **Sleepers and cells (3b-1).** `room/aoi.ts` (cell maths), `room/sleepers.ts` (the sleeper cell
+  index) and `room/interest.ts` (per-session subscriptions) are pure: no sockets, timers or wall
+  clock; the room hands them its samples. The index is built at boot from `store.listAsleep()`
+  (expired rows skipped) and is kept current by the room's own listener hooks, which run before the
+  user's listener (each guarded like any hook): `onAttach` (a wake removes the sleeper, FORGET woke;
+  then the 5x5 subscription, 9 to 25 CELLs queued right after WELCOME), `onMove` (a border crossing
+  adds the new cells; a cell is dropped, CELL_DROP, only beyond 7x7), `onSleep` (the new sleeper is
+  added) and `onForget` (FORGET, removed from the index). `room.refreshSleeper(id)` re-reads one row
+  from the store (created, renamed, re-looked, deleted): a missing row is FORGET deleted, an awake
+  one FORGET woke, anything else is upserted. An expired row is never announced by a refresh (only
+  the purge sends FORGET expired): a session that lists it keeps it, nobody new is told about it.
+  The HTTP API will call it in 3c. A CELL that
+  replaces a known cell is sent only from `advance`, at most once per 10 s per cell per session and
+  only if its content changed; FORGET is immediate, only for ids the client was told about, and one
+  per session even if the sleeper is held in two cells. A
+  cell lists at most 48 sleepers: the viewer's own first, then ascending id, plus an overflow count.
+  A replacement CELL keeps an entry the session already knows even after it expires, until the purge
+  sends FORGET(expired): the session's knowledge of an expired sleeper ends only at a FORGET (purge,
+  woke, deleted) or at the CELL_DROP of the cell that lists it, never because the sleeper moved. The
+  last records sent per cell (id, x, z, heading, revision) are the snapshot: a replacement CELL
+  reserves first every snapshot record whose sleeper is expired and not yet forgotten, using the
+  current row where the sleeper still stands in that cell and is encodable, and the record as last
+  sent where it moved or its row can no longer be encoded (it was encodable when sent)
+  (stale for at most the rest of the purge interval). Those entries take their slots first (ranking
+  never evicts them), the free slots go to the rest (own, then id) and what does not fit counts as
+  overflow. The purge clears the sleeper from every snapshot and queues one FORGET per session.
+  Expired sleepers are never admitted to a first listing or a new subscription, and an expired row
+  nobody knows is not indexed by a refresh (a later wall-clock rollback does not bring it back until
+  it is refreshed or the server restarts). A row whose id or revision is not an
+  integer in 0..2^28-1 cannot be encoded: it is left out of every CELL (not counted as overflow)
+  and logged once per id, so one bad row never breaks a neighbour's join. `room.forget` takes an id
+  above 2^28-1 out of the interest index without any message or listener call, logs the skip once
+  per id inside the purge operation (so anything the logger calls queues behind the purge) and
+  still processes the rest of the batch. The API does not stop such
+  values, it only makes them impractical: creation is limited to 1 per minute sustained and
+  appearance edits to 4 per second, so one character needs about 2 years of continuous editing
+  (2^28 / 4 per s = 67 million s) to reach a revision past the limit; rename alone is 1 per 10 s.
 - **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
   WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
 - **Sleep order** (commit, then notify). Save position and `last_active_at`, state asleep; queue SLEEP

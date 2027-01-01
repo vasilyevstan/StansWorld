@@ -503,3 +503,19 @@ describe('wakeAtomic', () => {
     store.close();
   });
 });
+
+describe('listAsleep', () => {
+  it('returns every sleeping character in id order and skips awake ones', () => {
+    const store = open(tmp.file('db.sqlite'));
+    const one = newPlayer(store, 1);
+    const two = newPlayer(store, 2);
+    const a = store.createCharacter({ playerId: one, name: 'Ann', appearance: look(), spawn });
+    const b = store.createCharacter({ playerId: two, name: 'Bob', appearance: look(), spawn });
+    const c = store.createCharacter({ playerId: one, name: 'Cy', appearance: look(), spawn });
+    expect(store.listAsleep().map((r) => r.id)).toEqual([a.id, b.id, c.id]);
+    store.wakeCharacter(two, b.id);
+    expect(store.listAsleep().map((r) => r.id)).toEqual([a.id, c.id]);
+    expect(store.listAsleep()[0]).toMatchObject({ name: 'Ann', x: 512, z: 512, heading: 3 });
+    store.close();
+  });
+});

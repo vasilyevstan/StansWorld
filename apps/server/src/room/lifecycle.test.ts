@@ -161,7 +161,7 @@ describe('other ways to sleep', () => {
     expect(fx.store.getCharacter(c.id)!.state).toBe(CharacterState.awake);
     tick(1);
     expect(fx.room.awakeCount).toBe(0);
-    expect(sink.messages).toEqual([]);
+    expect(sink.all).toEqual([]);
     expect(fx.store.getCharacter(c.id)).toMatchObject({
       state: 0,
       x: 150.25,
@@ -187,7 +187,7 @@ describe('other ways to sleep', () => {
     a.session.disconnected();
     expect(a.session.state).toBe('closed');
     tick(10_000);
-    expect(a.sink.messages).toEqual([]);
+    expect(a.sink.all).toEqual([]);
   });
 
   it('a sink that throws on send is treated as a disconnect', () => {
@@ -399,11 +399,12 @@ describe('listener seams', () => {
     const again = fx.connect(1);
     again.session.receive(resume(c.id));
     again.session.receive(frame({ type: 'SLEEP' }));
+    const cells = Array(25).fill('CELL').join(',');
     expect(log).toEqual([
-      'attach wake WELCOME',
+      `attach wake WELCOME,${cells}`,
       'move',
       'profile 2',
-      'attach takeover WELCOME',
+      `attach takeover WELCOME,${cells}`,
       'sleep held=true',
     ]);
     expect(fx.room.awakeById.has(c.id)).toBe(false);

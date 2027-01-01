@@ -110,7 +110,7 @@ describe('R6-1 F25 disposal is one bounded pass and nothing joins the queue whil
       (c) => c.bob.session.receive(hello(c.bobId)),
       (c) => {
         expect(fx.store.getCharacter(c.bobId)!.state).toBe(CharacterState.asleep);
-        expect(c.bob.sink.messages).toEqual([]);
+        expect(c.bob.sink.all).toEqual([]);
         expect(fx.room.awakeCount).toBe(1);
       },
     ],
@@ -266,7 +266,7 @@ describe('R6-2 F26 a second encoder fault cannot wedge the drain', () => {
     expect(fx.logs.some((l) => l.includes(errorOf(poisonB)))).toBe(true);
     expect(holder.handles[3].sink.messages.at(-1)).toMatchObject({ type: 'PONG', t: 7 });
     expect(holder.late!.sink.closed).toBe(1);
-    expect(holder.late!.sink.messages).toEqual([]);
+    expect(holder.late!.sink.all).toEqual([]);
     holder.handles[0].session.receive(ping(9));
     expect(holder.handles[0].sink.messages.at(-1)).toMatchObject({ type: 'PONG', t: 9 });
     fx.room.forget([PROBE]);
@@ -419,7 +419,7 @@ describe('R6-4 F28 a handle this room did not issue takes no clock sample', () =
       expect(other.room.awakeCount).toBe(0);
       expect(fx.store.getCharacter(ann.id)!.state).toBe(CharacterState.asleep);
       expect(foreign.session.state).toBe('awaiting');
-      expect(foreign.sink.messages).toEqual([]);
+      expect(foreign.sink.all).toEqual([]);
       expect(foreign.sink.closed).toBe(0);
     } finally {
       other.close();
@@ -465,7 +465,7 @@ describe('R6-5 survivors', () => {
     for (const { session, sink } of dropped) {
       expect(session.state).toBe('closed');
       expect(sink.closed).toBe(1);
-      expect(sink.messages).toEqual([]);
+      expect(sink.all).toEqual([]);
     }
     fx.room.shutdown();
     expect(fx.room.registeredSessions.size).toBe(0);

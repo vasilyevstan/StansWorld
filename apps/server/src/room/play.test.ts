@@ -18,7 +18,7 @@ describe('MOVE', () => {
     const { session, sink } = fx.join(1, c.id);
     sink.clear();
     session.receive(moveTo(150.25, 300.25, 12, 2));
-    expect(sink.messages).toEqual([]);
+    expect(sink.all).toEqual([]);
     expect(fx.room.awakeById.get(c.id)!.validator.authority).toEqual({
       x: 9616,
       z: 19216,

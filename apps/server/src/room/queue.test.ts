@@ -361,7 +361,7 @@ describe('F17 every deadline saturates at the end of the representable clock', (
     fx.clock.forceMonotonic(MONO_MAX);
     const { session, sink } = fx.connect(1);
     session.receive(hello(c.id));
-    expect(sink.messages).toEqual([]);
+    expect(sink.all).toEqual([]);
     expect(sink.closed).toBe(1);
     expect(fx.store.getCharacter(c.id)!.state).toBe(CharacterState.asleep);
   });

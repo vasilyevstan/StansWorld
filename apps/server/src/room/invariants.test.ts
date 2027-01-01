@@ -2,7 +2,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { U48_MAX, decodeServerFrame, type ServerMessage } from '@stansworld/protocol';
 import { CharacterState } from '../store';
 import { ClockError } from './errors';
-import { frame, hello, makeFixture, moveTo, playerBytes, resume, type Fixture } from './kit';
+import {
+  frame,
+  hello,
+  makeFixture,
+  moveTo,
+  playerBytes,
+  resume,
+  spyRefreshSleeper,
+  type Fixture,
+} from './kit';
 import type { Session, Sink } from './session';
 
 const SEEDS = 24;
@@ -10,6 +19,9 @@ const STEPS = 300;
 const PLAYERS = 6;
 const CAP = 3;
 const FORGET_BASE = 100_000;
+// How many refreshSleeper calls reached the room, counted at the room boundary (a spy), not beside
+// the call sites: removing a call site must fail the run.
+let refreshCalls = 0;
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -65,6 +77,11 @@ function run(seed: number): string | undefined {
     },
   });
   const f = fx;
+  let runRefreshes = 0;
+  spyRefreshSleeper(f.room, () => {
+    refreshCalls += 1;
+    runRefreshes += 1;
+  });
   const ids: number[] = [];
   for (let p = 1; p <= PLAYERS; p++) {
     ids.push(f.character(p, `P${p}a`, 150, 300).id, f.character(p, `P${p}b`, 160, 300).id);
@@ -263,6 +280,13 @@ function run(seed: number): string | undefined {
       withBadClock(() => safe('advance', () => f.room.advance(f.clock.monotonic())));
     } else if (roll < 0.985 && step > STEPS - 20) {
       withBadClock(() => safe('shutdown', () => f.room.shutdown()));
+    } else if (roll >= 0.985) {
+      const id = pick(ids);
+      withBadClock(() =>
+        safe('refreshSleeper', () => {
+          f.room.refreshSleeper(id);
+        }),
+      );
     }
   };
 
@@ -289,7 +313,9 @@ function run(seed: number): string | undefined {
       else if (kind < 0.9) {
         safe('reentrant forgets', () => {
           forget();
+          f.room.refreshSleeper(pick(ids));
           forget();
+          f.room.refreshSleeper(pick(ids));
           forget();
         });
       } else {
@@ -317,6 +343,7 @@ function run(seed: number): string | undefined {
   }
   safe('shutdown', () => f.room.shutdown());
   agree();
+  if (runRefreshes === 0) fail('the run never reached refreshSleeper');
   if (f.room.registeredSessions.size > 0) fail('sessions registered after shutdown');
   try {
     fx.close();
@@ -330,5 +357,6 @@ function run(seed: number): string | undefined {
 describe('seeded invariants: real SQLite, real codec, sinks that re-enter the room', () => {
   it(`${SEEDS} seeds of ${STEPS} steps keep every invariant`, () => {
     for (let seed = 1; seed <= SEEDS; seed++) expect(run(seed)).toBeUndefined();
+    expect(refreshCalls).toBeGreaterThan(0);
   }, 60_000);
 });
