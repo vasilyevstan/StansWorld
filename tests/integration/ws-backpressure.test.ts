@@ -120,12 +120,32 @@ describe('a reader that stalls', { timeout: 90_000 }, () => {
     const disconnected = vi.spyOn(session, 'disconnected');
     ca.sendRaw(new Uint8Array(257));
     await fx.wait(() => fx.logs.some((l) => l.includes('socket error')), 'the server to refuse it');
+    // The room hears of it at once, while the client still has not read a byte.
+    await fx.wait(() => fx.app.room.registeredSessions.size === 0, 'the session to end');
+    expect(disconnected).toHaveBeenCalledTimes(1);
+    expect(ca.closed).toBe(false);
     ca.socket.resume();
     await fx.wait(() => ca.closed, 'the close');
     expect(ca.closeCode).toBe(1009);
-    await fx.wait(() => fx.app.room.registeredSessions.size === 0, 'the session to end');
     await fx.wait(() => fx.app.net.inspect().length === 0, 'the entry to go');
     expect(disconnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('a text frame on a backed-up socket ends the session at once, before the client reads, then closes with 1003', async () => {
+    const a = await fx.player('Stalled');
+    const ca = await fx.connect(a.client);
+    await join(ca, a.ids[0]);
+    const infoA = () => fx.app.net.inspect().find((s) => s.owner === a.ids[0])!;
+    await stall(ca, infoA, SOFT);
+    const session = [...fx.app.room.registeredSessions][0];
+    const disconnected = vi.spyOn(session, 'disconnected');
+    ca.sendRaw('hello');
+    await fx.wait(() => fx.app.room.registeredSessions.size === 0, 'the session to end');
+    expect(disconnected).toHaveBeenCalledTimes(1);
+    expect(ca.closed).toBe(false);
+    ca.socket.resume();
+    await fx.wait(() => ca.closed, 'the close');
+    expect(ca.closeCode).toBe(1003);
   });
 
   it('an oversize frame on a backed-up socket whose client never reads is cut at 2,000 ms, not before', async () => {
@@ -134,10 +154,10 @@ describe('a reader that stalls', { timeout: 90_000 }, () => {
     await join(ca, a.ids[0]);
     const infoA = () => fx.app.net.inspect().find((s) => s.owner === a.ids[0])!;
     await stall(ca, infoA, SOFT);
+    // Installed before the frame, so the fallback armed at the error is a fake timer.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     ca.sendRaw(new Uint8Array(257));
     await fx.wait(() => fx.logs.some((l) => l.includes('socket error')), 'the server to refuse it');
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    // The fallback was armed at the error; it is the only timer the server holds for this socket.
     vi.advanceTimersByTime(1_999);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(fx.app.net.inspect()).toHaveLength(1);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Socket } from 'node:net';
+import { ServerResponse } from 'node:http';
+import { connect as netConnect, Socket } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { dequantise, quantise, type ServerMessage } from '@stansworld/protocol';
 import { lookCode, ORIGIN } from './harness';
@@ -320,5 +321,182 @@ describe('every refusal absorbs an error on the raw socket', () => {
     expect(status).toContain(code);
     await fx.wait(() => sockets.length === 1, 'the raw socket');
     expect(() => sockets[0].emit('error', new Error('read ECONNRESET'))).not.toThrow();
+  });
+});
+
+// The whole answer of a raw upgrade request, read to the end of the connection.
+function rawExchange(port: number, headers: Record<string, string>): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = netConnect(port, '127.0.0.1');
+    let got = '';
+    const timer = setTimeout(() => socket.destroy(), 10_000);
+    socket.on('data', (chunk) => (got += chunk));
+    socket.on('error', () => undefined);
+    socket.on('close', () => {
+      clearTimeout(timer);
+      resolve(got);
+    });
+    const lines = {
+      Host: `127.0.0.1:${port}`,
+      Connection: 'Upgrade',
+      Upgrade: 'websocket',
+      'Sec-WebSocket-Version': '13',
+      'Sec-WebSocket-Key': Buffer.from('0123456789abcdef').toString('base64'),
+      ...headers,
+    };
+    socket.write(
+      `GET /ws HTTP/1.1\r\n${Object.entries(lines)
+        .map(([k, v]) => `${k}: ${v}\r\n`)
+        .join('')}\r\n`,
+    );
+  });
+}
+
+describe('a fault between the 101 and the accept callback', () => {
+  it('leaves the 101 as the only HTTP on the wire, destroys the socket, and the next upgrade is served', async () => {
+    const { client, ids } = await fx.player('Ada');
+    const sockets: Socket[] = [];
+    fx.app.server.on('upgrade', (_req, socket) => sockets.push(socket as Socket));
+    vi.spyOn(
+      WebSocket.prototype as unknown as { setSocket(): void },
+      'setSocket',
+    ).mockImplementationOnce(() => {
+      throw new Error('setSocket blew up');
+    });
+    const answer = await rawExchange(fx.port, { Origin: ORIGIN, Cookie: client.cookie });
+    expect(answer.startsWith('HTTP/1.1 101')).toBe(true);
+    expect(answer.match(/HTTP\/1\.1/g)).toHaveLength(1);
+    expect(sockets[0].destroyed).toBe(true);
+    expect(fx.logs.some((l) => l.includes('upgrade failed: setSocket blew up'))).toBe(true);
+    expect(await health()).toBe(200);
+    await join(await fx.connect(client), ids[0]);
+  });
+});
+
+describe('the failed-connect close fallback', () => {
+  it('terminates a client that never answers the 1011 close at 2,000 ms, not before', async () => {
+    const { client } = await fx.player('Ada');
+    vi.spyOn(fx.app.room, 'connect').mockImplementationOnce(() => {
+      throw new Error('room down');
+    });
+    vi.spyOn(WebSocket.prototype, 'close').mockImplementation(() => undefined);
+    const terminate = vi.spyOn(WebSocket.prototype, 'terminate');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await fx.connect(client);
+    await fx.wait(() => fx.logs.some((l) => l.includes('room down')), 'the failure to be logged');
+    vi.advanceTimersByTime(1_999);
+    expect(terminate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a throwing logger never changes the outcome', () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown) => unhandled.push(error);
+  beforeEach(() => {
+    unhandled.length = 0;
+    process.on('unhandledRejection', onUnhandled);
+    process.on('uncaughtException', onUnhandled);
+  });
+  afterEach(() => {
+    process.off('unhandledRejection', onUnhandled);
+    process.off('uncaughtException', onUnhandled);
+  });
+
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 50));
+
+  async function withBrokenLogger() {
+    let down = false;
+    const f = await startWs({
+      log: () => {
+        if (down) throw new Error('logger down');
+      },
+    });
+    return {
+      f,
+      breakLogger: () => {
+        down = true;
+      },
+    };
+  }
+
+  it('an HTTP request whose store lookup fails answers 500', async () => {
+    const { f, breakLogger } = await withBrokenLogger();
+    try {
+      const { client } = await f.player('Ada');
+      vi.spyOn(f.app.store, 'getPlayer').mockImplementation(() => {
+        throw new Error('db down');
+      });
+      breakLogger();
+      expect((await client.me()).status).toBe(500);
+      await settle();
+      expect(unhandled).toEqual([]);
+      vi.restoreAllMocks();
+      expect((await client.me()).status).toBe(200);
+    } finally {
+      await f.stop();
+    }
+  });
+
+  it('an upgrade whose player lookup fails answers 500 and the server goes on', async () => {
+    const { f, breakLogger } = await withBrokenLogger();
+    try {
+      const { client, ids } = await f.player('Ada');
+      vi.spyOn(f.app.store, 'getPlayer').mockImplementationOnce(() => {
+        throw new Error('db down');
+      });
+      breakLogger();
+      expect(await tryUpgrade(f.port, { origin: ORIGIN, cookie: client.cookie })).toEqual({
+        status: 500,
+      });
+      await settle();
+      expect(unhandled).toEqual([]);
+      const c = await f.connect(client);
+      c.send({ type: 'HELLO', version: 1, characterId: ids[0] });
+      await f.until(() => c.messages.some((m) => m.type === 'WELCOME'), 'WELCOME');
+    } finally {
+      await f.stop();
+    }
+  });
+});
+
+describe('an HTTP handler that fails while answering ends the response', () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown) => unhandled.push(error);
+  beforeEach(() => {
+    unhandled.length = 0;
+    process.on('unhandledRejection', onUnhandled);
+  });
+  afterEach(() => process.off('unhandledRejection', onUnhandled));
+
+  it('answers 500 when nothing was sent yet (the error answer itself failed once)', async () => {
+    const { client } = await fx.player('Ada');
+    const real = ServerResponse.prototype.writeHead;
+    let failures = 2;
+    vi.spyOn(ServerResponse.prototype, 'writeHead').mockImplementation(function (
+      this: ServerResponse,
+      ...args: Parameters<typeof real>
+    ) {
+      if (failures-- > 0) throw new Error('writeHead failed');
+      return real.apply(this, args);
+    });
+    expect((await client.me()).status).toBe(500);
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    expect(unhandled).toEqual([]);
+    vi.restoreAllMocks();
+    expect(await health()).toBe(200);
+  });
+
+  it('destroys a response that is already in progress', async () => {
+    const { client } = await fx.player('Ada');
+    vi.spyOn(ServerResponse.prototype, 'end').mockImplementationOnce(() => {
+      throw new Error('end failed');
+    });
+    await expect(client.me()).rejects.toThrow();
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    expect(unhandled).toEqual([]);
+    vi.restoreAllMocks();
+    expect(await health()).toBe(200);
   });
 });
