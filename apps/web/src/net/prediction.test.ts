@@ -301,6 +301,29 @@ describe('LocalPlayer against the server validator past a wall corner', () => {
     expect(p.x).toBeLessThan(200.5);
   });
 
+  it.each([
+    ['a', 197, 102.5, 201, 99],
+    ['b', 403, 132.5, 407, 129],
+  ] as const)(
+    'world %s: a +z step whose chord the server refuses is not taken',
+    (id, ax, az, px, pz) => {
+      const w = loadWorld(createTestWorld(id));
+      // the end point is walkable: only the chord from the last sent pose says no
+      expect(isWalkable(w, px, pz + 0.5)).toBe(true);
+      const p = new LocalPlayer(w);
+      p.reset(px, pz, 0);
+      p.anchorAt(quantise(ax), quantise(az));
+      p.step(0.2, go(0, 1));
+      const judge = new MoveValidator(w, { x: quantise(ax), z: quantise(az), heading: 0 }, 0);
+      const d = judge.move(
+        { x: quantise(p.x), z: quantise(p.z), heading: 0, state: Motion.run },
+        10_000,
+      );
+      expect(d.kind === 'correct' && d.reason === 'blocked').toBe(false);
+      expect(p.z).toBe(pz);
+    },
+  );
+
   it('after a CORRECT the anchor is the corrected pose: a chord that crosses the wall from the old one is fine', () => {
     const p = new LocalPlayer(world);
     p.reset(194, 250, 0);
