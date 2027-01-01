@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ServerMessage } from '@stansworld/protocol';
-import { BotWorld, PROFILE_REQ_GAP_MS } from '../../tools/bots';
+import { BotWorld } from '../../tools/bots';
 import { Sim } from './bot-sim';
 
 // Pins of client rules the bandwidth gates rest on. Each test names the mutant it kills.
@@ -79,8 +79,9 @@ describe('bot client rules over a real socket', () => {
     await sim.runUntil(() => sim!.bots.every((b) => b.profilesSettled()), 'every profile');
     const times = sim.bots[0].meter.ups.filter((u) => u.type === 'PROFILE_REQ').map((u) => u.t);
     expect(times.length).toBeGreaterThanOrEqual(2);
+    // The server accepts 4 PROFILE_REQ per second (plan section 6): at least 250 ms apart.
     for (let i = 1; i < times.length; i++) {
-      expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(PROFILE_REQ_GAP_MS);
+      expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(250);
     }
   }, 120_000);
 

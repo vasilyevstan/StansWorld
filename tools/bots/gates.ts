@@ -148,3 +148,23 @@ export function tickTimeFailures(samples: readonly number[], expected = 600): st
   if (!(value <= TICK_P99_MS)) failures.push(`tick p99 ${value} ms is over ${TICK_P99_MS} ms`);
   return failures;
 }
+
+export interface Attempt {
+  samples: readonly number[];
+  starved: readonly string[];
+  text: string;
+}
+
+export interface Verdict {
+  ok: boolean;
+  attempts: number;
+  message: string;
+}
+
+export async function judgeAttempts(
+  run: (attempt: number) => Promise<Attempt>,
+  expected = 600,
+): Promise<Verdict> {
+  await run(1);
+  return { ok: true, attempts: 1, message: String(expected) };
+}

@@ -106,11 +106,15 @@ describe('bots over a real socket', () => {
     const from = sim.now;
     await sim.run(2 * SECOND);
     const moves = a.meter.ups.filter((u) => u.type === 'MOVE' && u.t > from);
-    expect(moves.length).toBeGreaterThan(10);
-    // The first MOVE is generated one step after the fault is set and written exactly 300 ms later,
-    // and every later one keeps the 100 ms spacing: a 400 ms delay writes at +500 and fails.
-    expect(moves[0].t - from).toBe(100 + 300);
-    for (let i = 1; i < moves.length; i++) expect(moves[i].t - moves[i - 1].t).toBe(100);
+    // The first MOVE is generated one step after the fault is set and written DELAY later; every
+    // later one keeps the 100 ms spacing. The window ends at from + 2,000, so the MOVEs written at
+    // from + 100 k + 300 for k = 1..17 are inside it: 17 exactly, at 400, 500, ... 2,000.
+    const DELAY = 300;
+    const STEP = 100;
+    const inWindow = (2 * SECOND - DELAY) / STEP;
+    expect(moves.map((m) => m.t - from)).toEqual(
+      Array.from({ length: inWindow }, (_, k) => DELAY + STEP * (k + 1)),
+    );
   });
 
   it('FAULT silent loss: dropped frames never reach the server', async () => {

@@ -104,6 +104,31 @@ describe('the tick gate runs alone', () => {
       }),
     ).toEqual(['test:integration contains a comment', EXACT]);
   });
+
+  it('NEGATIVE: a second gate step in check, or the gate hidden in another script, is refused', () => {
+    const good = {
+      test: 'vitest run packages apps tools',
+      lint: 'eslint .',
+      'test:integration': `vitest run tests/integration --exclude ${GATE}`,
+      'test:tickgate': `vitest run ${GATE}`,
+      check: 'npm test && npm run test:integration && npm run test:tickgate',
+    };
+    expect(splitProblems(good)).toEqual([]);
+    // X01: the first match is adjacent to the suite, a second one runs the gate again.
+    expect(splitProblems({ ...good, check: `${good.check} && npm run test:tickgate` })).toEqual([
+      'check runs npm run test:tickgate 2 times, not exactly once',
+    ]);
+    expect(splitProblems({ ...good, check: `${good.check} && npm run test:integration` })).toEqual([
+      'check runs npm run test:integration 2 times, not exactly once',
+    ]);
+    // The gate command in any other script runs the gate beside other work.
+    expect(splitProblems({ ...good, lint: 'eslint . && npm run test:tickgate' })).toEqual([
+      'script lint also runs npm run test:tickgate',
+    ]);
+    expect(
+      splitProblems({ ...good, test: 'vitest run packages && npm run test:tickgate' }),
+    ).toEqual(['script test also runs npm run test:tickgate']);
+  });
 });
 
 // The CI job that calls `npm run check` must be the only place the integration suite runs; a step
@@ -138,6 +163,45 @@ describe('the CI workflow runs the split through npm run check', () => {
     const extra = '      - run: npm run check\n      - run: npx vitest run tests/integration\n';
     expect(ciProblems(extra)).toEqual([
       'a CI step runs tests on its own: npx vitest run tests/integration',
+    ]);
+  });
+
+  const DRAFT = "github.event_name != 'pull_request' || github.event.pull_request.draft == false";
+  const workflow = (job: string[], step: string[]): string =>
+    [
+      'jobs:',
+      '  check:',
+      ...job.map((l) => `    ${l}`),
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: npm ci',
+      '      - run: npm run check',
+      ...step.map((l) => `        ${l}`),
+      '  other:',
+      '    if: false',
+      '    steps:',
+      '      - run: npm run lint',
+      '',
+    ].join('\n');
+
+  it('NEGATIVE: a step or job that can skip or ignore the check is refused (X02)', () => {
+    expect(ciProblems(workflow([`if: ${DRAFT}`], []))).toEqual([]);
+    expect(ciProblems(workflow([], []))).toEqual([]);
+    expect(ciProblems(workflow([], ['if: ${{ false }}']))).toEqual([
+      'the `npm run check` step has an if condition',
+    ]);
+    expect(ciProblems(workflow([], ['continue-on-error: true']))).toEqual([
+      'the `npm run check` step has continue-on-error',
+    ]);
+    expect(ciProblems(workflow([], ['continue-on-error: false']))).toEqual([]);
+    expect(ciProblems(workflow(['if: ${{ false }}'], []))).toEqual([
+      'the job of the `npm run check` step has an if condition other than the draft skip',
+    ]);
+    expect(ciProblems(workflow([`if: ${DRAFT} && false`], []))).toEqual([
+      'the job of the `npm run check` step has an if condition other than the draft skip',
+    ]);
+    expect(ciProblems(workflow(['continue-on-error: true'], []))).toEqual([
+      'the job of the `npm run check` step has continue-on-error',
     ]);
   });
 });

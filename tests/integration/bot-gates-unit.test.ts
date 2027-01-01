@@ -10,7 +10,9 @@ import {
   moverFailures,
   movingUpFailures,
   sleeperFailures,
+  judgeAttempts,
   tickTimeFailures,
+  type Attempt,
   type Band,
 } from '../../tools/bots';
 
@@ -255,5 +257,86 @@ describe('healthFailures', () => {
     };
     b.world.apply(update as unknown as ServerMessage);
     expect(healthFailures(b)).toEqual(['UPDATE records for unknown slots']);
+  });
+});
+
+describe('judgeAttempts: only a timing miss earns the one rerun', () => {
+  const ok = (text: string): Attempt => ({ samples: Array(600).fill(1), starved: [], text });
+  const slow = (text: string): Attempt => ({ samples: Array(600).fill(6), starved: [], text });
+  const starved = (text: string): Attempt => ({
+    samples: Array(600).fill(1),
+    starved: ['bot 3 read 10 B'],
+    text,
+  });
+  const short = (text: string): Attempt => ({ samples: Array(599).fill(1), starved: [], text });
+  const scripted = (attempts: Attempt[]) => {
+    let calls = 0;
+    return {
+      run: async () => {
+        const next = attempts[calls++];
+        if (!next) throw new Error('an unexpected extra attempt');
+        return next;
+      },
+      calls: () => calls,
+    };
+  };
+
+  it('a clean first attempt passes with one attempt', async () => {
+    const s = scripted([ok('A')]);
+    expect(await judgeAttempts(s.run)).toMatchObject({ ok: true, attempts: 1 });
+    expect(s.calls()).toBe(1);
+  });
+
+  it('a slow first attempt and a clean rerun pass, with both results recorded', async () => {
+    const s = scripted([slow('FIRST'), ok('SECOND')]);
+    const verdict = await judgeAttempts(s.run);
+    expect(verdict).toMatchObject({ ok: true, attempts: 2 });
+    expect(verdict.message).toContain('FIRST');
+    expect(verdict.message).toContain('SECOND');
+  });
+
+  it('two slow attempts fail with both results in the message', async () => {
+    const s = scripted([slow('FIRST'), slow('SECOND')]);
+    const verdict = await judgeAttempts(s.run);
+    expect(verdict).toMatchObject({ ok: false, attempts: 2 });
+    expect(verdict.message).toContain('FIRST');
+    expect(verdict.message).toContain('SECOND');
+    expect(verdict.message).toContain('over 5 ms');
+  });
+
+  it('a slow first attempt and a starved rerun fail', async () => {
+    const verdict = await judgeAttempts(scripted([slow('FIRST'), starved('SECOND')]).run);
+    expect(verdict).toMatchObject({ ok: false, attempts: 2 });
+    expect(verdict.message).toContain('bot 3 read 10 B');
+  });
+
+  it('a slow first attempt and a short rerun fail', async () => {
+    const verdict = await judgeAttempts(scripted([slow('FIRST'), short('SECOND')]).run);
+    expect(verdict).toMatchObject({ ok: false, attempts: 2 });
+    expect(verdict.message).toContain('599 ticks measured, not 600');
+  });
+
+  it('a starved first attempt fails at once, with no second call', async () => {
+    const s = scripted([starved('FIRST'), ok('SECOND')]);
+    const verdict = await judgeAttempts(s.run);
+    expect(verdict).toMatchObject({ ok: false, attempts: 1 });
+    expect(s.calls()).toBe(1);
+    expect(verdict.message).toContain('FIRST');
+    expect(verdict.message).toContain('bot 3 read 10 B');
+  });
+
+  it('a short first attempt fails at once, with no second call', async () => {
+    const s = scripted([short('FIRST'), ok('SECOND')]);
+    const verdict = await judgeAttempts(s.run);
+    expect(verdict).toMatchObject({ ok: false, attempts: 1 });
+    expect(s.calls()).toBe(1);
+    expect(verdict.message).toContain('599 ticks measured, not 600');
+  });
+
+  it('a slow and starved first attempt fails at once (starvation is not a timing miss)', async () => {
+    const both: Attempt = { ...starved('FIRST'), samples: Array(600).fill(6) };
+    const s = scripted([both, ok('SECOND')]);
+    expect(await judgeAttempts(s.run)).toMatchObject({ ok: false, attempts: 1 });
+    expect(s.calls()).toBe(1);
   });
 });
