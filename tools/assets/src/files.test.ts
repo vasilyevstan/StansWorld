@@ -1,14 +1,24 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { diskReader, listFiles, readInside } from './files';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { diskReader, listFiles, readInside, replaceFile } from './files';
 import { MaterialsError } from './materials';
 
-// The order in which a disk reports a folder is the disk's business, so a test can reverse it.
+// The order in which a disk reports a folder is the disk's business, so a test can reverse it;
+// a test can also watch or fail a rename.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readdir: vi.fn(actual.readdir) };
+  return { ...actual, readdir: vi.fn(actual.readdir), rename: vi.fn(actual.rename) };
 });
 
 let root = '';
@@ -34,6 +44,7 @@ afterAll(async () => {
 
 afterEach(() => {
   vi.mocked(readdir).mockReset();
+  vi.mocked(rename).mockReset();
 });
 
 describe('diskReader', () => {
@@ -149,5 +160,61 @@ describe('readInside', () => {
 
   it('passes a missing file through as ENOENT, for the caller to report', async () => {
     await expect(readInside(stage, 'maps/missing.png')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('replaceFile', () => {
+  let folder = '';
+  const file = () => path.join(folder, 'rig.json');
+
+  beforeEach(async () => {
+    folder = await mkdtemp(path.join(os.tmpdir(), 'sw-replace-'));
+  });
+  afterEach(async () => {
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  it('writes the text, whether the file is there or not, and leaves nothing next to it', async () => {
+    await replaceFile(file(), 'first');
+    expect(await readFile(file(), 'utf8')).toBe('first');
+    await replaceFile(file(), 'second');
+    expect(await readFile(file(), 'utf8')).toBe('second');
+    expect(await readdir(folder)).toEqual(['rig.json']);
+  });
+
+  it('replaces the old file by a finished new one in a single rename, never writing into the old one', async () => {
+    await writeFile(file(), 'old text');
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const seen: { target: string; staged: string; folder: string }[] = [];
+    vi.mocked(rename).mockImplementation((async (from: string, to: string) => {
+      seen.push({
+        target: await readFile(to, 'utf8'),
+        staged: await readFile(from, 'utf8'),
+        folder: path.dirname(from),
+      });
+      return actual.rename(from, to);
+    }) as never);
+
+    await replaceFile(file(), 'new text');
+
+    expect(seen).toEqual([{ target: 'old text', staged: 'new text', folder }]);
+    expect(await readFile(file(), 'utf8')).toBe('new text');
+  });
+
+  it('keeps the old file as it was, and removes its own, when the rename fails', async () => {
+    await writeFile(file(), 'old text');
+    vi.mocked(rename).mockRejectedValue(new Error('no space'));
+
+    await expect(replaceFile(file(), 'new text')).rejects.toThrow('no space');
+
+    expect(await readFile(file(), 'utf8')).toBe('old text');
+    expect(await readdir(folder)).toEqual(['rig.json']);
+  });
+
+  it('reports a folder that is not there', async () => {
+    await expect(replaceFile(path.join(folder, 'missing', 'rig.json'), 'x')).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(await readdir(folder)).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
-import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { lstat, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ReadFile } from './format';
 import { MaterialsError, resolveInside } from './materials';
@@ -31,6 +32,21 @@ export async function readInside(root: string, relative: string): Promise<Uint8A
     throw new MaterialsError(`path "${relative}" leaves the stage folder through a link`);
   }
   return new Uint8Array(await readFile(file));
+}
+
+/**
+ * Replace `file` by `text` in one step: the text goes to a fresh file next to it and is renamed over
+ * it, so a reader sees the old content or the new content and a failure leaves the old file as it was.
+ */
+export async function replaceFile(file: string, text: string): Promise<void> {
+  const name = `.${path.basename(file)}.${randomBytes(4).toString('hex')}.tmp`;
+  const temporary = path.join(path.dirname(file), name);
+  try {
+    await writeFile(temporary, text);
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 /**

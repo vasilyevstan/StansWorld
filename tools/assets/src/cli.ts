@@ -6,18 +6,64 @@ import { readBuildEnvironment } from './scratch';
 import { installKtx } from './setupKtx';
 import { TARGETS, checksForTarget, findTarget } from './targets';
 
-const USAGE =
-  'usage: assets <setup-ktx | build <target> [--no-promote] [--keep] | check | verify [target] | rig-baseline <target>>';
+interface CommandSpec {
+  /** What follows `assets ` in the usage line. */
+  usage: string;
+  /** The options it accepts; a missing operand is reported by whatever needs it. */
+  flags: readonly string[];
+  operands: number;
+}
+
+const COMMANDS = {
+  'setup-ktx': { usage: 'setup-ktx', flags: [], operands: 0 },
+  build: {
+    usage: 'build <target> [--no-promote] [--keep]',
+    flags: ['--no-promote', '--keep'],
+    operands: 1,
+  },
+  check: { usage: 'check', flags: [], operands: 0 },
+  verify: { usage: 'verify [target]', flags: [], operands: 1 },
+  'rig-baseline': { usage: 'rig-baseline <target>', flags: [], operands: 1 },
+} as const satisfies Record<string, CommandSpec>;
+
+type CommandName = keyof typeof COMMANDS;
+
+const USAGE = `usage: assets <${Object.values(COMMANDS)
+  .map((spec) => spec.usage)
+  .join(' | ')}>`;
 
 function fail(title: string, findings: string[]): void {
   console.error(`${title}:\n${findings.map((finding) => `  - ${finding}`).join('\n')}`);
   process.exitCode = 1;
 }
 
-export async function main(argv: string[]): Promise<void> {
+/** An unknown command, an unknown option or an operand too many is an error: nothing runs on a guess. */
+export function parseArguments(argv: string[]): {
+  command: CommandName;
+  flags: Set<string>;
+  operands: string[];
+} {
   const [command, ...rest] = argv;
-  const flags = new Set(rest.filter((argument) => argument.startsWith('--')));
-  const names = rest.filter((argument) => !argument.startsWith('--'));
+  if (command === undefined || !Object.hasOwn(COMMANDS, command)) throw new Error(USAGE);
+  const spec: CommandSpec = COMMANDS[command as CommandName];
+  const flags = new Set<string>();
+  const operands: string[] = [];
+  for (const argument of rest) {
+    if (!argument.startsWith('-')) operands.push(argument);
+    else if (spec.flags.includes(argument)) flags.add(argument);
+    else
+      throw new Error(`unknown option "${argument}" for ${command}\nusage: assets ${spec.usage}`);
+  }
+  if (operands.length > spec.operands) {
+    throw new Error(
+      `unexpected argument "${operands[spec.operands]}" for ${command}\nusage: assets ${spec.usage}`,
+    );
+  }
+  return { command: command as CommandName, flags, operands };
+}
+
+export async function main(argv: string[]): Promise<void> {
+  const { command, flags, operands } = parseArguments(argv);
   const environment = readBuildEnvironment();
 
   switch (command) {
@@ -26,7 +72,7 @@ export async function main(argv: string[]): Promise<void> {
       return;
     }
     case 'build': {
-      const target = findTarget(names[0]);
+      const target = findTarget(operands[0]);
       const result = await buildTarget(target, environment, {
         promote: !flags.has('--no-promote'),
         keep: flags.has('--keep'),
@@ -51,7 +97,7 @@ export async function main(argv: string[]): Promise<void> {
       return;
     }
     case 'verify': {
-      const targets = names.length > 0 ? names.map(findTarget) : Object.values(TARGETS);
+      const targets = operands.length > 0 ? operands.map(findTarget) : Object.values(TARGETS);
       for (const target of targets) {
         const findings = await verifyTarget(target, environment);
         if (findings.length > 0) fail(`assets:verify ${target.name} failed`, findings);
@@ -63,11 +109,9 @@ export async function main(argv: string[]): Promise<void> {
       return;
     }
     case 'rig-baseline': {
-      console.log(`wrote ${await rigBaseline(findTarget(names[0]), environment)}`);
+      console.log(`wrote ${await rigBaseline(findTarget(operands[0]), environment)}`);
       return;
     }
-    default:
-      throw new Error(USAGE);
   }
 }
 

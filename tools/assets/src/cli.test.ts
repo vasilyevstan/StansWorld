@@ -189,21 +189,90 @@ describe('the other commands', () => {
   });
 });
 
-describe('as a script', () => {
-  it('prints the usage and fails for a command it does not know', async () => {
-    const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
+describe('the arguments', () => {
+  const BUILD = 'build <target> [--no-promote] [--keep]';
+  const nothingRan = () => {
+    expect(buildTarget).not.toHaveBeenCalled();
+    expect(rigBaseline).not.toHaveBeenCalled();
+    expect(verifyTarget).not.toHaveBeenCalled();
+    expect(installKtx).not.toHaveBeenCalled();
+    expect(checkRuntimeAssets).not.toHaveBeenCalled();
+  };
 
-    const failure = await promisify(execFile)(process.execPath, [
+  it.each([
+    [['build', 'fixture', '--no-promot'], '--no-promot', 'build', BUILD],
+    [['build', 'fixture', '-k'], '-k', 'build', BUILD],
+    [['build', 'fixture', '--keep=yes'], '--keep=yes', 'build', BUILD],
+    [['build', 'fixture', '--'], '--', 'build', BUILD],
+    [['check', '--keep'], '--keep', 'check', 'check'],
+    [['verify', '--no-promote'], '--no-promote', 'verify', 'verify [target]'],
+    [['setup-ktx', '--keep'], '--keep', 'setup-ktx', 'setup-ktx'],
+    [['rig-baseline', 'fixture', '--keep'], '--keep', 'rig-baseline', 'rig-baseline <target>'],
+  ])('refuses an option the command does not have: %j', async (argv, option, command, usage) => {
+    await expect(main(argv)).rejects.toEqual(
+      new Error(`unknown option "${option}" for ${command}\nusage: assets ${usage}`),
+    );
+    nothingRan();
+  });
+
+  it.each([
+    [['build', 'fixture', 'extra'], 'extra', 'build', BUILD],
+    [['check', 'fixture'], 'fixture', 'check', 'check'],
+    [['setup-ktx', 'now'], 'now', 'setup-ktx', 'setup-ktx'],
+    [['verify', 'fixture', 'fixture'], 'fixture', 'verify', 'verify [target]'],
+    [['rig-baseline', 'fixture', 'second'], 'second', 'rig-baseline', 'rig-baseline <target>'],
+  ])('refuses an operand too many: %j', async (argv, operand, command, usage) => {
+    await expect(main(argv)).rejects.toEqual(
+      new Error(`unexpected argument "${operand}" for ${command}\nusage: assets ${usage}`),
+    );
+    nothingRan();
+  });
+
+  it('takes its options before the target and in any order', async () => {
+    vi.mocked(buildTarget).mockResolvedValue(built(false));
+
+    await main(['build', '--keep', '--no-promote', 'fixture']);
+
+    expect(buildTarget).toHaveBeenCalledWith(TARGETS.fixture, ENVIRONMENT, {
+      promote: false,
+      keep: true,
+    });
+  });
+
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])(
+    'does not mistake the inherited name %s for a command',
+    async (name) => {
+      await expect(main([name])).rejects.toThrow(/^usage: assets /);
+      nothingRan();
+    },
+  );
+});
+
+describe('as a script', () => {
+  const run = (...argv: string[]) =>
+    promisify(execFile)(process.execPath, [
       '--import',
       'tsx',
-      cli,
-      'nonsense',
+      fileURLToPath(new URL('./cli.ts', import.meta.url)),
+      ...argv,
     ]).then(
       () => null,
       (error: { code: number; stderr: string }) => error,
     );
 
+  it('prints the usage and fails for a command it does not know', async () => {
+    const failure = await run('nonsense');
+
     expect(failure?.code).toBe(1);
     expect(failure?.stderr).toMatch(/^usage: assets /);
+  }, 30_000);
+
+  it('names the option it does not know and fails before it does anything', async () => {
+    const failure = await run('build', 'fixture', '--bogus');
+
+    expect(failure?.code).toBe(1);
+    expect(failure?.stderr).toBe(
+      'unknown option "--bogus" for build\nusage: assets build <target> [--no-promote] [--keep]\n',
+    );
   }, 30_000);
 });

@@ -420,6 +420,7 @@ describe('rigBaseline', () => {
     const text = await readFile(file, 'utf8');
     expect(parseRigContract(JSON.parse(text))).toEqual(testContract);
     expect(text).toContain('\n    "joints": [');
+    expect(await readdir(path.dirname(file))).toEqual([path.basename(file)]);
     expect(await readdir(sandbox.scratch)).toEqual([]);
   });
 
@@ -429,6 +430,38 @@ describe('rigBaseline', () => {
     await rm(path.join(sandbox.template, 'fixture.glb'));
 
     await expect(rigBaseline(target, environment())).rejects.toThrow();
+
+    expect(await readFile(file, 'utf8')).toBe(before);
+    expect(await readdir(sandbox.scratch)).toEqual([]);
+  });
+
+  it('leaves the committed rig alone when the export has no inverse bind matrices', async () => {
+    const file = path.join(sandbox.repo, target.rig);
+    const before = await readFile(file, 'utf8');
+    const doc = exportedDocument();
+    for (const skin of doc.getRoot().listSkins()) skin.setInverseBindMatrices(null);
+    await rm(sandbox.template, { recursive: true });
+    await stage(sandbox.template, { doc });
+
+    await expect(rigBaseline(target, environment())).rejects.toThrow(
+      'the exported rig is not a valid contract (joint "j00_root": ibm must be 16 numbers); ' +
+        `${target.rig} was not changed`,
+    );
+
+    expect(await readFile(file, 'utf8')).toBe(before);
+    expect(await readdir(path.dirname(file))).toEqual([path.basename(file)]);
+    expect(await readdir(sandbox.scratch)).toEqual([]);
+  });
+
+  it('leaves the committed rig alone when a LOD band keeps a joint the export does not have', async () => {
+    const file = path.join(sandbox.repo, target.rig);
+    const before = await readFile(file, 'utf8');
+    const broken = { ...target, rigLods: { lod1: ['j00_root', 'j99_missing'] } };
+
+    await expect(rigBaseline(broken, environment())).rejects.toThrow(
+      'the exported rig is not a valid contract (lod1: lists a joint that the rig does not have); ' +
+        `${target.rig} was not changed`,
+    );
 
     expect(await readFile(file, 'utf8')).toBe(before);
     expect(await readdir(sandbox.scratch)).toEqual([]);

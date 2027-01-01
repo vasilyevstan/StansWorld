@@ -1,11 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { format, resolveConfig } from 'prettier';
 import { runBlender } from './blender';
 import { checkRuntimeAssets } from './check';
-import { diskReader } from './files';
+import { diskReader, replaceFile } from './files';
 import { checkRuntimePack } from './format';
 import { rigFromDocument } from './gates/rig';
+import { parseRigContract } from './gates/rigContract';
 import { encodeKtx2 } from './ktx';
 import type { Manifest } from './manifest';
 import { createIO, optimise } from './optimise';
@@ -94,16 +95,29 @@ export async function buildTarget(
   return { findings: [], runDir, tree, manifest: assembly.manifest, promoted: promoting };
 }
 
-/** Write the committed rig file from a fresh Blender export; a reviewer diffs it like any other contract. */
+/**
+ * Write the committed rig file from a fresh Blender export; a reviewer diffs it like any other
+ * contract. The export must read back as a valid contract, and the file is replaced in one step,
+ * so a bad export never overwrites a good rig.
+ */
 export async function rigBaseline(target: Target, environment: BuildEnvironment): Promise<string> {
   const { runDir, stageDir } = await runBlenderStage(target, environment);
   try {
     const document = await (await createIO()).read(path.join(stageDir, `${target.stem}.glb`));
     const rig = rigFromDocument(document, target.rigLods);
+    const json = JSON.stringify(rig);
+    try {
+      parseRigContract(JSON.parse(json));
+    } catch (error) {
+      throw new Error(
+        `the exported rig is not a valid contract (${(error as Error).message}); ${target.rig} was not changed`,
+        { cause: error },
+      );
+    }
     const file = path.join(repoRoot, target.rig);
     // Formatted like the rest of the repository, so `format:check` accepts a regenerated file.
     const options = (await resolveConfig(file)) ?? {};
-    await writeFile(file, await format(JSON.stringify(rig), { ...options, filepath: file }));
+    await replaceFile(file, await format(json, { ...options, filepath: file }));
     return target.rig;
   } finally {
     await rm(runDir, { recursive: true, force: true });
