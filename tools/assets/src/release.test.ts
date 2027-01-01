@@ -656,6 +656,108 @@ describe('a named pipe in the place of the manifest of a runtime folder', () => 
   });
 });
 
+// A folder is listed first and its files are copied afterwards. A file that is replaced in between,
+// above all by a named pipe, which waits for a writer when it is opened to be copied, is refused by
+// name; a build that waits reports nothing.
+describe('a file that is replaced after its folder was listed', () => {
+  let pipe: string | undefined;
+  let fired: boolean;
+  beforeEach(() => {
+    pipe = undefined;
+    fired = false;
+  });
+
+  /** Once `folder` has been listed, and only then, `change` runs; the listing is answered as it was. */
+  async function onceListed(folder: string, change: () => Promise<unknown>) {
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(readdir).mockImplementation((async (target: string, options: never) => {
+      const listing = await actual.readdir(target, options);
+      if (!fired && String(target) === folder) {
+        fired = true;
+        await change();
+      }
+      return listing;
+    }) as never);
+  }
+
+  async function becomesPipe(file: string) {
+    pipe = file;
+    await rm(file);
+    await makePipe(file);
+  }
+
+  /** What `action` answered, and whether it had to be freed from waiting for a writer. */
+  const watched = (action: () => Promise<unknown>) =>
+    runWatched(
+      () => pipe,
+      () =>
+        action().then(
+          () => 'done',
+          (error: Error) => error.message,
+        ),
+    );
+
+  it('is refused by name, and not waited for, in a file inherited from the runtime folder', async () => {
+    const old = await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    const victim = binOf(old.pack);
+    await onceListed(at('base', 'characters'), () => becomesPipe(at('base', victim)));
+
+    expect(await watched(() => assemble(built, at('out'), at('tree'), at('base')))).toEqual({
+      result: `${victim} cannot be copied (it is a named pipe, not a regular file)`,
+      waited: false,
+    });
+  }, 20_000);
+
+  it('is refused by name, and not waited for, in a file of the checked tree', async () => {
+    const built = await build(at('out'));
+    const assembly = await assemble(built, at('out'), at('tree'), null);
+    await onceListed(at('tree'), () => becomesPipe(at('tree', 'manifest.json')));
+
+    expect(await watched(() => promoteTree(at('tree'), at('runtime'), assembly))).toEqual({
+      result: 'manifest.json cannot be copied (it is a named pipe, not a regular file)',
+      waited: false,
+    });
+    expect(await entries()).toEqual(['out', 'tree']);
+  }, 20_000);
+
+  it('is refused by name, and not waited for, in a file of the new pack', async () => {
+    const built = await build(at('out'));
+    const victim = binOf(built.pack);
+    await mkdir(at('tree'));
+    await onceListed(at('tree'), () => becomesPipe(at('out', victim)));
+
+    expect(await watched(() => assemble(built, at('out'), at('tree'), null))).toEqual({
+      result: `${victim} cannot be copied (it is a named pipe, not a regular file)`,
+      waited: false,
+    });
+  }, 20_000);
+
+  it('is refused by name, with the reason, when it is gone', async () => {
+    const old = await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    await onceListed(at('base', 'characters'), () => rm(at('base', binOf(old.pack))));
+
+    const refused = assemble(built, at('out'), at('tree'), at('base'));
+    await expect(refused).rejects.toBeInstanceOf(ReleaseError);
+    await expect(refused).rejects.toThrow(/^characters\/other\.bin cannot be copied \(ENOENT/);
+  });
+
+  // The copy makes a new file and writes through nothing that is there, a link included.
+  it('never writes through a link that appeared in the tree after it was found empty', async () => {
+    await commitTo(at('base'), 'characters/other.gltf', { baseColor: { salt: 99 } });
+    const built = await build(at('out'));
+    await mkdir(at('tree'));
+    await writeFile(at('outside.json'), 'not the manifest');
+    await onceListed(at('tree'), () => symlink(at('outside.json'), at('tree', 'manifest.json')));
+
+    await expect(assemble(built, at('out'), at('tree'), at('base'))).rejects.toMatchObject({
+      code: 'EEXIST',
+    });
+    expect(await readFile(at('outside.json'), 'utf8')).toBe('not the manifest');
+  });
+});
+
 describe('assembleTree', () => {
   it('lays out a new pack and nothing else, byte for byte, leaving the build folder alone', async () => {
     const built = await build(at('out'));

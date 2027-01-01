@@ -232,7 +232,10 @@ describe('diskReader and the file it looked at', () => {
   });
 
   it('does not answer before the file is closed', async () => {
-    let closing = false;
+    let closeStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      closeStarted = resolve;
+    });
     let finishClosing: () => void = () => {};
     const mayClose = new Promise<void>((resolve) => {
       finishClosing = resolve;
@@ -240,7 +243,7 @@ describe('diskReader and the file it looked at', () => {
     await opening((handle) => {
       const close = handle.close;
       handle.close = async () => {
-        closing = true;
+        closeStarted();
         await mayClose;
         await close();
       };
@@ -250,10 +253,13 @@ describe('diskReader and the file it looked at', () => {
       answered = true;
       return bytes;
     });
-    await vi.waitFor(() => expect(closing).toBe(true));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(answered).toBe(false);
-    finishClosing();
+    try {
+      await started;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(answered).toBe(false);
+    } finally {
+      finishClosing();
+    }
     expect(await reading).toEqual(new Uint8Array([1, 2, 3]));
   });
 });
