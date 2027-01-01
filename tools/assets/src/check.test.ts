@@ -453,6 +453,7 @@ describe('assets:check around the runtime folder', () => {
 
   it('fails a link in the place of the runtime folder without looking through it', async () => {
     await mkdir(sibling('real'));
+    await writeFile(path.join(sibling('real'), 'x.bin'), 'behind the link');
     await symlink(sibling('real'), folder());
     expect(await check()).toEqual({
       findings: ['assets is a link; the runtime folder must be a real folder'],

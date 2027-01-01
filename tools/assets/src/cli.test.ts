@@ -7,6 +7,7 @@ import { checkRuntimeAssets } from './check';
 import { main } from './cli';
 import { emptyManifest } from './manifest';
 import { runtimeAssetsDir } from './paths';
+import { readBuildEnvironment } from './scratch';
 import { installKtx } from './setupKtx';
 import { TARGETS, checksForTarget } from './targets';
 
@@ -21,7 +22,7 @@ vi.mock('./check', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./check')>()),
   checkRuntimeAssets: vi.fn(),
 }));
-vi.mock('./scratch', () => ({ readBuildEnvironment: () => ENVIRONMENT }));
+vi.mock('./scratch', () => ({ readBuildEnvironment: vi.fn(() => ENVIRONMENT) }));
 vi.mock('./setupKtx', () => ({ installKtx: vi.fn() }));
 
 const logged = () => vi.mocked(console.log).mock.calls.map((call) => call.join(' '));
@@ -192,6 +193,8 @@ describe('the other commands', () => {
 describe('the arguments', () => {
   const BUILD = 'build <target> [--no-promote] [--keep]';
   const nothingRan = () => {
+    // A command line that is refused is refused before the environment is even read.
+    expect(readBuildEnvironment).not.toHaveBeenCalled();
     expect(buildTarget).not.toHaveBeenCalled();
     expect(rigBaseline).not.toHaveBeenCalled();
     expect(verifyTarget).not.toHaveBeenCalled();

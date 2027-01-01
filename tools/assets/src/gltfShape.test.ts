@@ -244,6 +244,11 @@ describe('G11 glTF shape', () => {
         'accessor 2 needs 102 bytes of buffer view 0, which has 100',
       ],
       [
+        'one byte less than the last element of an accessor needs',
+        ['bufferViews.0.byteLength', 99],
+        'accessor 2 needs 100 bytes of buffer view 0, which has 99',
+      ],
+      [
         'one stride more than a strided view holds',
         ['accessors.0.count', 7],
         'accessor 0 needs 108 bytes of buffer view 1, which has 100',
@@ -527,12 +532,31 @@ describe('G11 glTF shape', () => {
     });
   });
 
-  it('reports the first 20 findings and says how many more there were', () => {
-    const json = valid();
-    json.nodes = Array.from({ length: 30 }, () => ({ mesh: 9 }));
-    const findings = checkGltfShape(json);
-    expect(findings).toHaveLength(21);
-    expect(findings[0]).toBe('node 0: mesh 9 does not exist');
-    expect(findings[20]).toBe('... and 10 more findings of this kind');
+  describe('the cap on findings', () => {
+    const withBadNodes = (count: number) => {
+      const json = valid();
+      json.nodes = Array.from({ length: count }, () => ({ mesh: 9 }));
+      return checkGltfShape(json);
+    };
+
+    it('reports the first 20 findings and says how many more there were', () => {
+      const findings = withBadNodes(30);
+      expect(findings).toHaveLength(21);
+      expect(findings[0]).toBe('node 0: mesh 9 does not exist');
+      expect(findings[19]).toBe('node 19: mesh 9 does not exist');
+      expect(findings[20]).toBe('... and 10 more findings of this kind');
+    });
+
+    it('reports exactly 20 findings as they are, with no summary line', () => {
+      const findings = withBadNodes(20);
+      expect(findings).toHaveLength(20);
+      expect(findings.at(-1)).toBe('node 19: mesh 9 does not exist');
+    });
+
+    it('says "1 more finding" for the 21st', () => {
+      const findings = withBadNodes(21);
+      expect(findings).toHaveLength(21);
+      expect(findings[20]).toBe('... and 1 more finding of this kind');
+    });
   });
 });

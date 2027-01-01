@@ -211,6 +211,23 @@ describe('replaceFile', () => {
     expect(await readdir(folder)).toEqual(['rig.json']);
   });
 
+  it('stages each replacement under a hidden name of its own, so two at once do not share a file', async () => {
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const staged: string[] = [];
+    vi.mocked(rename).mockImplementation((async (from: string, to: string) => {
+      staged.push(path.basename(from));
+      return actual.rename(from, to);
+    }) as never);
+
+    await Promise.all([replaceFile(file(), 'first text'), replaceFile(file(), 'second text')]);
+
+    expect(staged).toHaveLength(2);
+    expect(staged[0]).not.toBe(staged[1]);
+    for (const name of staged) expect(name).toMatch(/^\.rig\.json\.[0-9a-f]{8}\.tmp$/);
+    expect(['first text', 'second text']).toContain(await readFile(file(), 'utf8'));
+    expect(await readdir(folder)).toEqual(['rig.json']);
+  });
+
   it('reports a folder that is not there', async () => {
     await expect(replaceFile(path.join(folder, 'missing', 'rig.json'), 'x')).rejects.toMatchObject({
       code: 'ENOENT',

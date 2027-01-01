@@ -267,9 +267,10 @@ export function checkGltfShape(json: unknown): string[] {
   });
 
   if (findings.length <= MAX_FINDINGS) return findings;
+  const more = findings.length - MAX_FINDINGS;
   return [
     ...findings.slice(0, MAX_FINDINGS),
-    `... and ${findings.length - MAX_FINDINGS} more findings of this kind`,
+    `... and ${more} more finding${more === 1 ? '' : 's'} of this kind`,
   ];
 }
 
