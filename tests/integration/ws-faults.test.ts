@@ -13,7 +13,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
-  await fx.stop();
+  await fx.stop().catch(() => undefined); // the shutdown-failure test has already stopped it
 });
 
 type Of<T extends ServerMessage['type']> = Extract<ServerMessage, { type: T }>;
@@ -73,7 +73,7 @@ describe('a farewell that cannot be written', () => {
       return session;
     });
     const c = await fx.connect(client);
-    vi.spyOn(WebSocket.prototype, 'send').mockImplementationOnce(() => {
+    vi.spyOn(WebSocket.prototype, 'close').mockImplementationOnce(() => {
       throw new Error('write failed');
     });
     fx.clock.advance(5_000); // the HELLO deadline: the room says BYE and closes the sink
