@@ -306,7 +306,11 @@ state and is not what the gate measures.
 The tick gate times only the real tick work (`advance` and `flush`) for 600 ticks after 100 warm-up
 ticks with 100 bots, on a machine whose one-minute load average is below 4 (the test waits for it
 and records the load); one timing-only rerun is allowed and both results are printed. A fixture
-with a 6 ms tick must fail the gate.
+with a 6 ms tick must fail the gate. The log line also splits the tick into `advance` and `flush`
+(p50 and p99 of each) and counts the GC pauses that fall inside the measured ticks. On the CI runner
+the first version of the gate read p99 5.7 and 6.5 ms; `Presence.tick` worked out what every mover
+shows once per viewer and subject (99 x 99 times per tick), and now does it once per mover per
+tick. The frames are byte-identical (pinned in `presence.test.ts`); the runner then reads p99 3.6 ms.
 
 Negative controls that must fail their gate: bots that send nothing, a server build that ticks at
 20 Hz (the tick stamp advances twice as fast), and a codec that drops a record.
