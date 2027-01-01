@@ -8,7 +8,7 @@ import {
   type ServerMessage,
 } from '@stansworld/protocol';
 import type { NetEvent, NetState } from '../../apps/web/src/net/session';
-import { Sim, pack, type Rig } from './net-kit';
+import { Sim, pack, waitTurns, type Rig } from './net-kit';
 import { startWs, type WsFixture } from './ws-harness';
 
 // Every place the client announces a state or an event, times every thing a listener may do inside
@@ -166,45 +166,69 @@ const sites: Site[] = [
   },
 ];
 
-type Action = 'back' | 'dispose' | 'enter' | 'jump';
+type Action = 'back' | 'dispose' | 'enter' | 'wake' | 'jump';
 
 function act(rig: Rig, action: Action): void {
   if (action === 'back') rig.client.backToTitle();
   else if (action === 'dispose') rig.client.dispose();
   else if (action === 'enter') rig.client.enter(8);
+  else if (action === 'wake') rig.client.wake();
   else rig.timers.setNow(rig.timers.now + 15_000);
 }
 
+const ENTER_FROM = ['title', 'asleep', 'busy', 'full'];
+const WAKE_FROM = ['asleep', 'busy', 'full'];
+
 const cells = sites.flatMap((site) =>
-  // enter() does nothing while Disconnected, so it is no action there
-  (site.jumpable ? ['back', 'dispose', 'jump'] : (['back', 'dispose', 'enter'] as const)).map(
-    (action) => [site.name, action as Action, site] as const,
-  ),
+  // enter() and wake() do nothing while Disconnected, so they are no action there
+  (site.jumpable
+    ? ['back', 'dispose', 'jump']
+    : (['back', 'dispose', 'enter', 'wake'] as const)
+  ).map((action) => [site.name, action as Action, site] as const),
 );
 
 describe('a listener that acts inside every announcement', () => {
   it.each(cells)('%s / %s', async (_name, action, site) => {
     script = site.serve;
     const rig = sim.rig('', { url });
+    // what a second listener receives: a stale or missing notification shows there
+    const second: NetEvent[] = [];
     let acted = false;
+    let announced: NetEvent | undefined;
     let eventsAtAction = -1;
+    let secondAtAction = -1;
     let connectsAtAction = -1;
+    let connectsAfter = -1;
+    let kindAtAction = '';
+    let kindAfter = '';
     let pendingAfter = -1;
     rig.client.subscribe((event) => {
       if (acted || !site.at(event)) return;
       acted = true;
+      announced = event;
       eventsAtAction = rig.events.length;
+      secondAtAction = second.length;
       connectsAtAction = rig.connectAt.length;
+      kindAtAction = rig.client.state.kind;
       act(rig, action);
+      kindAfter = rig.client.state.kind;
+      connectsAfter = rig.connectAt.length;
       // whatever the announcement's caller arms after the listener returns is seen here
       queueMicrotask(() => {
         pendingAfter = rig.timers.pending;
       });
     });
+    rig.client.subscribe((event) => second.push(event));
     rig.client.enter(7);
     await turns(40);
     expect(acted).toBe(true);
-    if (action !== 'enter' && !(site.live && action === 'back')) expect(pendingAfter).toBe(0);
+    const valid =
+      (action === 'enter' && ENTER_FROM.includes(kindAtAction)) ||
+      (action === 'wake' && WAKE_FROM.includes(kindAtAction));
+    if (valid) await waitTurns(() => rig.count('HELLO') >= 2, 'the second HELLO');
+    if (action !== 'enter' && action !== 'wake' && !(site.live && action === 'back')) {
+      expect(pendingAfter).toBe(0);
+    }
     // let every pending timer that could still fire do so
     await turns(10);
     rig.timers.advanceBy(60_000);
@@ -212,25 +236,181 @@ describe('a listener that acts inside every announcement', () => {
     expect(rig.client.listenerErrors).toEqual([]);
     expect(rig.reloads).toBe(0);
     expect(rig.count('SLEEP')).toBeLessThanOrEqual(1);
+    const after = rig.events.slice(eventsAtAction);
+    const secondAfter = second.slice(secondAtAction).filter((e) => e !== announced);
+    const lastSeen = [...second].reverse().find((e) => e.type === 'state');
+    if (lastSeen?.type === 'state') expect(lastSeen.state).toEqual(rig.client.state);
 
     if (action === 'dispose') {
-      expect(rig.events.slice(eventsAtAction + 1)).toEqual([]);
+      expect(after).toEqual([]);
+      expect(secondAfter).toEqual([]);
       expect(rig.timers.pending).toBe(0);
       expect(rig.connectAt.length).toBe(connectsAtAction);
       expect(rig.count('RESUME')).toBe(0);
     } else if (action === 'back') {
       expect(rig.client.state.kind).toBe('title');
       expect(rig.timers.pending).toBe(0);
-      expect(rig.events.slice(eventsAtAction + 1).some((e) => e.type === 'welcome')).toBe(false);
+      // only the Title announcement itself may follow, to every listener
+      expect(after.filter((e) => e.type !== 'state')).toEqual([]);
+      expect(secondAfter.filter((e) => e.type !== 'state')).toEqual([]);
     } else if (action === 'jump') {
       expect(rig.client.state).toEqual({ kind: 'title', cause: 'grace_over' });
       expect(rig.timers.pending).toBe(0);
       expect(rig.count('RESUME')).toBe(0);
       expect(rig.connectAt.length).toBe(connectsAtAction);
+    } else if (valid) {
+      expect(kindAfter).toBe('loading');
+      expect(connectsAfter).toBe(connectsAtAction + 1);
+      expect(rig.count('HELLO')).toBe(2);
+      expect(rig.io.sentLog.filter((m) => m.type === 'HELLO').map((m) => m.characterId)).toEqual([
+        7,
+        action === 'enter' ? 8 : 7,
+      ]);
     } else {
-      // enter() where it is valid opens at most one more socket; it never leaves a stray timer
-      // for a session that has ended.
-      expect(rig.connectAt.length).toBeLessThanOrEqual(connectsAtAction + 1);
+      // not allowed from this state: nothing at all happens
+      expect(kindAfter).toBe(kindAtAction);
+      expect(connectsAfter).toBe(connectsAtAction);
+      expect(rig.count('HELLO')).toBe(1);
     }
+  });
+});
+
+describe('a listener that wakes the session inside the Busy, Full or Asleep announcement', () => {
+  it.each([
+    ['busy', ByeReason.busy],
+    ['full', ByeReason.full],
+    ['asleep', ByeReason.asleep],
+  ] as const)(
+    '%s: the second listener never sees the stale state after Loading',
+    async (kind, reason) => {
+      // the first connection is answered, every later one is left waiting
+      script = (s) => {
+        if (connections.length === 1) s.send(bye(reason));
+      };
+      const rig = sim.rig('', { url });
+      const first: string[] = [];
+      const secondStates: string[] = [];
+      rig.client.subscribe((event) => {
+        if (event.type !== 'state') return;
+        first.push(event.state.kind);
+        if (event.state.kind === kind) rig.client.wake();
+      });
+      rig.client.subscribe((event) => {
+        if (event.type === 'state') secondStates.push(event.state.kind);
+      });
+      rig.client.enter(7);
+      await waitTurns(() => rig.count('HELLO') >= 2, 'the wake HELLO');
+      expect(first).toEqual(['loading', kind, 'loading']);
+      expect(secondStates).toEqual(['loading', 'loading']);
+      expect(rig.client.state).toEqual({ kind: 'loading' });
+    },
+  );
+});
+
+describe('a listener that leaves inside the outdated(protocol) announcement', () => {
+  it.each(['backToTitle', 'dispose'] as const)('%s: no fault event follows', async (how) => {
+    script = (s) => s.send(Uint8Array.from([0x7f]));
+    const rig = sim.rig('', { url });
+    const seen: NetEvent[] = [];
+    rig.client.subscribe((event) => {
+      if (event.type === 'state' && event.state.kind === 'outdated') {
+        if (how === 'dispose') rig.client.dispose();
+        else rig.client.backToTitle();
+      }
+    });
+    rig.client.subscribe((event) => seen.push(event));
+    rig.client.enter(7);
+    await waitTurns(
+      () => rig.events.some((e) => e.type === 'state' && e.state.kind === 'outdated'),
+      'the fault',
+    );
+    await turns(20);
+    expect(seen.some((e) => e.type === 'fault')).toBe(false);
+    expect(rig.events.some((e) => e.type === 'fault')).toBe(false);
+    expect(rig.timers.pending).toBe(0);
+  });
+});
+
+describe('enter() and wake() are allowed from exactly the states the rules name', () => {
+  const answer = (reason: number) => (s: ServerSocket) => {
+    if (connections.length === 1) s.send(bye(reason));
+  };
+  const helloIds = (rig: Rig): number[] =>
+    rig.io.sentLog.flatMap((m) => (m.type === 'HELLO' ? [m.characterId] : []));
+
+  it('enter() from Title opens a socket and sends one HELLO with that id', async () => {
+    script = () => undefined;
+    const rig = sim.rig('', { url });
+    expect(rig.client.state.kind).toBe('title');
+    rig.client.wake();
+    expect(rig.connectAt).toHaveLength(0);
+    rig.client.enter(5);
+    await waitTurns(() => rig.count('HELLO') >= 1, 'the HELLO');
+    expect(helloIds(rig)).toEqual([5]);
+  });
+
+  it.each([
+    ['asleep', ByeReason.asleep, 'enter'],
+    ['busy', ByeReason.busy, 'enter'],
+    ['full', ByeReason.full, 'enter'],
+    ['asleep', ByeReason.asleep, 'wake'],
+    ['busy', ByeReason.busy, 'wake'],
+    ['full', ByeReason.full, 'wake'],
+  ] as const)('from %s: %s sends exactly one HELLO', async (kind, reason, how) => {
+    script = answer(reason);
+    const rig = sim.rig('', { url });
+    rig.client.enter(7);
+    await waitTurns(() => rig.client.state.kind === kind, kind);
+    if (how === 'enter') rig.client.enter(9);
+    else rig.client.wake();
+    expect(rig.client.state).toEqual({ kind: 'loading' });
+    await waitTurns(() => rig.count('HELLO') >= 2, 'the second HELLO');
+    await turns(10);
+    expect(helloIds(rig)).toEqual([7, how === 'enter' ? 9 : 7]);
+  });
+
+  it.each([
+    ['loading', () => undefined, 'loading'],
+    ['world', (s: ServerSocket) => s.send(welcome()), 'world'],
+    ['outdated', (s: ServerSocket) => s.send(Uint8Array.from([0x7f])), 'outdated'],
+    [
+      'disconnected',
+      (s: ServerSocket) => {
+        s.send(welcome());
+        setImmediate(() => s.terminate());
+      },
+      'disconnected',
+    ],
+  ] as const)('from %s: enter() and wake() do nothing', async (_n, serve, kind) => {
+    script = serve;
+    const rig = sim.rig('', { url });
+    rig.client.enter(7);
+    await waitTurns(() => rig.client.state.kind === kind, kind);
+    await turns(10);
+    const connects = rig.connectAt.length;
+    const hellos = rig.count('HELLO');
+    rig.client.enter(9);
+    rig.client.wake();
+    expect(rig.connectAt).toHaveLength(connects);
+    await turns(10);
+    expect(rig.count('HELLO')).toBe(hellos);
+    expect(rig.client.state.kind).toBe(kind);
+  });
+});
+
+describe('a CORRECT moves the anchor of the local prediction to the corrected pose', () => {
+  it('after a correction past the wall the next frame walks on from there', async () => {
+    // world A's wall is x 200 to 204: the pose before the correction is west of it, after it east
+    script = (s) => {
+      s.send(encodeServerFrame([{ ...WELCOME, spawnX: 194 * 64, spawnZ: 250 * 64 }]));
+      setImmediate(() =>
+        s.send(encodeServerFrame([{ type: 'CORRECT', x: 206 * 64, z: 250 * 64, heading: 64 }])),
+      );
+    };
+    const rig = sim.rig('', { url });
+    rig.client.enter(7);
+    await waitTurns(() => rig.events.some((e) => e.type === 'correct'), 'the correction');
+    const pose = rig.client.frame(200, { dirX: 1, dirZ: 0, run: true, jump: false });
+    expect(pose?.x).toBeCloseTo(207, 6);
   });
 });

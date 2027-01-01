@@ -72,6 +72,50 @@ describe('the RESUME grace ends at 15 s, whatever order the runtime dispatches i
     rig.timers.advanceBy(0);
     expect(rig.client.state).toEqual({ kind: 'title', cause: 'grace_over' });
   });
+
+  it.each([
+    [15_000, 'title', 2],
+    [14_999, 'disconnected', 3],
+  ] as const)(
+    'closing the pending attempt takes the clock to %i ms after the drop: %s, %i sockets',
+    async (jump, kind, sockets) => {
+      const { rig } = await inWorld();
+      rig.io.holdOpen = true;
+      rig.sockets[0].ws.terminate();
+      await waitTurns(() => rig.client.state.kind === 'disconnected', 'Disconnected');
+      const drop = rig.timers.now;
+      expect(rig.sockets).toHaveLength(2);
+      // the retry detaches this attempt; its close is what moves the clock
+      rig.sockets[1].onCloseCalled = () => rig.timers.setNow(drop + jump);
+      rig.timers.advanceBy(1_000);
+      expect(rig.sockets).toHaveLength(sockets);
+      expect(rig.client.state.kind).toBe(kind);
+      if (kind === 'title') {
+        expect(rig.client.state).toEqual({ kind: 'title', cause: 'grace_over' });
+        expect(rig.timers.pending).toBe(0);
+      }
+    },
+  );
+
+  it('one clock sample serves the guard and the stamp of a RESUME', async () => {
+    const { rig } = await inWorld();
+    rig.io.holdOpen = true;
+    rig.sockets[0].ws.terminate();
+    await waitTurns(() => rig.client.state.kind === 'disconnected', 'Disconnected');
+    const drop = rig.now();
+    const real = rig.now;
+    let reads = 0;
+    // 14,999 ms after the drop on the first read, 15,000 on every later one
+    rig.now = () => {
+      reads++;
+      return reads === 1 ? drop + 14_999 : drop + 15_000;
+    };
+    expect(rig.io.heldOpens.length).toBeGreaterThan(0);
+    rig.io.heldOpens[0]();
+    rig.now = real;
+    expect(reads).toBe(1);
+    expect(rig.count('RESUME')).toBe(1);
+  });
 });
 
 describe('a listener that moves the session on inside an announcement', () => {
@@ -173,6 +217,19 @@ describe('a listener that moves the session on inside an announcement', () => {
     for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve));
     expect(rig.client.state).toEqual({ kind: 'title', cause: 'back' });
     expect(rig.states.some((s) => s.kind === 'outdated')).toBe(false);
+  });
+
+  it('a reload() that rejects while it is asked for leaves no timer armed', async () => {
+    await boot({ world: pack('b').files });
+    const p = await fx.player('Ada');
+    const rig = sim.rig(p.client.cookie, {
+      variant: 'a',
+      reload: () => Promise.reject(new Error('offline')),
+    });
+    rig.client.enter(p.ids[0]);
+    await sim.until(() => rig.client.state.kind === 'outdated', 'outdated');
+    expect(rig.client.state).toEqual({ kind: 'outdated', cause: 'world' });
+    expect(rig.timers.pending).toBe(0);
   });
 
   it('Back to title inside the Disconnected announcement: no socket, no timer, no later event', async () => {

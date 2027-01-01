@@ -301,6 +301,17 @@ describe('LocalPlayer against the server validator past a wall corner', () => {
     expect(p.x).toBeLessThan(200.5);
   });
 
+  it('after a CORRECT the anchor is the corrected pose: a chord that crosses the wall from the old one is fine', () => {
+    const p = new LocalPlayer(world);
+    p.reset(194, 250, 0);
+    expect(p.anchor).toEqual({ x: quantise(194), z: quantise(250) });
+    p.reset(206, 250, 64);
+    expect(p.anchor).toEqual({ x: quantise(206), z: quantise(250) });
+    p.step(0.2, go(1, 0, true));
+    expect(p.x).toBeCloseTo(207, 9);
+    expect(p.anchor).toEqual({ x: quantise(206), z: quantise(250) });
+  });
+
   it('a straight 5 m run in the open ends at the same point with and without the chord rule', () => {
     const plain = new LocalPlayer(world);
     plain.reset(100, 100, 0);
