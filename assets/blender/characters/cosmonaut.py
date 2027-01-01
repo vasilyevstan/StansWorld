@@ -200,6 +200,7 @@ HAND_ROLL = 35.0  # degrees about the forearm axis, modelled in the mesh (the ri
 
 LEGACY_WRIST = False  # True leaves the lod2 sleeve open at the wrist (round 3): the body gate's small-gap control
 LEGACY_HAND = False  # True rebuilds the round-4 hand (flat palm rolled 35 deg): the turntable gate's negative control
+LEGACY_HAIRCAP = False  # True rebuilds the 1b471ef lod1/lod2 hair cap (facets inside the skull): the hair cover control
 
 
 def roll_blocks(shape, first, origin, axis, s, degrees=None):
@@ -554,7 +555,7 @@ def hair_cut(front):
     """Lowest kept height (in head radii) for a direction: `front` is +1 at the face, -1 at the nape. The back and
     sides reach down to the dome rim so no bare skin shows under the hair."""
     return float(np.interp(front, [-1.0, -0.6, -0.3, -0.1, 0.0, 0.6, 1.0],
-                           [-0.93, -0.90, -0.75, -0.35, -0.10, 0.22, 0.44]))
+                           [-0.93, -0.90, -0.78, -0.40, -0.10, 0.22, 0.44]))
 
 
 # (elevation in degrees, azimuth from the face in degrees) rows of locks over the back and sides
@@ -661,13 +662,22 @@ def build_hair_cap(out, b, cropped):
     u = (t.points() - HAIR_C) / (HAIR_R * k)
     elev = np.degrees(np.arcsin(np.clip(u[:, 2], -1, 1)))
     front = -u[:, 1] / np.maximum(np.hypot(u[:, 0], u[:, 1]), 1e-9)
-    cut = (HEAD_C[2] + np.array([hair_cut(f) for f in front]) * HEAD_R[2] - HAIR_C[2]) / (HAIR_R[2] * k)
+    if b.level == 0 and not LEGACY_HAIRCAP:
+        front_cut = np.where(front < 0.05, front - 0.3, front)  # 8 facets: the side hairline chord sags, so start lower
+    else:
+        front_cut = front
+    cut = (HEAD_C[2] + np.array([hair_cut(f) for f in front_cut]) * HEAD_R[2] - HAIR_C[2]) / (HAIR_R[2] * k)
     cut_e = np.degrees(np.arcsin(np.clip(cut, -1, 1)))
     new_e = np.radians(cut_e + (90.0 - cut_e) * (elev - lo) / (90.0 - lo))
     rxy = np.hypot(u[:, 0], u[:, 1])
     scale = np.cos(new_e) / np.maximum(np.cos(np.radians(elev)), 1e-9)
     pts = np.stack([u[:, 0] * scale, u[:, 1] * scale, np.sin(new_e)], axis=1)
     pts[rxy < 1e-6] = u[rxy < 1e-6]
+    if b.level <= 1 and not LEGACY_HAIRCAP:
+        # an 8-sided shell's facets sit inside its corner radius; widen the corners so the facets stay outside the skull
+        pts[:, :2] /= math.cos(math.pi / 8)
+        pts[:, :2] *= b.pick(1, 1, 1, 1.13)
+        pts[:, :2] *= 1.0 + b.pick(0, 0, 0.16, 0.6) * np.clip(-pts[:, 2] / 0.6, 0.0, 1.0)[:, None]  # and the long lower chords: bulge the lower rings
     t.set_points(head_deform(HAIR_C + pts * HAIR_R * k))
     sh.merge(t)
     if cropped:
@@ -1069,6 +1079,37 @@ def body_visibility_report(bands=('lod1', 'lod2')):
         old = {view: bg.worst_body_pixels(body_tris, other, view) for view in ('front', 'threeq')}
         print('BODY_GATE_CONTROL open_wrist lod2', ' '.join(f'{k}={v}' for k, v in old.items()), 'FAILS' if min(old.values()) > 0 else 'PASSES')
         assert min(old.values()) > 0, f'the open-wrist lod2 passes the body gate: {old}'
+
+
+def hair_cover_report(bands=ALL_BANDS):
+    """No head skin visible through the hair from behind; the 1b471ef lod1/lod2 hair cap must fail the same test."""
+    from lib import hair_cover_gate as hc
+    from lib import body_gate as bg
+    global LEGACY_HAIRCAP
+    hc.negative_controls()
+    z_min = float(HEAD_C[2]) - 0.07  # above the scalloped nape hairline, where bare skin is legitimate
+
+    def count(band):
+        parts = build_parts(band, [n for n in NODES if n not in ('hair_03_short_cropped', 'headwear_01_cosmonaut_dome')])
+        body = parts['body']
+        head = [f for f, t in zip(body.main.faces, body.main.tags)
+                if t == 'head' and body.main.points()[list(f)][:, 1].mean() > hc.BACK_Y]
+        cover = [bg.fan(s.points(), s.faces) for n, o in parts.items() if n != 'body' for s in [o.main, *o.det.values()]]
+        return hc.skin_pixels(bg.fan(body.main.points(), head), np.vstack(cover), z_min)
+
+    for band in bands:
+        n = count(band)
+        print('HAIR_COVER', band, f'head_skin_pixels_from_behind={n}', 'ok' if n <= hc.MAX_PIXELS else 'FAIL')
+        hc.enforce(band, n)
+    for band in bands:
+        if band in ('lod1', 'lod2'):
+            LEGACY_HAIRCAP = True
+            try:
+                old = count(band)
+            finally:
+                LEGACY_HAIRCAP = False
+            print('HAIR_COVER_CONTROL 1b471ef', band, f'head_skin_pixels_from_behind={old}', 'FAILS' if old > hc.MAX_PIXELS else 'PASSES')
+            assert old > hc.MAX_PIXELS, f'the 1b471ef hair cap passes the hair cover gate at {band}'
 
 
 def hair_gate_report(bands=('lodH', 'lod0')):
