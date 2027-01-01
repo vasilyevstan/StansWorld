@@ -15,6 +15,12 @@ afterEach(async () => {
 
 const inherited = ['constructor', 'toString', '__proto__', 'hasOwnProperty'];
 
+describe('the fixture target', () => {
+  it('is built and checked but never promoted into the runtime assets', () => {
+    expect(TARGETS.fixture.promote).toBe(false);
+  });
+});
+
 /** A target whose rig file is `contents` written below the scratch folder (paths are repo-relative). */
 async function targetWithRig(contents: string) {
   const file = path.join(scratch, 'broken.rig.json');
