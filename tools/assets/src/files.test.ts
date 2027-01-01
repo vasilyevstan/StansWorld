@@ -152,6 +152,48 @@ describe('diskReader and a device', () => {
   });
 });
 
+describe('diskReader and the file it looked at', () => {
+  const opening = async (adjust: (handle: Awaited<ReturnType<typeof open>>) => void) => {
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(open).mockImplementation((async (target: string, ...rest: [number]) => {
+      const handle = await actual.open(target, ...rest);
+      adjust(handle);
+      return handle;
+    }) as never);
+  };
+
+  // What was looked at and what is read must be one open file: a second read by name could meet
+  // something else that was put in its place in between.
+  it('reads the bytes through the file it checked, not through its name again', async () => {
+    await opening((handle) => {
+      handle.readFile = (async () => Buffer.from([9, 9, 9])) as never;
+    });
+    expect(await diskReader(root)('a/z.bin')).toEqual(new Uint8Array([9, 9, 9]));
+  });
+
+  it('refuses a kind of file it has no word for, and still closes it', async () => {
+    let closed = 0;
+    await opening((handle) => {
+      const close = handle.close;
+      handle.stat = (async () => ({
+        isFile: () => false,
+        isDirectory: () => false,
+        isFIFO: () => false,
+        isCharacterDevice: () => false,
+        isBlockDevice: () => false,
+      })) as never;
+      handle.close = () => {
+        closed += 1;
+        return close();
+      };
+    });
+    await expect(diskReader(root)('a/z.bin')).rejects.toThrow(
+      'it is an unusual kind of file, not a regular file',
+    );
+    expect(closed).toBe(1);
+  });
+});
+
 describe('listFiles', () => {
   const expected = {
     files: ['B.txt', 'a.txt', 'a/z.bin', 'b/c/d.bin', 'real/inside.bin'],
