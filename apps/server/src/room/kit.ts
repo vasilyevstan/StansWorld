@@ -25,14 +25,24 @@ import type { Session, Sink } from './session';
 
 export const catalog = loadCatalog();
 
+const WORLD_TYPES: ReadonlySet<string> = new Set(['CELL', 'ENTER', 'LEAVE', 'UPDATE', 'SLEEP']);
+
 export class RecordingSink implements Sink {
-  // Every decoded message except CELL, in order, and every frame's size. The interest messages
-  // (CELL) arrive after every WELCOME and would bury what the older tests look at; they are kept
-  // in `cells`, and `all` holds everything in order.
+  // Every decoded message except the world stream, in order, and every frame's size. The world
+  // stream (CELL, ENTER, LEAVE, UPDATE and the server's SLEEP) is what interest management sends
+  // and would bury what the older tests look at; it is kept in `world` (`cells` is its CELL part),
+  // and `all` holds everything in order.
   readonly messages: ServerMessage[] = [];
-  readonly cells: ServerMessage[] = [];
+  readonly world: ServerMessage[] = [];
   readonly all: ServerMessage[] = [];
   readonly frames: number[] = [];
+  get cells(): ServerMessage[] {
+    return this.world.filter((m) => m.type === 'CELL');
+  }
+  // `all` without what awake players cause (ENTER, LEAVE, UPDATE, SLEEP): the sleeper stream.
+  get sleeperStream(): ServerMessage[] {
+    return this.all.filter((m) => !['ENTER', 'LEAVE', 'UPDATE', 'SLEEP'].includes(m.type));
+  }
   // 'send' and 'close' in the order they happened.
   readonly events: string[] = [];
   closed = 0;
@@ -52,7 +62,7 @@ export class RecordingSink implements Sink {
     this.frames.push(frame.length);
     for (const m of decoded) {
       this.all.push(m);
-      (m.type === 'CELL' ? this.cells : this.messages).push(m);
+      (WORLD_TYPES.has(m.type) ? this.world : this.messages).push(m);
     }
     this.events.push('send');
   }
@@ -76,7 +86,7 @@ export class RecordingSink implements Sink {
   // Forgets what was recorded so far.
   clear(): void {
     this.messages.length = 0;
-    this.cells.length = 0;
+    this.world.length = 0;
     this.all.length = 0;
     this.frames.length = 0;
     this.events.length = 0;

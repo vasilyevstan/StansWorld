@@ -36,6 +36,8 @@ export interface RoomCore {
   sleep(character: AwakeCharacter, farewell: number | undefined, persist?: boolean): void;
   // Counts the current event as activity (idle clock and last_active_at).
   markActive(character: AwakeCharacter, mono: number): void;
+  // An accepted MOVE, changed or repeated: presence's idle clock and cell follow it. Guarded.
+  moveAccepted(character: AwakeCharacter): void;
   // Puts a character to sleep when its one applicable deadline (grace without a socket, else idle)
   // has passed at the current sample.
   sleepIfDue(character: AwakeCharacter): void;

@@ -96,7 +96,9 @@ describe('interest while others come and go', () => {
     const watching = fx.join(1, a.id);
     watching.sink.clear();
     fx.join(2, b.id);
-    expect(watching.sink.all).toEqual([{ type: 'FORGET', id: b.id, reason: ForgetReason.woke }]);
+    expect(watching.sink.sleeperStream).toEqual([
+      { type: 'FORGET', id: b.id, reason: ForgetReason.woke },
+    ]);
   });
 
   it('shows a character that falls asleep in a CELL after the next tick past 10 s', () => {
@@ -106,9 +108,9 @@ describe('interest while others come and go', () => {
     const other = fx.join(2, b.id);
     watching.sink.clear();
     other.session.receive(frame({ type: 'SLEEP' }));
-    expect(watching.sink.all).toEqual([]);
+    expect(watching.sink.sleeperStream).toEqual([]);
     tick(9_999);
-    expect(watching.sink.all).toEqual([]);
+    expect(watching.sink.sleeperStream).toEqual([]);
     tick(1);
     const cells = cellsIn(watching.sink.all);
     expect(cells).toHaveLength(1);

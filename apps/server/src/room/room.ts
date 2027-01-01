@@ -24,6 +24,7 @@ import type { RoomCore } from './core';
 import { ClockError, describeError, RoomError } from './errors';
 import { appearance, rename } from './edits';
 import { Interest } from './interest';
+import { Presence } from './presence';
 import { join } from './join';
 import { move, ping, profileRequest } from './play';
 import {
@@ -114,6 +115,7 @@ export class Room implements SessionHost {
   private readonly core: RoomCore;
   // Which sleepers each client is told about (CELL, CELL_DROP, FORGET); fed by the hooks below.
   private readonly interest: Interest;
+  private readonly presence: Presence;
   private highMono = 0;
   private cur: Sample;
   private lastGood: Sample;
@@ -158,6 +160,12 @@ export class Room implements SessionHost {
       wall: () => this.cur.wall,
       log: this.log,
     });
+    this.presence = new Presence({
+      store: this.store,
+      mono: () => this.cur.mono,
+      wall: () => this.cur.wall,
+      log: this.log,
+    });
     this.core = Object.freeze<RoomCore>({
       store: this.store,
       clock: this.clock,
@@ -176,6 +184,13 @@ export class Room implements SessionHost {
       addAwake: (character) => this.addAwake(character),
       sleep: (character, farewell, persist) => this.sleep(character, farewell, persist),
       markActive: (character, mono) => this.markActive(character, mono),
+      moveAccepted: (character) => {
+        try {
+          this.presence.moved(character);
+        } catch (error) {
+          this.log(`room: presence moved failed: ${describeError(error)}`);
+        }
+      },
       sleepIfDue: (character) => this.sleepIfDue(character),
     });
   }
@@ -189,10 +204,16 @@ export class Room implements SessionHost {
       onSleep: (character) => this.interest.slept(character),
       onForget: (ids) => this.interest.forgotten(ids, ForgetReason.expired),
     });
+    const presence = this.guarded({
+      onAttach: (character, session, kind) => this.presence.attach(character, session, kind),
+      onSleep: (character) => this.presence.slept(character),
+      onProfile: (character, revision) => this.presence.profile(character, revision),
+    });
     const theirs = this.guarded(user);
     return {
       onAttach: (character, session, kind) => {
         own.onAttach?.(character, session, kind);
+        presence.onAttach?.(character, session, kind);
         theirs.onAttach?.(character, session, kind);
       },
       onMove: (character) => {
@@ -201,9 +222,13 @@ export class Room implements SessionHost {
       },
       onSleep: (character) => {
         own.onSleep?.(character);
+        presence.onSleep?.(character);
         theirs.onSleep?.(character);
       },
-      onProfile: (character, revision) => theirs.onProfile?.(character, revision),
+      onProfile: (character, revision) => {
+        presence.onProfile?.(character, revision);
+        theirs.onProfile?.(character, revision);
+      },
       onForget: (ids) => {
         own.onForget?.(ids);
         theirs.onForget?.(ids);
@@ -587,6 +612,7 @@ export class Room implements SessionHost {
       }
       for (const character of this.bySlot()) this.sleepIfDue(character);
       this.interest.tick();
+      this.presence.tick();
       if (t - this.lastCheckpointMono >= this.config.checkpointMs) {
         this.lastCheckpointMono = t;
         this.checkpoint();

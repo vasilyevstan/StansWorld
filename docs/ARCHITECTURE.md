@@ -181,6 +181,36 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   values, it only makes them impractical: creation is limited to 1 per minute sustained and
   appearance edits to 4 per second, so one character needs about 2 years of continuous editing
   (2^28 / 4 per s = 67 million s) to reach a revision past the limit; rename alone is 1 per 10 s.
+- **Presence (3b-2).** Awake players see each other through `room/presence.ts`, wired between the
+  room's own hooks and the user's listener (own, presence, user), so what a throwing listener
+  sees is already queued. ENTER goes both ways when two awake players come within 2
+  cells (5x5) of each other (on wake, and on a cell change), in ascending slot order, after the
+  WELCOME and CELLs of that operation. LEAVE(0, aoi) is sent only for leaving the area: beyond 3
+  cells, never for a disconnect. A disconnect keeps the player in the world for the grace period;
+  when it ends SLEEP is queued for every viewer that knows the slot (with its last position), and
+  only after that is the slot freed, so a reused slot always shows SLEEP, then ENTER. A takeover
+  resets what that socket knows and resends ENTER to it alone. UPDATE is sent only from `advance`,
+  one frame per viewer per tick with every mover whose x, z, heading or state changed (latest
+  state, ascending slot), stamped with the wall-clock tick modulo 256; nothing is sent when nothing
+  changed. A mover with no accepted MOVE for 500 ms (a repeat of the last MOVE counts, but is not
+  activity for the 120 s clock or the public `onMove` hook) is shown with state 0 (idle) once, and
+  the next accepted MOVE shows its motion again; the movement validator is never touched. WELCOME
+  starts a session: the client discards every cell and player it knew and rebuilds from the resend.
+  A takeover's or RESUME's AOI is fresh, as it is for sleepers: a peer that the old socket kept only
+  by the 2/3-cell hysteresis is not replayed to the new socket and appears when it comes within 2
+  cells; LEAVE, UPDATE and SLEEP never reach a socket that was not sent the ENTER. A row whose id or
+  revision cannot be encoded is never announced (logged once per id). For attach and sleep the hook
+  order is own (interest), presence, user; the ATTACH order is observable and pinned by a test
+  (WELCOME, then CELLs, then ENTERs). For an accepted MOVE presence runs first
+  (`RoomCore.moveAccepted`, every accepted MOVE), then the room's own interest hook, then the
+  user's `onMove` (changed MOVEs only). On the normal path no record's meaning depends on the order
+  of a MOVE's records (the mover now receives ENTER before the CELLs instead of after them); with a
+  fault in one hook a logger can see the difference (it sees what is queued when the failing hook
+  logs). A throwing listener cannot change what is delivered. Only for the SLEEP hooks does the
+  order differ solely in what a logger sees of a queue at the instant a failing hook logs (the
+  room's own hook logs before presence has queued its SLEEP); ordinary sleep delivery is unchanged.
+  Backpressure, tick framing
+  and the 256 KiB rule are 3c; profiles (PROFILE, size gates) are 3b-3.
 - **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
   WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
 - **Sleep order** (commit, then notify). Save position and `last_active_at`, state asleep; queue SLEEP
