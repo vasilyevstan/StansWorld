@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { wireBytes, type ServerMessage } from '@stansworld/protocol';
+import { quantise, wireBytes, type ServerMessage } from '@stansworld/protocol';
+import { cellOf } from './aoi';
 import { frame, makeFixture, moveTo, type Fixture, type RecordingSink } from './kit';
 
 // Plan section 6, calculated budgets for the join and for crossing a cell border. The measurement
@@ -37,8 +38,16 @@ const JOIN_300: Band = { calculated: 9592, budget: 10_000 };
 const JOIN_1200: Band = { calculated: 21_292, budget: 22_000 };
 const CROSSINGS: Band = { calculated: 3175, budget: 3175 };
 
-const wire = (sink: RecordingSink): number =>
-  sink.frames.reduce((sum, length) => sum + wireBytes('server', length), 0);
+// The exact totals this fixture measures (sum of wireBytes over every server frame); the band
+// gates above them allow for the codec to change, these pin that the framing and the widths are
+// really counted (a meter without headers or a 3-byte id changes them by dozens of bytes).
+const MEASURED = { join300: 9223, join1200: 20_923, crossings: 3144 };
+
+// The size of a list of server frames on the wire: payload plus the WebSocket header (2 bytes, 4
+// from 126 bytes up).
+const wireOf = (frames: readonly number[]): number =>
+  frames.reduce((sum, length) => sum + wireBytes('server', length), 0);
+const wire = (sink: RecordingSink): number => wireOf(sink.frames);
 const count = (sink: RecordingSink, type: ServerMessage['type']): number =>
   sink.all.filter((m) => m.type === type).length;
 
@@ -148,7 +157,25 @@ describe('the gate itself is two-sided', () => {
   });
 
   it('passes a figure inside the band', () => {
-    expect(bandFailures(9_298, JOIN_300)).toEqual([]);
+    expect(bandFailures(9_223, JOIN_300)).toEqual([]);
+  });
+});
+
+describe('the meter counts the WebSocket header of every frame', () => {
+  it.each([
+    [[1], 3],
+    [[125], 127],
+    [[126], 130],
+    [[65_535], 65_539],
+    [[1, 125, 126, 65_535], 3 + 127 + 130 + 65_539],
+    [[], 0],
+  ])('frames %j measure %i B', (frames, expected) => {
+    expect(wireOf(frames)).toBe(expected);
+  });
+
+  it('a recording sink is measured from its frame sizes, not from its payload sum', () => {
+    const sink = { frames: [10, 200] } as RecordingSink;
+    expect(wire(sink)).toBe(210 + 2 + 4);
   });
 });
 
@@ -162,6 +189,7 @@ describe('join: 300 sleepers in range, 31 players, 71 profiles', () => {
     expect(count(sink, 'ENTER')).toBe(31);
     expect(count(sink, 'PROFILE')).toBe(71);
     expect(bandFailures(wire(sink), JOIN_300)).toEqual([]);
+    expect(wire(sink)).toBe(MEASURED.join300);
   });
 
   it('control: the same join without a single PROFILE_REQ fails the gate (71 profiles missing)', () => {
@@ -172,7 +200,7 @@ describe('join: 300 sleepers in range, 31 players, 71 profiles', () => {
 
   it('control: asking for every profile twice fails the gate from above', () => {
     const { sink } = join(12, { profiles: 'twice' });
-    expect(bandFailures(wire(sink), JOIN_300).join()).toContain('over');
+    expect(bandFailures(wire(sink), JOIN_300).join()).toContain('over the budget');
   });
 
   it('control: a join with half the sleepers fails the gate from below', () => {
@@ -181,18 +209,24 @@ describe('join: 300 sleepers in range, 31 players, 71 profiles', () => {
   });
 });
 
-describe('join with the K cap in all 25 cells: 1,200 sleepers, the same 71 profiles', () => {
+describe('join with the K cap in all 25 cells: 49 sleepers per cell, 48 listed and 1 overflow', () => {
   it('stays within 15 % of 21,292 B and at most 22 KB', () => {
-    const { sink } = join(48);
+    const { sink } = join(49);
     expectWorstWidths(sink);
     expect(count(sink, 'CELL')).toBe(25);
     const cells = sink.all.filter((m) => m.type === 'CELL') as Extract<
       ServerMessage,
       { type: 'CELL' }
     >[];
-    expect(cells.every((c) => c.sleepers.length === 48 && c.overflow === 0)).toBe(true);
+    expect(cells.every((c) => c.sleepers.length === 48 && c.overflow === 1)).toBe(true);
     expect(count(sink, 'PROFILE')).toBe(71);
     expect(bandFailures(wire(sink), JOIN_1200)).toEqual([]);
+    expect(wire(sink)).toBe(MEASURED.join1200);
+  });
+
+  it('control: asking for every profile twice fails the gate from above', () => {
+    const { sink } = join(49, { profiles: 'twice' });
+    expect(bandFailures(wire(sink), JOIN_1200).join()).toContain('over the budget');
   });
 
   it('control: the 300-sleeper join is far under this band', () => {
@@ -201,37 +235,80 @@ describe('join with the K cap in all 25 cells: 1,200 sleepers, the same 71 profi
   });
 });
 
+interface Step {
+  column: number;
+  row: number;
+  accepted: boolean;
+  frames: number;
+  types: string[];
+}
+
 describe('20 alternating crossings of one interior cell border', () => {
   // The client stands at x = 575.9 m (cell column 8) and steps over the border at 576 m and back.
-  function cross(perCell: number): RecordingSink {
+  function cross(perCell: number): { sink: RecordingSink; steps: Step[] } {
     seedIdsAtWorstWidth();
     seedSleepers(perCell, 6, 11);
     const me = fx.character(32, NAME(9999), 575.9, CENTRE);
     widenRevisions();
     fx.reopen();
     const { session, sink } = fx.join(32, me.id);
+    const mover = fx.room.awakeById.get(me.id)!;
     sink.clear();
+    const steps: Step[] = [];
     for (let i = 0; i < 20; i++) {
+      const target = i % 2 === 0 ? 576.1 : 575.9;
+      const framesBefore = sink.frames.length;
+      const messagesBefore = sink.all.length;
       fx.clock.advance(200);
       fx.room.advance(fx.clock.monotonic());
-      session.receive(moveTo(i % 2 === 0 ? 576.1 : 575.9, CENTRE, 0, 1));
+      session.receive(moveTo(target, CENTRE, 0, 1));
+      const { x, z } = mover.validator.authority;
+      const cell = cellOf(x, z);
+      steps.push({
+        column: cell & 15,
+        row: cell >> 4,
+        accepted: x === quantise(target) && z === quantise(CENTRE),
+        frames: sink.frames.length - framesBefore,
+        types: sink.all.slice(messagesBefore).map((m) => m.type),
+      });
     }
-    return sink;
+    return { sink, steps };
   }
 
   it('costs the 5 new CELLs once: at most 3,175 B and nothing repeated after warm-up', () => {
-    const sink = cross(48);
-    expect(sink.all.map((m) => m.type)).toEqual(Array(5).fill('CELL'));
-    expect(sink.frames).toHaveLength(1);
+    const { sink, steps } = cross(48);
+    expect(steps).toHaveLength(20);
+    expect(steps.every((s) => s.accepted)).toBe(true);
+    expect(steps.map((s) => s.column)).toEqual(Array.from({ length: 20 }, (_, i) => 9 - (i % 2)));
+    expect(steps.every((s) => s.row === 8)).toBe(true);
+    expect(steps[0].frames).toBe(1);
+    expect(steps[0].types).toEqual(Array(5).fill('CELL'));
+    expect(steps.slice(1).map((s) => [s.frames, s.types])).toEqual(
+      Array.from({ length: 19 }, () => [0, []]),
+    );
+    expect(count(sink, 'CORRECT')).toBe(0);
+    expect(count(sink, 'REJECT')).toBe(0);
+    const cells = sink.all.filter((m) => m.type === 'CELL') as Extract<
+      ServerMessage,
+      { type: 'CELL' }
+    >[];
+    expect(cells.map((c) => c.cell & 15)).toEqual(Array(5).fill(11));
+    for (const c of cells) {
+      expect(c.sleepers).toHaveLength(48);
+      expect(c.overflow).toBe(0);
+    }
+    expectWorstWidths(sink);
     expect(bandFailures(wire(sink), CROSSINGS)).toEqual([]);
+    expect(wire(sink)).toBe(MEASURED.crossings);
   });
 
   it('control: crossing into empty cells fails the gate from below', () => {
-    const sink = cross(0);
+    const { sink } = cross(0);
     expect(bandFailures(wire(sink), CROSSINGS).join()).toContain('under');
   });
 
   it('control: resending the 5 CELLs at every crossing would fail the gate from above', () => {
-    expect(bandFailures(3159 * 20, CROSSINGS).join()).toContain('over');
+    const { sink } = cross(48);
+    expect(bandFailures(wire(sink) * 20, CROSSINGS).join()).toContain('over the budget');
   });
 });
