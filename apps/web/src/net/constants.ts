@@ -12,6 +12,12 @@ export const RESUME_RETRY_MS = 1_000;
 // A socket that has not produced WELCOME (or a BYE) by then is abandoned.
 export const LOADING_TIMEOUT_MS = 10_000;
 
+// Close codes a browser accepts (1000 or 3000 to 4999; 1001 and 1002 throw there). The server
+// only logs them.
+export const CLOSE_NORMAL = 1000;
+export const CLOSE_FAULT = 4002;
+export const CLOSE_LOAD_TIMEOUT = 4008;
+
 // Remote players are drawn this far in the past, extrapolated at most this long, and snapped when
 // the drawn position is further than SNAP_DISTANCE_M from where it should be.
 export const RENDER_DELAY_MS = 120;

@@ -11,6 +11,9 @@ import {
 import {
   ACTIVITY_INTERVAL_MS,
   AWAKE_DRAW_RANGE_M,
+  CLOSE_FAULT,
+  CLOSE_LOAD_TIMEOUT,
+  CLOSE_NORMAL,
   GRACE_MS,
   HIDDEN_SLEEP_MS,
   LOADING_TIMEOUT_MS,
@@ -103,6 +106,10 @@ export class NetClient {
   private reloaded = false;
   private leaving = false;
   private epoch = 0;
+  // The RESUME grace never restarts: no attempt opens or sends at or after this local time.
+  private graceEndsAtMs = Infinity;
+  // Since when the tab has been hidden (local time); it survives a RESUME, a HELLO starts afresh.
+  private hiddenSinceMs: number | undefined;
   private lastProfilePlanMs = -Infinity;
   private readonly listeners = new Set<(event: NetEvent) => void>();
   private readonly cancels = new Map<string, Cancel>();
@@ -126,7 +133,7 @@ export class NetClient {
 
   dispose(): void {
     this.unsubscribeVisibility();
-    this.detach(1000);
+    this.detach(CLOSE_NORMAL);
     this.cancelAll();
     this.epoch++;
   }
@@ -155,7 +162,7 @@ export class NetClient {
       this.send({ type: 'SLEEP' });
       return;
     }
-    if (kind === 'title' || kind === 'outdated') return;
+    if (kind === 'title') return;
     this.epoch++;
     this.toTitle('back');
   }
@@ -206,7 +213,7 @@ export class NetClient {
   // ---- sockets
 
   private openSocket(phase: Phase): void {
-    this.detach(1000);
+    this.detach(CLOSE_NORMAL);
     this.phase = phase;
     const socket = this.deps.connect();
     this.socket = socket;
@@ -215,6 +222,7 @@ export class NetClient {
     socket.onopen = () => {
       if (!own()) return;
       this.guard(() => {
+        if (phase === 'resume' && this.deps.clock.now() >= this.graceEndsAtMs) return;
         this.sentAtMs = this.deps.clock.now();
         this.send({
           type: phase === 'hello' ? 'HELLO' : 'RESUME',
@@ -233,14 +241,19 @@ export class NetClient {
       if (own()) this.guard(() => this.onSocketEnd());
     };
     if (phase === 'hello') {
+      const epoch = this.epoch;
       this.setState({ kind: 'loading' });
+      if (epoch !== this.epoch) return;
       this.arm('loading', LOADING_TIMEOUT_MS, () => {
-        this.detach(1001);
+        this.detach(CLOSE_LOAD_TIMEOUT);
         this.toTitle('connect_failed');
       });
     } else {
       // An attempt that neither succeeds nor fails is replaced every second until the grace ends.
-      this.arm('retry', RESUME_RETRY_MS, () => this.openSocket('resume'));
+      this.arm('retry', RESUME_RETRY_MS, () => {
+        if (this.deps.clock.now() >= this.graceEndsAtMs) return;
+        this.openSocket('resume');
+      });
     }
   }
 
@@ -271,7 +284,7 @@ export class NetClient {
   }
 
   private fault(message: string): void {
-    this.detach(1002);
+    this.detach(CLOSE_FAULT);
     this.cancelAll();
     this.epoch++;
     this.leaving = false;
@@ -355,7 +368,7 @@ export class NetClient {
       return;
     }
     if (message.version !== PROTOCOL_VERSION || message.tickRate !== TICK_RATE_HZ) {
-      this.detach(1000);
+      this.detach(CLOSE_NORMAL);
       this.cancelAll();
       this.setState({ kind: 'outdated', cause: 'version' });
       return;
@@ -377,6 +390,8 @@ export class NetClient {
     }
     this.reloaded = false;
     this.cancelAll();
+    // Input from before this session is not activity in it.
+    this.deps.activity.consumeInput();
     this.slot = message.slot;
     const x = dequantise(message.spawnX);
     const z = dequantise(message.spawnZ);
@@ -386,10 +401,15 @@ export class NetClient {
     this.leaving = false;
     this.sleepRequested = undefined;
     this.lastProfilePlanMs = -Infinity;
+    const epoch = this.epoch;
     this.setState({ kind: 'world' });
+    if (epoch !== this.epoch) return;
     this.armActivity();
     this.armPing();
-    if (this.deps.visibility.hidden()) this.armHidden();
+    const now = this.deps.clock.now();
+    if (!this.deps.visibility.hidden()) this.hiddenSinceMs = undefined;
+    else if (!resumed || this.hiddenSinceMs === undefined) this.hiddenSinceMs = now;
+    if (this.hiddenSinceMs !== undefined) this.armHidden(now - this.hiddenSinceMs);
     this.emit({
       type: 'welcome',
       resumed,
@@ -410,13 +430,17 @@ export class NetClient {
     this.socket = undefined;
     this.cancelAll();
     if (this.reloaded) {
-      this.closeSocket(socket, 1000);
+      this.closeSocket(socket, CLOSE_NORMAL);
       this.setState({ kind: 'outdated', cause: 'world' });
       return;
     }
     this.reloaded = true;
     const epoch = ++this.epoch;
     this.setState({ kind: 'loading' });
+    if (epoch !== this.epoch) {
+      this.closeSocket(socket, CLOSE_NORMAL);
+      return;
+    }
     // HELLO only once the old socket is gone: while the server still holds it, the same character
     // is BYE(busy).
     const closed = new Promise<void>((resolve) => {
@@ -427,16 +451,19 @@ export class NetClient {
       socket.onerror = () => resolve();
       this.arm('close-wait', LOADING_TIMEOUT_MS, () => resolve());
       try {
-        socket.close(1000);
+        socket.close(CLOSE_NORMAL);
       } catch {
         resolve();
       }
     });
     void closed
-      .then(() => this.deps.reload())
+      .then(() => {
+        if (epoch !== this.epoch) return undefined;
+        return this.deps.reload();
+      })
       .then(
         (pack) => {
-          if (epoch !== this.epoch) return;
+          if (!pack || epoch !== this.epoch) return;
           this.cancel('close-wait');
           this.loaded = pack;
           this.player = new LocalPlayer(pack.world);
@@ -464,7 +491,7 @@ export class NetClient {
 
   private onBye(reason: number): void {
     const leaving = this.leaving;
-    this.detach(1000);
+    this.detach(CLOSE_NORMAL);
     this.cancelAll();
     this.leaving = false;
     this.sleepRequested = undefined;
@@ -490,7 +517,7 @@ export class NetClient {
 
   // A close or error without BYE.
   private onSocketEnd(): void {
-    this.detach(1000);
+    this.detach(CLOSE_NORMAL);
     const kind = this.current.kind;
     if (this.leaving) {
       this.cancelAll();
@@ -511,10 +538,13 @@ export class NetClient {
   // grace is over.
   private startGrace(): void {
     this.cancelAll();
+    this.graceEndsAtMs = this.deps.clock.now() + GRACE_MS;
+    const epoch = this.epoch;
     this.setState({ kind: 'disconnected' });
+    if (epoch !== this.epoch) return;
     this.arm('grace', GRACE_MS, () => {
       this.cancelAll();
-      this.detach(1000);
+      this.detach(CLOSE_NORMAL);
       this.epoch++;
       this.toTitle('grace_over');
     });
@@ -542,14 +572,17 @@ export class NetClient {
   }
 
   private onVisibility(hidden: boolean): void {
+    if (!hidden) this.hiddenSinceMs = undefined;
+    else this.hiddenSinceMs ??= this.deps.clock.now();
     if (this.current.kind !== 'world') return;
-    if (hidden) this.armHidden();
+    if (hidden) this.armHidden(0);
     else this.cancel('hidden');
   }
 
-  private armHidden(): void {
+  // SLEEP goes out when the tab has been hidden HIDDEN_SLEEP_MS in all, `hiddenForMs` of it already.
+  private armHidden(hiddenForMs: number): void {
     this.cancel('hidden');
-    this.arm('hidden', HIDDEN_SLEEP_MS, () => {
+    this.arm('hidden', Math.max(0, HIDDEN_SLEEP_MS - hiddenForMs), () => {
       if (this.current.kind !== 'world' || this.sleepRequested) return;
       this.sleepRequested = 'hidden';
       this.send({ type: 'SLEEP' });
@@ -580,7 +613,7 @@ export class NetClient {
   // ---- state
 
   private toTitle(cause: Extract<NetState, { kind: 'title' }>['cause']): void {
-    this.detach(1000);
+    this.detach(CLOSE_NORMAL);
     this.cancelAll();
     this.leaving = false;
     this.sleepRequested = undefined;

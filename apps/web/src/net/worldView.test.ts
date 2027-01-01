@@ -228,7 +228,8 @@ describe('WorldView.drawRemotes', () => {
     view.apply(update(101, 1, 10.5), 10_050);
     view.apply(update(102, 1, 11), 10_150);
     const first = view.drawRemotes(10_100, 16);
-    expect(first[0]).toMatchObject({ slot: 1, id: 10, snapped: true, mode: 'interpolated' });
+    // the ENTER snapshot is provisional: the first UPDATE (tick 101) is the start of the track
+    expect(first[0]).toMatchObject({ slot: 1, id: 10, snapped: true, mode: 'before' });
     expect(first[0].pose.x).toBeCloseTo(10.5, 9);
     view.apply(update(103, 1, 20), 10_250);
     const far = view.drawRemotes(10_300, 16);

@@ -151,7 +151,7 @@ describe('the hidden minute runs on one clock across a RESUME', () => {
     await sim.advance(8_000);
     rig.blockConnect = false;
     await sim.until(() => rig.count('RESUME') === 1 && rig.client.state.kind === 'world', 'RESUME');
-    await sim.until(() => rig.client.state.kind === 'asleep', 'Asleep', 100);
+    await sim.until(() => rig.client.state.kind === 'asleep', 'Asleep', 600);
     expect(sleepSentAt(rig)).toBe(t0 + 60_000);
   });
 

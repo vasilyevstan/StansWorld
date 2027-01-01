@@ -51,11 +51,14 @@ export class WorldView {
   readonly players = new Map<number, RemotePlayer>();
   readonly profiles = new ProfileCache();
   private seq = 0;
+  // Slots whose only snapshot is the one made at ENTER.
+  private readonly provisional = new Set<number>();
 
   // Forgets every cell and player (the profile cache is keyed by revision and stays valid).
   clear(): void {
     this.cells.clear();
     this.players.clear();
+    this.provisional.clear();
   }
 
   // Applies one world message; `serverNowMs` is the synchronised server time of its arrival.
@@ -92,6 +95,7 @@ export class WorldView {
           ],
           drawn: undefined,
         });
+        this.provisional.add(message.slot);
         return;
       }
       case 'LEAVE':
@@ -102,6 +106,9 @@ export class WorldView {
         for (const mover of message.movers) {
           const player = this.players.get(mover.slot);
           if (!player) continue;
+          // The ENTER snapshot is stamped with its arrival and may be newer than the first
+          // UPDATE's tick: the first stamped position replaces it.
+          if (this.provisional.delete(mover.slot)) player.snapshots.length = 0;
           pushSnapshot(player.snapshots, {
             t,
             x: dequantise(mover.x),

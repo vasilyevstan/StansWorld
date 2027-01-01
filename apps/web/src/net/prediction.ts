@@ -1,5 +1,13 @@
 import { Motion } from '@stansworld/protocol';
-import { MOTION_SPEED_MPS, Nav, groundY, isWalkable, navAt, type World } from '@stansworld/world';
+import {
+  MOTION_SPEED_MPS,
+  Nav,
+  PATH_SAMPLE_M,
+  groundY,
+  isWalkable,
+  navAt,
+  type World,
+} from '@stansworld/world';
 
 export interface MoveIntent {
   // Desired direction on the ground plane; it need not be normalised.
@@ -10,6 +18,8 @@ export interface MoveIntent {
 }
 
 export const JUMP_DURATION_S = 0.6;
+// One step is at most one path sample at run speed (5 m/s).
+const MAX_STEP_S = PATH_SAMPLE_M / 5;
 
 // Heading byte of a direction: a full turn is 256 steps, 0 looks along +z, 64 along +x.
 export function headingByte(dirX: number, dirZ: number): number {
@@ -79,9 +89,17 @@ export class LocalPlayer {
     return run ? Motion.run : Motion.walk;
   }
 
-  // Moves in the direction, sliding along an obstacle on one axis when the straight move is
-  // blocked; stays put when neither is walkable.
+  // Moves in the direction in steps of at most MAX_STEP_S (one path sample at run speed), each
+  // checked on its own, sliding along an obstacle on one axis when the straight step is blocked;
+  // stays put when neither is walkable. A long frame cannot tunnel through a wall the server's
+  // path check would refuse.
   private advance(ux: number, uz: number, speed: number, dtSec: number): void {
+    const steps = Math.max(1, Math.ceil(dtSec / MAX_STEP_S - 1e-9));
+    const sub = dtSec / steps;
+    for (let i = 0; i < steps; i++) this.advanceStep(ux, uz, speed, sub);
+  }
+
+  private advanceStep(ux: number, uz: number, speed: number, dtSec: number): void {
     const dx = ux * speed * dtSec;
     const dz = uz * speed * dtSec;
     if (isWalkable(this.world, this.x + dx, this.z + dz)) {

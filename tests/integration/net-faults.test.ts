@@ -20,7 +20,7 @@ let rogue: WebSocketServer;
 let url: string;
 let connections: ServerSocket[];
 let script: (socket: ServerSocket) => void;
-const closes: number[] = [];
+let closes: number[];
 
 const WELCOME: ServerMessage = {
   type: 'WELCOME',
@@ -40,13 +40,14 @@ beforeEach(async () => {
   fx = await startWs();
   sim = new Sim(fx);
   connections = [];
-  closes.length = 0;
+  const seen: number[] = [];
+  closes = seen;
   rogue = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise<void>((resolve) => rogue.once('listening', resolve));
   url = `ws://127.0.0.1:${(rogue.address() as AddressInfo).port}`;
   rogue.on('connection', (socket) => {
     connections.push(socket);
-    socket.on('close', (code) => closes.push(code));
+    socket.on('close', (code) => seen.push(code));
     socket.once('message', () => script(socket));
   });
 });
@@ -315,7 +316,8 @@ describe('the clock and the draw delay over the wire', () => {
         tick: (10_000 + k) % 256,
         movers: [{ slot: 1, x: quantise(100 + 0.5 * k), z: quantise(300), heading: 0, state: 2 }],
       });
-      await waitFor(() => track().length === k + 1, 'the UPDATE');
+      // the first UPDATE replaces the provisional ENTER snapshot
+      await waitFor(() => track().length === k, 'the UPDATE');
     }
     // the newest sample is at server time 1_001_000 (x 105); the draw is at 1_000_880
     const [drawn] = rig.client.remotePoses(0);
