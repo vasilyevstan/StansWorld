@@ -2,9 +2,9 @@ import { crc32 } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { WorldError } from './errors';
 import { createTestWorld } from './fixture';
-import { NAV_CELL_M, NAV_SIZE } from './formats';
+import { NAV_CELL_M, NAV_SIZE, writeDecks } from './formats';
 import { worldHash } from './hash';
-import { isWalkable } from './sample';
+import { isWalkable, loadWorld } from './sample';
 import { spawnPosition, wakeSpot } from './spawn';
 import {
   BLOCKER_UNDER_DECK,
@@ -269,5 +269,25 @@ describe('worldHash', () => {
     expect(worldHash(b.terrain, b.decks, b.nav)).not.toBe(h);
     const moved = worldHash(new Uint8Array([...terrain, decks[0]]), decks.subarray(1), nav);
     expect(moved).not.toBe(h);
+  });
+});
+
+// Witnesses for the inclusive snapped bounds. On open nav with the capsule at (500, 500) the raw
+// ring point of these ids is within 0.011 m of (502, 500) and (496, 500), so after snapping to the
+// 1/64 m grid the radius is exactly 2 m and exactly 4 m.
+describe('spawn ring bounds are inclusive after snapping', () => {
+  const open = loadWorld({
+    terrain: fixture.terrain,
+    decks: writeDecks([]),
+    nav: new Uint8Array(NAV_SIZE * NAV_SIZE),
+  });
+  const capsule = { x: 500, z: 500 };
+
+  it('id 6891 lands exactly on the 2 m lower bound', () => {
+    expect(spawnPosition(open, capsule, 6891)).toEqual({ x: 502, z: 500 });
+  });
+
+  it('id 189257 lands exactly on the 4 m upper bound', () => {
+    expect(spawnPosition(open, capsule, 189257)).toEqual({ x: 496, z: 500 });
   });
 });

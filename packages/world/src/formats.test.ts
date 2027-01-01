@@ -166,6 +166,23 @@ describe('decks.bin', () => {
     expectCode(() => parseDecks(patched(decksBytes, 8 + 16, 0, 0, 0x20, 0x41)), 'bad_value'); // yaw 10
   });
 
+  it('never writes a file its own parser rejects: holes and non-object records throw bad_value', () => {
+    const bads: unknown[][] = [
+      new Array<unknown>(1),
+      [undefined],
+      [null],
+      [deck, , deck],
+      [deck, 5],
+      ['deck'],
+    ];
+    for (const list of bads) {
+      expectCode(() => writeDecks(list as never), 'bad_value');
+    }
+    const good = [deck, { ...deck, topY: -2 }];
+    expect(parseDecks(writeDecks(good)).length).toBe(2);
+    expect(writeDecks(parseDecks(writeDecks(good)))).toEqual(writeDecks(good));
+  });
+
   it('refuses to write invalid decks', () => {
     expectCode(() => writeDecks([{ ...deck, halfZ: 0 }]), 'bad_value');
     expectCode(() => writeDecks([{ ...deck, topY: NaN }]), 'bad_value');

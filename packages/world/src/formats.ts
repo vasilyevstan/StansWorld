@@ -133,6 +133,7 @@ export function heightsToTerrain(heights: ArrayLike<number>): TerrainData {
 // Checks the f32 values that are written (or were read), so a value that only rounds to an
 // invalid f32 (a denormal half extent that becomes 0, say) is refused before it is written.
 function checkDeck(deck: Deck, index: number): void {
+  if (typeof deck !== 'object' || deck === null) bad(`deck ${index} is not a deck record`);
   const d = {
     centreX: Math.fround(deck.centreX),
     centreZ: Math.fround(deck.centreZ),
@@ -181,12 +182,14 @@ export function parseDecks(bytes: Uint8Array): Deck[] {
 
 export function writeDecks(decks: readonly Deck[]): Uint8Array {
   if (decks.length > 0xffff) bad('more than 65535 decks');
-  decks.forEach(checkDeck);
+  // Indexed, never forEach: forEach skips holes and would write a zero record the parser rejects.
+  for (let i = 0; i < decks.length; i++) checkDeck(decks[i], i);
   const out = new Uint8Array(DECKS_HEADER_BYTES + decks.length * DECK_BYTES);
   const dv = new DataView(out.buffer);
   out.set(DECKS_MAGIC, 0);
   dv.setUint16(4, decks.length, true);
-  decks.forEach((d, i) => {
+  for (let i = 0; i < decks.length; i++) {
+    const d = decks[i];
     const o = DECKS_HEADER_BYTES + i * DECK_BYTES;
     dv.setFloat32(o, d.centreX, true);
     dv.setFloat32(o + 4, d.centreZ, true);
@@ -194,7 +197,7 @@ export function writeDecks(decks: readonly Deck[]): Uint8Array {
     dv.setFloat32(o + 12, d.halfZ, true);
     dv.setFloat32(o + 16, d.yaw, true);
     dv.setFloat32(o + 20, d.topY, true);
-  });
+  }
   return out;
 }
 
