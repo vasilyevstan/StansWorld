@@ -30,14 +30,17 @@ One island, 1,024 m square, surrounded by sea. Each biome has one hero landmark.
 | Mountains       | Summit observatory and mast   |
 | Ponds and river | Waterfall with a stone bridge |
 
-The walking surface is one shared function, `groundY(x, z)`, used by client and server, so no
-message ever carries a height.
+The walking surface is one shared function, `groundY(x, z)`, intended to be used by client and
+server (client prediction and server validation are integration work for M2a-3 and M2b, not shipped
+yet), so no message ever carries a height.
 
 ## World code (`packages/world`)
 
 Pure and deterministic. It runs unchanged in Node and in browsers: no `node:` imports, no `Buffer`,
-only `Uint8Array` and `DataView`. It depends only on `@stansworld/protocol` (motion states,
-`quantise` / `dequantise`, `WORLD_SIZE_M`, `ProtocolError`). All numbers are metres; x and z are the
+only typed arrays (`Uint8Array` for file bytes, plus `Uint16Array`, `Uint32Array` and
+`Float64Array` internally) and `DataView`. It depends only on `@stansworld/protocol` (motion states,
+`quantise` / `dequantise`, `WORLD_SIZE_M`, `ProtocolError`). Positions, sizes and heights are metres (yaw is radians, time is
+milliseconds, validator positions on the wire are quantised u16 steps of 1/64 m); x and z are the
 ground axes and y is up.
 
 ### Errors
@@ -46,8 +49,9 @@ Malformed binary data and invalid arguments throw one typed error, `WorldError`,
 `bad_length` (truncated or extra bytes), `bad_magic` (wrong magic or version), `bad_value` (a value
 outside its range, a reserved field that is not zero), `bad_argument` (not a `Uint8Array`, a
 non-finite or outside-the-world position, a non-finite time, an invalid authority, an invalid id,
-a nav override looser than the plan limits, an unknown fixture variant) and `no_walkable` (nothing walkable to wake or spawn
-on). The one exception is a MOVE given to the validator: a bad field or a reserved or undefined
+a nav override looser than the plan limits, an unknown fixture variant) and `no_walkable` (nothing
+walkable to wake or spawn on). A malformed deck record given to `writeDecks` (a hole, `undefined`,
+`null`, a non-object) is `bad_value`. The one exception is a MOVE given to the validator: a bad field or a reserved or undefined
 state throws the protocol's `ProtocolError`, with the codes the codec uses (`bad_value`,
 `reserved_state`).
 
@@ -55,8 +59,9 @@ state throws the protocol's `ProtocolError`, with the codes the codec uses (`bad
 
 Parsers are strict: exact length, exact magic, value ranges; trailing bytes are an error. Parsers
 copy their input (a Node `Buffer` view is never kept). Writers validate the same rules, so
-`write(parse(bytes))` equals `bytes` for every input a parser accepts. Floats are f32, so a value
-read back is the f32-rounded one.
+`write(parse(bytes))` equals `bytes` for every input a parser accepts, and a writer never emits a
+file its own parser rejects. Floats are f32, so a value read back is the f32-rounded one, and the
+deck writer's range checks apply to the values after f32 rounding.
 
 **terrain.bin** (526,354 bytes)
 
@@ -89,7 +94,11 @@ extremes).
 
 A deck is an oriented rectangle, one level only. Its local x axis is (cos yaw, sin yaw) and its local
 z axis is (-sin yaw, cos yaw) in world (x, z). A point is on the deck when its local offset from
-the centre satisfies \|lx\| ≤ halfX and \|lz\| ≤ halfZ (edges included).
+the centre satisfies \|lx\| ≤ halfX and \|lz\| ≤ halfZ. Edges are inclusive exactly for
+axis-aligned footprints (yaw 0); for a rotated footprint only up to floating-point rounding (about
+1e-12 m): with centre (500, 500), halfX 1 and yaw `Math.fround(Math.PI / 4)`, the computed edge
+point (500 + cos yaw, 500 + sin yaw) maps back to lx = 1.0000000000000082 and is excluded. Wire
+positions sit on a 1/64 m grid and nothing relies on a rotated edge being exact.
 
 **nav.bin** (262,144 bytes, no header): 512 × 512 bytes, row-major, one per 2 m cell. 0 walkable,
 1 wade, 2 blocked; any other byte is `bad_value`. The cell of a point is
@@ -105,15 +114,20 @@ the nav byte. The M4 Blender export therefore writes terrain and blocker classif
 - `heightAt(terrain, x, z)`: bilinear between the four surrounding samples. Positions outside the
   world clamp to the edge. A non-finite coordinate throws `bad_argument`.
 - `groundY(world, x, z)`: the top of the deck containing the point (the highest if several do),
-  otherwise `heightAt`.
+  otherwise `heightAt` (so outside the world it is the clamped edge height unless a deck footprint
+  reaches there, and a non-finite coordinate throws `bad_argument`).
 - `navAt(nav, x, z)`: the nav byte of the point's cell, 2 outside the world or for a non-finite
   coordinate.
 - `isWalkable(world, x, z)`: false outside the world or for a non-finite coordinate. Otherwise
   walkable when the point is inside a deck footprint (exact geometry, edges included, not the 2 m
   cell) or its nav byte is not 2 (wade counts as walkable). This is the one predicate used for MOVE
-  start, end and path samples, resynchronisation, spawn and every `wakeSpot` candidate. A point
+  end and path samples, resynchronisation, spawn and every `wakeSpot` candidate. The validator does
+  not check that its initial authority or a MOVE's start is walkable (the room supplies a walkable
+  start; a validator started on a blocked point accepts a one-step move to a walkable one). A point
   beside a deck gets the nav byte of its cell, so deep water next to a jetty narrower than a cell is
-  blocked.
+  blocked. Off-deck points use the 2 m cell-centre classification, not the exact water depth:
+  fixture A at (298.3, 485.5), beside the narrow jetty, is 0.75 m deep but classified wade. Only
+  deck footprints are exact.
 
 ### Building nav (`buildNav(terrain, blockers, params)`)
 
@@ -160,6 +174,8 @@ defined motion (0 to 6); reserved bits (3 to 7) or motion 7 throw `ProtocolError
 
 Rules, in the order `move` applies them:
 
+0. The MOVE is validated first (fields, motion state), so an invalid MOVE still throws
+   `ProtocolError` after a kick.
 1. If the client is kicked, or has been unsynchronised for at least 5000 ms (`now - desyncSince`),
    the decision is `kick` (final).
 2. Refill: `bucket = min(8, bucket + 1.2 * speed(state) * dt / 1000)`, where `state` is the reported
@@ -168,11 +184,14 @@ Rules, in the order `move` applies them:
    decision). A timestamp earlier than it gives no refill and does not lower it. A state with speed 0
    skips the refill, so the bucket is always finite and within 0 to 8 whatever the clock does (10 s
    is above the 4.4 s a full bucket needs at the slowest class, so it never shortens a real refill).
-   A MOVE in place also refills, which is how the bucket fills.
+   A MOVE in place also refills, which is how the bucket fills. A MOVE that is later discarded
+   still refills and advances the baseline for the elapsed time (an out-of-radius run MOVE after
+   1 s takes the bucket from 0.5 to 6.5).
 3. Unsynchronised (after a CORRECT): the MOVE is accepted only if its position is within 1 m
    (inclusive) of the authoritative position, walkable (`isWalkable`) and affordable (distance ≤ the
    bucket); the bucket then drops by exactly that distance and the client is synchronised again.
-   Otherwise `discard`: no state changes, nothing is spent and the unsynchronised timer is untouched.
+   Otherwise `discard`: the authority, the bucket spending and the unsynchronised timer are unchanged
+   (the refill of rule 2 still applies).
    A client standing still resynchronises with a MOVE at the corrected position (distance 0, always
    affordable).
 4. Synchronised: the path is the straight segment from the authoritative position to the MOVE. The
@@ -221,4 +240,5 @@ round 1, when decks stopped being baked into nav).
 The strip's bed falls from the ground height by 0.5 m per metre from each edge of the strip, down to
 -3 m, so a strip cell is walkable on land, wade for a short band at the waterline and blocked beyond
 it. The jetty starts 8 m on land and ends 8 m before the far shore. Variant `a` and `b` differ in all
-three files, so their `worldHash` values differ (used for the world-pack mismatch test).
+three files, so their `worldHash` values differ. The runtime world-pack mismatch test that uses this is
+intended integration for M2a-3 and M2b, not shipped: the server currently supplies `worldHash` 0.
