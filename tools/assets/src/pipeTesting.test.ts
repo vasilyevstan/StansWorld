@@ -3,8 +3,14 @@ import { mkdtemp, open, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makePipe, runWatched } from './pipeTesting';
+
+// A test can hold a writer's open until it chooses, to answer the action first.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
 
 let scratch: string;
 let pipe: string;
@@ -15,6 +21,7 @@ beforeEach(async () => {
   await makePipe(pipe);
 });
 afterEach(async () => {
+  vi.mocked(open).mockReset();
   await rm(scratch, { recursive: true, force: true });
 });
 
@@ -54,5 +61,28 @@ describe('runWatched', () => {
     } finally {
       clearInterval(guard);
     }
+  });
+
+  // The first attempt to free the reader is still connecting when the action answers, and later
+  // attempts have come and gone since: the answer has to wait for it and count it.
+  it('counts a writer that is still connecting when the action answers', async () => {
+    let connect = () => {};
+    vi.mocked(open).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          connect = () => resolve({ close: async () => undefined } as never);
+        }) as never,
+    );
+    setTimeout(() => connect(), 600);
+
+    const outcome = await runWatched(
+      pipe,
+      async () => {
+        await sleep(300);
+        return 'done';
+      },
+      100,
+    );
+    expect(outcome).toEqual({ result: 'done', waited: true });
   });
 });
