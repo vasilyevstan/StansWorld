@@ -13,7 +13,12 @@ import { createLimiters, type Limiters } from '../rateLimit';
 import { playerKey } from '../identity';
 import type { Spawn, Store } from '../store';
 import type { AwakeCharacter, RoomListener } from './awake';
-import { resolveRoomConfig, MAX_CHAINED_OPERATIONS, type RoomConfig } from './config';
+import {
+  resolveRoomConfig,
+  MAX_CHAINED_OPERATIONS,
+  MAX_SETTLE_PASSES,
+  type RoomConfig,
+} from './config';
 import type { RoomCore } from './core';
 import { ClockError, describeError, RoomError } from './errors';
 import { appearance, rename } from './edits';
@@ -48,7 +53,6 @@ export interface RoomOptions {
 
 const MONO_MAX = Number.MAX_SAFE_INTEGER;
 const MAX_FORGET_ID = 268435455;
-const MAX_SETTLE_PASSES = 100;
 
 // The one clock reading an operation works with, taken once when the public call is made: wall
 // time (an integer below 2^48) for everything persisted or sent, monotonic time (finite, at most

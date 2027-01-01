@@ -32,6 +32,11 @@ export const ROOM_DEFAULTS = {
 // and the room cannot defend against a sink that floods inside its own callback. Dropped jobs are
 // disposed, never just cleared, and a connect made while they are disposed is a dead handle.
 export const MAX_CHAINED_OPERATIONS = 1000;
+
+// Delivery passes one flush may take: a sink that keeps closing sessions from its own callbacks
+// cannot hold the flush forever. A terminal session still pending after the last pass is closed by
+// the next operation's flush.
+export const MAX_SETTLE_PASSES = 100;
 function positive(name: string, value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
     throw new RoomError('bad_config', `${name} must be a positive number, got ${value}`);
