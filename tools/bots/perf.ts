@@ -33,8 +33,12 @@ export async function measureTicks(
       const start = performance.now();
       work();
       const took = performance.now() - start;
-      const pauses = observer.takeRecords().filter((entry) => entry.startTime >= start);
       await after();
+      // GC entries are queued shortly after the pause: read them once the loop has yielded.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const pauses = observer
+        .takeRecords()
+        .filter((entry) => entry.startTime >= start && entry.startTime <= start + took);
       if (i >= warmup) {
         samples.push(took);
         gc.push(pauses.reduce((sum, entry) => sum + entry.duration, 0));

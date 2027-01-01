@@ -4,6 +4,7 @@ import {
   describeTicks,
   MEASURED_TICKS,
   measureTicks,
+  p50,
   p99,
   quietMachine,
   tickTimeFailures,
@@ -100,5 +101,30 @@ describe('tick time gate', () => {
     expect(tickTimeFailures(seven)).toEqual([expect.stringContaining('over 5 ms')]);
     expect(tickTimeFailures([...Array(594).fill(1), ...Array(6).fill(9)])).toEqual([]);
     expect(p99([1, 2, 3])).toBe(3);
+  });
+
+  it('the breakdown line splits a tick into advance and flush and counts GC ticks', () => {
+    const total = [2, 4, 6, 8];
+    const advance = [1, 3, 4, 5];
+    expect(p50(total)).toBe(4);
+    expect(describeTicks(total, advance, [0, 0.5, 0, 1.5])).toBe(
+      'tick [p50 4.000 p99 8.000] advance [p50 3.000 p99 5.000] flush [p50 1.000 p99 3.000] gc in 2 ticks (2.00 ms)',
+    );
+  });
+
+  it('records the GC pause that falls inside a tick', async () => {
+    const churn = (): void => {
+      let keep: unknown[] = [];
+      for (let i = 0; i < 400; i++) keep = [new Array(50_000).fill(i), keep.length];
+    };
+    const { gc } = await measureTicks(
+      async () => undefined,
+      churn,
+      async () => undefined,
+      0,
+      5,
+    );
+    expect(gc).toHaveLength(5);
+    expect(gc.some((ms) => ms > 0)).toBe(true);
   });
 });
