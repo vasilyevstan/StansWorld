@@ -167,11 +167,14 @@ describe('decks.bin', () => {
   });
 
   it('never writes a file its own parser rejects: holes and non-object records throw bad_value', () => {
+    const middleHole = new Array<unknown>(3);
+    middleHole[0] = deck;
+    middleHole[2] = deck;
     const bads: unknown[][] = [
       new Array<unknown>(1),
       [undefined],
       [null],
-      [deck, , deck],
+      middleHole,
       [deck, 5],
       ['deck'],
     ];
