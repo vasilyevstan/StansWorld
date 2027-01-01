@@ -43,8 +43,9 @@ export async function runWatched<T>(
     }
   };
   const timer = setTimeout(() => {
+    // One attempt after another, so the answer below can wait for all of them.
     helper = setInterval(() => {
-      freeing = free();
+      freeing = freeing.then(free);
     }, 50);
   }, patience);
   try {
