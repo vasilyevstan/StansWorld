@@ -12,7 +12,10 @@ import type { Session, Sink } from './session';
 // recovery call runs). This is a liveness and accounting check, NOT a semantic oracle: a mutant
 // that changes what an operation means (for example M3) still passes it; the deterministic tests
 // kill those. Thrown values are sometimes hostile (their text conversion re-enters the room or
-// throws), and `pendingOperations` must be zero after every call. Snapshot comparisons are skipped
+// throws) when sinks and the `onMove` hook throw; hostile ENCODER faults are configured here but
+// not reached in practice, and the hostile disposal-catch path (mutation Z58b) is covered only by
+// the deterministic round-8 tests. `pendingOperations` must be zero after each randomized step and
+// recovery call. Snapshot comparisons are skipped
 // when a dead handle is still pending; the count is printed.
 
 const SEEDS = 500;

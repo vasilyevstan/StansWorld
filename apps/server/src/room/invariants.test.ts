@@ -85,7 +85,7 @@ function run(seed: number): string | undefined {
     } catch (error) {
       if (!(error instanceof ClockError && badClock)) fail(`${what} threw ${String(error)}`);
     } finally {
-      // Only an outermost call (not one made from a sink) must leave the queue empty, returned or thrown.
+      // Only a wrapped outermost call (not one made from a sink) must leave the queue empty, returned or thrown; setup, teardown and some invariant calls bypass this check.
       if (depth === 0 && f.room.pendingOperations !== 0) {
         fail(`${what} left ${f.room.pendingOperations} operations queued`);
       }
