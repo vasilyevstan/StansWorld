@@ -161,9 +161,10 @@ export class Interest {
     const row = this.options.store.getCharacter(id);
     if (!row) return this.remove(id, ForgetReason.deleted);
     if (row.state === CharacterState.awake) return this.remove(id, ForgetReason.woke);
-    if (isExpired(this.options.wall(), row.lastActiveAt, this.options.ttlMs)) {
-      return this.remove(id, ForgetReason.expired);
-    }
+    // An expired row is announced only by the purge (FORGET expired): a client that lists it keeps
+    // it until then, and nobody new is told about it. The entry is refreshed only if already held.
+    const expired = isExpired(this.options.wall(), row.lastActiveAt, this.options.ttlMs);
+    if (expired && !this.index.get(id)) return;
     const entry = entryOf(row);
     const before = this.index.get(id);
     if (before && sameEntry(before, entry)) return;
@@ -201,12 +202,13 @@ export class Interest {
     known: ReadonlySet<number> = NOTHING_KNOWN,
   ): CellListing {
     const wall = this.options.wall();
+    const expired = (entry: IndexedSleeper) =>
+      isExpired(wall, entry.lastActiveAt, this.options.ttlMs);
     return this.index.list(
       cell,
       owner,
-      (entry) =>
-        this.encodable(entry) &&
-        (known.has(entry.id) || !isExpired(wall, entry.lastActiveAt, this.options.ttlMs)),
+      (entry) => this.encodable(entry) && (known.has(entry.id) || !expired(entry)),
+      (entry) => known.has(entry.id) && expired(entry),
     );
   }
 
@@ -253,13 +255,18 @@ export class Interest {
     }
   }
 
-  // Takes a sleeper out of the index and tells every client that was listing it.
+  // Takes a sleeper out of the index and tells every client that was listing it: one FORGET per
+  // session, even when the sleeper is held in two cells (it moved while the old CELL was throttled).
   private remove(id: number, reason: number): void {
     const removed = this.index.remove(id);
     for (const sub of this.subs.values()) {
+      let told = false;
       for (const state of sub.cells.values()) {
         if (!state.known.sleepers.some((s) => s.id === id)) continue;
-        sub.session.queue({ type: 'FORGET', id, reason });
+        if (!told) {
+          sub.session.queue({ type: 'FORGET', id, reason });
+          told = true;
+        }
         state.known = {
           overflow: state.known.overflow,
           sleepers: state.known.sleepers.filter((s) => s.id !== id),

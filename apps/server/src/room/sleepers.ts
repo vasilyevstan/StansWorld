@@ -57,25 +57,40 @@ export class SleeperIndex {
   }
 
   // What a client of `ownerKey` is told about a cell: its own sleepers first, then ascending id,
-  // at most K of the visible ones, with the number left out. The cap is hard for everyone.
-  list(cell: number, ownerKey: string, visible: (entry: IndexedSleeper) => boolean): CellListing {
+  // at most K of the visible ones, with the number left out. The cap is hard for everyone. Entries
+  // the client already holds and that the room still keeps only until the purge (`reserved`) take
+  // their slots first, so ranking never evicts them; the free slots go to the rest in that order.
+  list(
+    cell: number,
+    ownerKey: string,
+    visible: (entry: IndexedSleeper) => boolean,
+    reserved: (entry: IndexedSleeper) => boolean = () => false,
+  ): CellListing {
+    const held: IndexedSleeper[] = [];
     const own: IndexedSleeper[] = [];
     const rest: IndexedSleeper[] = [];
     for (const entry of this.byCell.get(cell)?.values() ?? []) {
       if (!visible(entry)) continue;
-      (entry.playerKey === ownerKey ? own : rest).push(entry);
+      if (reserved(entry)) held.push(entry);
+      else (entry.playerKey === ownerKey ? own : rest).push(entry);
     }
     const byId = (a: IndexedSleeper, b: IndexedSleeper) => a.id - b.id;
-    const ordered = [...own.sort(byId), ...rest.sort(byId)];
+    held.sort(byId);
+    const kept = held.slice(0, CELL_SLEEPER_CAP);
+    const candidates = [...own.sort(byId), ...rest.sort(byId)];
+    const room = CELL_SLEEPER_CAP - kept.length;
+    const chosen = [...kept, ...candidates.slice(0, room)].sort(
+      (a, b) => Number(b.playerKey === ownerKey) - Number(a.playerKey === ownerKey) || a.id - b.id,
+    );
     return {
-      sleepers: ordered.slice(0, CELL_SLEEPER_CAP).map((e) => ({
+      sleepers: chosen.map((e) => ({
         id: e.id,
         x: e.x,
         z: e.z,
         heading: e.heading,
         revision: e.revision,
       })),
-      overflow: Math.max(0, ordered.length - CELL_SLEEPER_CAP),
+      overflow: held.length + candidates.length - chosen.length,
     };
   }
 }

@@ -220,10 +220,11 @@ limits, the session rules or whether a name or look is acceptable; the server do
   A cell is subscribed within Chebyshev distance 2 and dropped (CELL_DROP) only beyond 3, so
   walking back and forth over a border repeats nothing. A changed cell is resent only on the tick,
   at most once per 10 s per cell per session, and only if its content differs. FORGET(woke,
-  expired, deleted) is immediate and only for ids the client was told about. Expired sleepers are
-  not admitted to a first listing or a new subscription, but a replacement CELL keeps an expired
-  entry the client already knows until FORGET(expired) announces it. An id or revision beyond
-  2^28-1 is left out of listings. A takeover of a character in its grace period gets the full AOI again.
+  expired, deleted) is immediate and only for ids the client was told about, one per session. Expired
+  sleepers are not admitted to a first listing or a new subscription, but a replacement CELL keeps an
+  expired entry the client already knows (it holds its slot first) until the purge announces
+  FORGET(expired); a refresh never does. An id or revision beyond 2^28-1 (or a fractional one) is
+  left out of listings. A takeover of a character in its grace period gets the full AOI again.
 - **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.
 
 ## Targets for M2

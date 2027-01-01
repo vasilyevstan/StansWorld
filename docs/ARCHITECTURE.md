@@ -152,16 +152,24 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   then the 5x5 subscription, 9 to 25 CELLs queued right after WELCOME), `onMove` (a border crossing
   adds the new cells; a cell is dropped, CELL_DROP, only beyond 7x7), `onSleep` (the new sleeper is
   added) and `onForget` (FORGET, removed from the index). `room.refreshSleeper(id)` re-reads one row
-  from the store (created, renamed, re-looked, deleted): a missing row is FORGET deleted, an awake or
-  expired one is removed, anything else is upserted. The HTTP API will call it in 3c. A CELL that
+  from the store (created, renamed, re-looked, deleted): a missing row is FORGET deleted, an awake
+  one FORGET woke, anything else is upserted. An expired row is never announced by a refresh (only
+  the purge sends FORGET expired): a session that lists it keeps it, nobody new is told about it.
+  The HTTP API will call it in 3c. A CELL that
   replaces a known cell is sent only from `advance`, at most once per 10 s per cell per session and
-  only if its content changed; FORGET is immediate and only for ids the client was told about. A
+  only if its content changed; FORGET is immediate, only for ids the client was told about, and one
+  per session even if the sleeper is held in two cells. A
   cell lists at most 48 sleepers: the viewer's own first, then ascending id, plus an overflow count.
   A replacement CELL keeps an entry the session already knows even after it expires, until the purge
-  sends FORGET(expired); expired sleepers are never admitted to a first listing or a new
-  subscription. A row whose id or revision is outside 0..2^28-1 cannot be encoded: it is left out of
-  every CELL (not counted as overflow) and logged once per id, so one bad row never breaks a
-  neighbour's join. The API cannot produce such values (one rename per 10 s needs over 80 years).
+  sends FORGET(expired); those entries take their slots first (ranking never evicts them), the free
+  slots go to the rest (own, then id) and what does not fit counts as overflow. Expired sleepers are
+  never admitted to a first listing or a new subscription. A row whose id or revision is not an
+  integer in 0..2^28-1 cannot be encoded: it is left out of every CELL (not counted as overflow)
+  and logged once per id, so one bad row never breaks a neighbour's join. `room.forget` skips an id
+  above 2^28-1 (logged once) and still processes the rest of the batch. The API does not stop such
+  values, it only makes them impractical: creation is limited to 1 per minute sustained and
+  appearance edits to 4 per second, so one character needs about 2 years of continuous editing
+  (2^28 / 4 per s = 67 million s) to reach a revision past the limit; rename alone is 1 per 10 s.
 - **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
   WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
 - **Sleep order** (commit, then notify). Save position and `last_active_at`, state asleep; queue SLEEP

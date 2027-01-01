@@ -102,6 +102,7 @@ export class Room implements SessionHost {
   private readonly byPlayer = new Map<string, AwakeCharacter>();
   private readonly slots: (AwakeCharacter | undefined)[];
   private readonly sessions = new Set<Session>();
+  private readonly skippedIds = new Set<number>();
   private readonly queue: Job[] = [];
   private draining = false;
   private disposing = false;
@@ -609,17 +610,26 @@ export class Room implements SessionHost {
 
   // Expired characters were removed from the database (the purge's `onRemoved`): tell the listener.
   // An awake id can never be in the list (the store deletes asleep rows only); if one is, it is
-  // reported and kept out of the notification. The ids are validated and copied at the call.
+  // reported and kept out of the notification. The ids are validated and copied at the call. An
+  // integer above the wire limit cannot be announced: it is skipped (logged once per id) and the
+  // rest of the batch is processed; anything that is not a positive integer is refused.
   forget(ids: readonly number[]): void {
     if (!Array.isArray(ids)) throw new RangeError('forget needs an array of character ids');
     for (const id of ids) {
-      if (!Number.isInteger(id) || id < 1 || id > MAX_FORGET_ID) {
+      if (!Number.isInteger(id) || id < 1) {
         throw new RangeError(
           `character id ${describeError(id)} is not an integer from 1 to ${MAX_FORGET_ID}`,
         );
       }
     }
-    const copy = this.draining ? [...ids] : ids;
+    const copy = ids.filter((id) => {
+      if (id <= MAX_FORGET_ID) return true;
+      if (!this.skippedIds.has(id)) {
+        this.skippedIds.add(id);
+        this.log(`room: purge id ${id} is above ${MAX_FORGET_ID} and cannot be announced; skipped`);
+      }
+      return false;
+    });
     this.submit(undefined, () => {
       const gone = copy.filter((id) => !this.byId.has(id));
       if (gone.length !== copy.length) this.log('room: ignored awake ids in a purge notification');
