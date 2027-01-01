@@ -216,11 +216,12 @@ export class NetClient {
   // ---- sockets
 
   private openSocket(phase: Phase): void {
+    this.detach(CLOSE_NORMAL);
+    // The detach above may have let time pass: the deadline is read right before connecting.
     if (phase === 'resume' && this.deps.clock.now() >= this.graceEndsAtMs) {
       this.endGrace();
       return;
     }
-    this.detach(CLOSE_NORMAL);
     this.phase = phase;
     const socket = this.deps.connect();
     this.socket = socket;
@@ -229,8 +230,9 @@ export class NetClient {
     socket.onopen = () => {
       if (!own()) return;
       this.guard(() => {
-        if (phase === 'resume' && this.deps.clock.now() >= this.graceEndsAtMs) return;
-        this.sentAtMs = this.deps.clock.now();
+        const now = this.deps.clock.now();
+        if (phase === 'resume' && now >= this.graceEndsAtMs) return;
+        this.sentAtMs = now;
         this.send({
           type: phase === 'hello' ? 'HELLO' : 'RESUME',
           version: PROTOCOL_VERSION,
@@ -293,10 +295,12 @@ export class NetClient {
   private fault(message: string): void {
     this.detach(CLOSE_FAULT);
     this.cancelAll();
-    this.epoch++;
+    const epoch = ++this.epoch;
     this.leaving = false;
     this.sleepRequested = undefined;
     this.setState({ kind: 'outdated', cause: 'protocol' });
+    // A listener may have left inside the announcement.
+    if (epoch !== this.epoch) return;
     this.emit({ type: 'fault', message });
   }
 
@@ -479,6 +483,7 @@ export class NetClient {
         },
         () => {
           if (epoch !== this.epoch) return;
+          this.cancel('close-wait');
           this.setState({ kind: 'outdated', cause: 'world' });
         },
       );
@@ -644,6 +649,8 @@ export class NetClient {
 
   private emit(event: NetEvent): void {
     for (const listener of [...this.listeners]) {
+      // A listener that moved the session on has already announced the newer state to everyone.
+      if (event.type === 'state' && event.state !== this.current) return;
       try {
         listener(event);
       } catch (error) {
