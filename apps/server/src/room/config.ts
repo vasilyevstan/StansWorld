@@ -1,4 +1,4 @@
-import { RoomError } from './errors';
+import { describeError, RoomError } from './errors';
 
 // A slot is one byte on the wire, so at most 255 characters can be awake at once.
 export const MAX_AWAKE_LIMIT = 255;
@@ -39,7 +39,10 @@ export const MAX_CHAINED_OPERATIONS = 1000;
 export const MAX_SETTLE_PASSES = 100;
 function positive(name: string, value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
-    throw new RoomError('bad_config', `${name} must be a positive number, got ${value}`);
+    throw new RoomError(
+      'bad_config',
+      `${name} must be a positive number, got ${describeError(value)}`,
+    );
   }
   return value;
 }
@@ -56,7 +59,7 @@ export function resolveRoomConfig(
   ) {
     throw new RoomError(
       'bad_config',
-      `maxAwake must be an integer from 1 to ${MAX_AWAKE_LIMIT}, got ${merged.maxAwake}`,
+      `maxAwake must be an integer from 1 to ${MAX_AWAKE_LIMIT}, got ${describeError(merged.maxAwake)}`,
     );
   }
   return {

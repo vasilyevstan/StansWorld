@@ -103,6 +103,9 @@ export class Room implements RoomCore, SessionHost {
   private readonly queue: Job[] = [];
   private draining = false;
   private disposing = false;
+  // Handles this room made: anything else passed to handleFrame or handleDisconnected is ignored
+  // without a clock sample.
+  private readonly issued = new WeakSet<Session>();
   private highMono = 0;
   private cur: Sample;
   private lastGood: Sample;
@@ -135,10 +138,10 @@ export class Room implements RoomCore, SessionHost {
     this.lastCheckpointMono = first.mono;
     const { worldSeed, worldEpochMs } = this.store;
     if (!Number.isInteger(worldSeed) || worldSeed < 0 || worldSeed > 0xffffffff) {
-      throw new RoomError('bad_config', `world seed ${worldSeed} is not a u32`);
+      throw new RoomError('bad_config', `world seed ${describeError(worldSeed)} is not a u32`);
     }
     if (!Number.isInteger(worldEpochMs) || worldEpochMs < 0 || worldEpochMs > U48_MAX) {
-      throw new RoomError('bad_config', `world epoch ${worldEpochMs} is not a u48`);
+      throw new RoomError('bad_config', `world epoch ${describeError(worldEpochMs)} is not a u48`);
     }
   }
 
@@ -201,11 +204,13 @@ export class Room implements RoomCore, SessionHost {
   private ingress(nowMs?: number): Sample {
     const wall = this.clock.now();
     if (!Number.isInteger(wall) || wall < 0 || wall > U48_MAX) {
-      throw new ClockError(`wall clock returned ${wall}, not a whole number of ms below 2^48`);
+      throw new ClockError(
+        `wall clock returned ${describeError(wall)}, not a whole number of ms below 2^48`,
+      );
     }
     const reading = this.clock.monotonic();
     if (!Number.isFinite(reading) || reading < 0 || reading > MONO_MAX) {
-      throw new ClockError(`monotonic clock returned ${reading}, not a finite time`);
+      throw new ClockError(`monotonic clock returned ${describeError(reading)}, not a finite time`);
     }
     const sample = { wall, mono: Math.max(reading, nowMs ?? 0) };
     this.lastGood = { wall, mono: reading };
@@ -239,10 +244,15 @@ export class Room implements RoomCore, SessionHost {
   // the queue is dropped and the outermost call throws after the last flush. The outermost call
   // rethrows its own operation's error; a queued operation's error is logged.
   private submit(sample: Sample | undefined, run: () => void, dropped?: () => void): void {
+    // A call made while the capped queue is disposed is part of the rest the cap drops: its public
+    // method validated and sampled it, but it is not queued, so disposal cannot restart itself.
+    // (connect never gets here while disposing: it returns a dead handle.)
+    if (this.disposing) return;
     this.queue.push({ sample, run, dropped });
     if (this.draining) return;
     this.draining = true;
     let own: { error: unknown } | undefined;
+    let fault: { error: unknown } | undefined;
     let capped = false;
     let executed = 0;
     try {
@@ -250,7 +260,6 @@ export class Room implements RoomCore, SessionHost {
         if (executed >= MAX_CHAINED_OPERATIONS) {
           capped = true;
           this.queue.unshift(job);
-          this.disposeQueue();
           break;
         }
         executed += 1;
@@ -268,10 +277,21 @@ export class Room implements RoomCore, SessionHost {
           this.deliverAll();
         }
       }
+    } catch (error) {
+      // Only a flush can throw out of the loop (an encoder fault): the queue is disposed below.
+      fault = { error };
+    }
+    try {
+      if (this.queue.length > 0) this.disposeQueue();
+    } catch (error) {
+      if (fault)
+        this.log(`room: a second fault while disposing the queue: ${describeError(error)}`);
+      else fault = { error };
     } finally {
-      while (this.queue.length > 0) this.disposeQueue();
       this.draining = false;
     }
+    // An encoder fault wins over the operation's own error and over the cap.
+    if (fault) throw fault.error;
     if (own) throw own.error;
     if (capped) {
       this.log(`room: more than ${MAX_CHAINED_OPERATIONS} chained operations; dropped the rest`);
@@ -284,7 +304,7 @@ export class Room implements RoomCore, SessionHost {
 
   // The queue is never cleared with a live job in it. Every queued job is taken out and dropped: a
   // dropped connect becomes a terminal session whose sink is closed once (it sent nothing). While
-  // this runs a connect made by a close callback is dead at once and queues nothing.
+  // this runs a connect made by a close callback is dead at once and nothing else joins the queue.
   private disposeQueue(): void {
     this.disposing = true;
     try {
@@ -296,19 +316,28 @@ export class Room implements RoomCore, SessionHost {
   }
 
   // The only place sinks are called. A sink that throws is a socket that is gone. A session that is
-  // terminal and has delivered its last output leaves the registry in the same step.
+  // terminal and has delivered its last output leaves the registry in the same step. An encoder
+  // fault (a programming error) in one session does not stop the others: the first is rethrown
+  // after the passes, later ones are logged.
   private deliverAll(): void {
+    let fault: { error: unknown } | undefined;
     for (let pass = 0; pass < MAX_SETTLE_PASSES; pass++) {
       let any = false;
       for (const session of [...this.sessions]) {
-        if (session.pending) {
-          any = true;
-          if (!session.deliver()) this.end(session, undefined, 'quiet');
+        try {
+          if (session.pending) {
+            any = true;
+            if (!session.deliver()) this.end(session, undefined, 'quiet');
+          }
+        } catch (error) {
+          if (fault) this.log(`room: a second fault while delivering: ${describeError(error)}`);
+          else fault = { error };
         }
         if (session.state === 'closed' && !session.pending) this.sessions.delete(session);
       }
-      if (!any) return;
+      if (!any) break;
     }
+    if (fault) throw fault.error;
   }
 
   // ----- connections -----
@@ -321,14 +350,14 @@ export class Room implements RoomCore, SessionHost {
       throw new RoomError('bad_argument', 'sink needs send and close');
     }
     const id = Uint8Array.from(playerId);
+    const session = new Session(this, sink, id, playerKey(id));
+    this.issued.add(session);
     if (this.disposing) {
-      const dead = new Session(this, sink, id, playerKey(id));
-      dead.terminate('quiet');
-      this.sessions.add(dead);
-      return dead;
+      session.terminate('quiet');
+      this.sessions.add(session);
+      return session;
     }
     const at = this.ingress();
-    const session = new Session(this, sink, id, playerKey(id));
     this.submit(
       at,
       () => {
@@ -345,14 +374,14 @@ export class Room implements RoomCore, SessionHost {
   }
 
   handleFrame(session: Session, frame: unknown): void {
-    if (session.state === 'closed') return;
+    if (session.state === 'closed' || !this.issued.has(session)) return;
     const at = this.ingress();
     const bytes = this.draining && frame instanceof Uint8Array ? Uint8Array.from(frame) : frame;
     this.submit(at, () => this.frame(session, bytes));
   }
 
   private frame(session: Session, frame: unknown): void {
-    if (session.state === 'closed' || !this.sessions.has(session)) return;
+    if (session.state === 'closed') return;
     // A due deadline wins over whatever the frame holds, malformed or not.
     if (this.applyDue(session)) return;
     let messages: ClientMessage[];
@@ -374,7 +403,7 @@ export class Room implements RoomCore, SessionHost {
   }
 
   handleDisconnected(session: Session): void {
-    if (session.state === 'closed') return;
+    if (session.state === 'closed' || !this.issued.has(session)) return;
     const at = this.ingressOrLast();
     this.submit(at, () => {
       const character = session.character;
