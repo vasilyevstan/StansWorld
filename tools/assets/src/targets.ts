@@ -100,7 +100,7 @@ export const TARGETS: Record<string, Target> = {
       },
       composition: COSMONAUT_PARTS,
       bands: COSMONAUT_BANDS,
-      // Measured minimums (pack of the fix round): atlas 771.9 lodH, 714.0 lod0, 756.4 lod1, 723.6 lod2; glass 317 to 324; hair 1506 to 1696.
+      // Measured minimums (pack of closure round 2): atlas 771.9 lodH, 714.0 lod0, 756.4 lod1, 723.6 lod2; glass 317.4 to 324.2; hair 1771.9 lodH, 1804.9 lod0, 1649.0 lod1, 1696.1 lod2.
       density: [
         { material: /^cosmo_atlas$/, min: { lodH: 768, lod0: 384, lod1: 720, lod2: 720 } },
         { material: /^cosmo_glass$/, min: { lodH: 300, lod0: 300, lod1: 300, lod2: 300 } },

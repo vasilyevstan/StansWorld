@@ -188,19 +188,40 @@ submissions and the 2 (lod1) / 1 (lod2) submission limits still need M1d evidenc
 
 Hair cover gate (`HAIR_COVER`): region is the back hemisphere of the head, i.e. head-skin faces behind the ear plane
 (y > 0.07 m) and above the nape (z ≥ head centre − 0.07 m), clipped at the planes, seen from the back and ±40°; the
-whole head skin is what the hair must hide. No skin pixel may show there at any band (measured 0 / 0 / 0 per view at
-all four bands; the 1b471ef lod1 and lod2 hair gave 1,218/1,600/688 and 5,199/4,687/3,604, the 1a1d71c lod1 cap
-45/192/0). The gate also fails when the bare head has fewer than 9,300 region pixels in any view (80 % of the
-measured minimum, 11,666 px at lod2 at 140°), so an empty region cannot pass. Ears, temples and the face
-legitimately show skin and are outside the region. Further Blender-side gates with negative controls:
+whole head skin is what the hair must hide. Occluders are decided per face by what the runtime draws: an atlas-page
+face is opaque, a glass face never hides anything, and a hair-page (alpha-tested) face hides only where its painted
+alpha at the face corners and centroid reaches the 0.5 cutoff, so strand cards and masked texels do not count. No skin
+pixel may show there at any band (measured 0 / 0 / 0 per view at all four bands; the 1b471ef lod1 and lod2 hair gave
+1,218/1,600/688 and 5,199/4,687/3,604, the 1a1d71c lod1 cap 45/192/0; the same lod1 cap with its UVs on masked hair
+texels gives 15,501/12,275/12,276 px and fails, and on opaque texels passes). The gate also fails when the bare head
+has fewer than 9,300 region pixels in any view (80 % of the measured minimum, 11,666 px at lod2 at 140°), so an empty
+region cannot pass. Ears, temples and the face legitimately show skin and are outside the region. Further
+Blender-side gates with negative controls:
 `BOOT_GATE` (lod1/lod2 flat sole of each boot, left and right: footprint at z = 12 mm at least 80 % of the boot
 length and 95 mm wide; a missing or flipper-shaped right boot fails),
-`DECAL_GATE` (the chest flag and the patches are judged one piece at a time: exactly two pieces, each at least
-90 % visible from the front at lodH and lod0; a strap hiding one piece gives 100 % / 0 % and fails), `CARD_ROOT` (the
-t = 0 root edge of every strand card and flyaway, both root vertices against the hair shell sampled every 1 mm, within
+`DECAL_GATE` (judged by identity, not connectivity: the chest flag is two discs and the patch three bars, those
+counts are constants of the gate; every decal face belongs to exactly one named identity; each identity is at least
+90 % visible from the front at lodH and lod0 on its own and is one piece; removing the badge and the middle stripe,
+a relabelled stripe, a hidden identity or the 1b471ef placement all fail), `CARD_ROOT` (the t = 0 root edge of every
+strand card and flyaway is derived from the exported UVs, the painted root channel of the hair page deciding which end
+is the root; the recorded root pair must equal it; both root vertices against the hair shell sampled every 1 mm (at
+most 1 mm apart where a triangle edge is at most 40 mm, coarser beyond, so a distance is never under-reported), within
 4 mm; measured 0.49 mm at lodH and 0.78 mm at lod0, the 1a1d71c cards 20.7 and 20.6 mm, the 1b471ef cards 20.1 and
-20.5 mm; the count of cards must match), and the lod1 hands are in
+20.5 mm, tip indices recorded as roots 19.4 and 19.3 mm with a record mismatch, a UV flip 44.8 and 38.6 mm; the count
+of cards must match), `CARD_TIP` (the tip stand-off of the lowest rung of cards, see below), and the lod1 hands are in
 `HAND_GATE`.
+
+`CARD_TIP`: every card (flyaways are free by design) rooted at or below z = 1.155 m (the lowest rung; it includes
+everything at or below the ear line, so the M1c-3 rule stays covered; nothing in this asset roots at the ear line
+itself) must end within N = 22.0 mm of the head skin plus the hair cap and locks (no other card counts as a shell).
+The number of such cards is a constant per band (15 at lodH, 3 at lod0). N is the geometric mean of the lodH maximum
+as shipped (18.4 mm) and the d2872cb lod0 cards (26.3 mm), ratio 1.43; the margins are 19.4 % (lodH) and 19.5 % (the
+d2872cb control), not 25 %, because no N gives 25 % on both sides. The shipped lod0 cards now stand 17.2 mm off
+(27.9 % margin). The gate measures tip stand-off, not how the cards read; the look is judged on the sheets. Rule for
+M1c-3: no hair card tip stands free of the head shell below the ear line.
+The density minima of the rebuilt pack (px/m): atlas 771.9 / 714.0 / 756.4 / 723.6, glass 324.2 / 322.6 / 318.0 / 317.4,
+hair 1,771.9 / 1,804.9 / 1,649.0 / 1,696.1 (lodH / lod0 / lod1 / lod2). The shortened lod0 cards moved the lod0 hair
+minimum from 1,680.3 to 1,804.9.
 
 Blender-side look gates run in every build (each with a negative control): `HAND_GATE` (a 24-azimuth turntable: the
 silhouette width of each hand at the finger mid-point from every 15° must be at least 30 mm with min/max at least
@@ -224,7 +245,7 @@ at M1e.
 
 Triangles exclude the `hair_03_short_cropped` node (used under helmets). Pack triangles are 36,942 / 11,894 /
 3,918 / 998 (Blender counts before welding: 37,314 / 11,954 / 3,930 / 1,002).
-Pack: 13 files, 2,441,661 bytes (glTF 248,956, bin 575,504, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
+Pack: 13 files, 2,441,660 bytes (glTF 248,955, bin 575,504, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
 Height 1.2000 m bare, 1.2620 m dome shell apex, 1.2625 m composition. Atlas page 2048² painted at 776 px/m, 79.7 %
 of the page used
 (1,888 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
