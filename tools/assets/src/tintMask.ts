@@ -87,10 +87,8 @@ export class StansworldTintMask extends Extension {
       context.materials[materialIndex].setExtension(STANSWORLD_TINT_MASK, tint);
       if (def.extras) tint.setExtras(def.extras as Record<string, unknown>);
       if (def.tintMaskTexture !== undefined) {
-        const textureDef = json.textures?.[def.tintMaskTexture.index];
-        const basisu = textureDef?.extensions?.KHR_texture_basisu as
-          { source?: number } | undefined;
-        const source = textureDef?.source ?? basisu?.source;
+        // KHR_texture_basisu reads first and has already moved a KTX2 image into `source`.
+        const source = json.textures?.[def.tintMaskTexture.index]?.source;
         tint.setTintMaskTexture(context.textures[source as number]);
         context.setTextureInfo(tint.getTintMaskTextureInfo()!, def.tintMaskTexture);
       }

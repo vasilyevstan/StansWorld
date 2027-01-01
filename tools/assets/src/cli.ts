@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import { buildTarget, rigBaseline, verifyTarget } from './build';
 import { checkRuntimeAssets } from './check';
 import { runtimeAssetsDir } from './paths';
@@ -13,7 +14,7 @@ function fail(title: string, findings: string[]): void {
   process.exitCode = 1;
 }
 
-async function main(argv: string[]): Promise<void> {
+export async function main(argv: string[]): Promise<void> {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((argument) => argument.startsWith('--')));
   const names = rest.filter((argument) => !argument.startsWith('--'));
@@ -70,7 +71,10 @@ async function main(argv: string[]): Promise<void> {
   }
 }
 
-main(process.argv.slice(2)).catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
-});
+// Only when run as a script, so that a test can import `main`.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  });
+}
