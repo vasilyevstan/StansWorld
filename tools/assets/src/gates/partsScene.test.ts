@@ -56,6 +56,33 @@ describe('G3 scene graph', () => {
     ]);
   });
 
+  it('fails a mesh on Parts alone', () => {
+    const json = build();
+    find(json, 'Parts').mesh = find(json, 'body_lod0').mesh;
+    expect(checkParts(json, config)).toEqual([
+      '"Parts" carries a mesh (it is drawn but not counted)',
+    ]);
+  });
+
+  it('fails a mesh on one declared container alone', () => {
+    const json = build();
+    find(json, 'top_01_suit').mesh = find(json, 'body_lod0').mesh;
+    expect(checkParts(json, config)).toEqual([
+      '"top_01_suit" carries a mesh (it is drawn but not counted)',
+    ]);
+  });
+
+  it('fails the same mesh on Parts and on a container (drawn, never counted)', () => {
+    const json = build();
+    const mesh = find(json, 'body_lod0').mesh;
+    find(json, 'Parts').mesh = mesh;
+    find(json, 'top_01_suit').mesh = mesh;
+    expect(checkParts(json, config)).toEqual([
+      '"Parts" carries a mesh (it is drawn but not counted)',
+      '"top_01_suit" carries a mesh (it is drawn but not counted)',
+    ]);
+  });
+
   it('fails a mesh node that hangs in the scene outside Parts', () => {
     const json = build();
     json.nodes!.push({ name: 'stray', mesh: find(json, 'body_lod0').mesh, skin: 0 });
