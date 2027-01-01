@@ -155,36 +155,44 @@ export async function inspectRuntimeFolder(runtime: string): Promise<RuntimeFold
 
 /**
  * What to do about what an unfinished promotion left around a runtime folder, once it is known
- * whether the generation in the folder passes every check (`valid`).
- * A staged folder is never worth keeping: it was a copy being verified. A parked generation is the
- * folder's previous contents, and deleting it is only safe once the folder beside it passes: until
- * then, or with a link, a file or an empty folder in its place, it may be the only good copy.
- * With the folder missing, one parked generation is the one to rename back; with several, only one
- * can go back and which one is for the operator to decide, so they are reported together.
+ * whether the folder holds a generation that passes every check (`valid`: at least one pack).
+ * Nothing left over is called deletable before that. A staged folder (the new generation a
+ * promotion was verifying) and a parked one (the folder's previous contents) can each be the only
+ * good copy, and their manifests cannot say which of them is intact, so next to a link, a file, an
+ * empty folder, a manifest with no pack, or a folder that fails a check, every leftover is kept.
+ * With the folder missing, a lone parked generation is the one to rename back and a lone staged one
+ * is to be renamed and checked; with several, only one can be the folder and which one is for the
+ * operator to decide, so they are reported together, and the next run judges the folder that was
+ * renamed into place.
  */
 export function judgeRuntimeFolder(folder: RuntimeFolder, valid: boolean): string[] {
   const { name, blocked, present, staged, parked } = folder;
   const findings = blocked === null ? [] : [blocked];
-  const missing = !present && blocked === null;
-  for (const entry of [...staged, ...parked]) {
-    if (staged.includes(entry) || valid) {
+  const leftovers = [...staged, ...parked];
+  if (valid) {
+    for (const entry of leftovers) {
       findings.push(`${entry} is left over from a promotion that did not finish: delete it`);
-    } else if (!missing) {
+    }
+  } else if (present || blocked !== null) {
+    for (const entry of leftovers) {
       findings.push(
         `${entry} is left over from a promotion that did not finish, and ${name} does not pass ` +
           'the checks: keep it until it does, it may be the only good copy',
       );
-    } else if (parked.length === 1) {
-      findings.push(
-        `${name} is missing and ${entry} holds the generation it replaced: rename ${entry} back to ${name}`,
-      );
     }
-  }
-  if (missing && parked.length > 1) {
+  } else if (leftovers.length === 1) {
+    const [entry] = leftovers;
     findings.push(
-      `${name} is missing and ${parked.length} generations are parked next to it (${parked.join(', ')}); ` +
-        `only one of them can go back as ${name}: compare their ${MANIFEST_NAME} files, ` +
-        'rename the one to keep and delete the rest',
+      staged.length === 1
+        ? `${name} is missing and ${entry} holds the generation a promotion was staging: ` +
+            `rename ${entry} to ${name} and run assets:check on it`
+        : `${name} is missing and ${entry} holds the generation it replaced: rename ${entry} back to ${name}`,
+    );
+  } else if (leftovers.length > 1) {
+    findings.push(
+      `${name} is missing and ${leftovers.length} generations are left next to it ` +
+        `(${leftovers.join(', ')}); only one of them can be ${name}: rename the one to keep and ` +
+        'run assets:check, which then says which of the others are safe to delete',
     );
   }
   return findings;

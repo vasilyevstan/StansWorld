@@ -56,8 +56,9 @@ const reason = (error: unknown) => (error instanceof Error ? error.message : Str
 /**
  * G11 on the data of a UASTC file: every level holds the 16-byte blocks its mip needs, stored as
  * they are or in Zstandard data whose first frame decompresses to exactly the length the header
- * declares. Node's decoder does not reliably judge what follows that frame (see the limits in
- * docs/ART.md), so bytes after it are not part of the verdict.
+ * declares. Node's decoder looks at what follows that frame only when the level inflates to an
+ * exact multiple of its 16,384-byte output chunk (see the limits in docs/ART.md), so bytes after
+ * the first frame are not part of the verdict.
  * An empty level is reported where levels are counted, and the payload of a BasisLZ (ETC1S) file
  * is left to the transcoder (M1c).
  */
@@ -222,14 +223,15 @@ interface MeshoptView {
  * The last question G11 asks of a pack that every other rule has passed: does the reader the build
  * itself reads packs back with (gltf-transform with the meshopt decoder and the pipeline's
  * extensions) accept it? The other rules name what is known to break a loader; this one cannot
- * miss a kind. Returns the reader's message, or null when the pack loads.
+ * miss a kind. Returns the reader's message in an object, or null when the pack loads: an error
+ * with no message is still a rejection.
  * The reader rewrites the JSON it is given, so it gets a copy, and it looks files up by the `uri`
  * exactly as the glTF spells it.
  */
 async function loaderRejects(
   json: GltfJson,
   resources: Record<string, Uint8Array>,
-): Promise<string | null> {
+): Promise<{ reason: string } | null> {
   try {
     const io = (await createIO()).setLogger(new Logger(Logger.Verbosity.SILENT));
     await io.readJSON({
@@ -238,7 +240,7 @@ async function loaderRejects(
     });
     return null;
   } catch (error) {
-    return reason(error);
+    return { reason: reason(error) };
   }
 }
 
@@ -428,7 +430,7 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
     }
     const unreadable = await loaderRejects(json, resources);
     if (unreadable !== null) {
-      fail(`the glTF loader cannot read this pack (${unreadable})`);
+      fail(`the glTF loader cannot read this pack (${unreadable.reason})`);
       json = null;
     }
   }

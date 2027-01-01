@@ -40,14 +40,17 @@ environment or starts anything.
 - `npm run assets:check` (Node only) runs the runtime gates on the committed folder. `npm run check`
   and CI run it; with no committed assets it passes and says so (a folder that holds only links is
   not "no assets"). It also reports a promotion that did not finish: a `.next-*` or `.previous-*`
-  generation left next to the folder, a missing folder whose previous generation is still there
-  (the message names the rename that puts it back; when more than one is parked only one can go
-  back, so a single finding lists them and leaves the choice to you), and a folder that is a link
-  or a file. A `.next-*` folder is always "delete it". A `.previous-*` folder is only called
-  deletable while the runtime folder beside it passes every check: next to a folder that is a link
-  or a file, is empty, has a broken manifest or fails a check, it says "keep it until it does, it
-  may be the only good copy". The neighbours of a folder are listed even when a link or a file
-  stands in its place.
+  generation left next to the folder, a missing folder with one generation left (the message names
+  the rename that puts it back; a staged one is also to be checked), a missing folder with several
+  (only one can be the folder and their manifests cannot say which one is intact, so a single
+  finding lists them, tells you to rename the one to keep and run the check again, and says
+  nothing about deleting), and a folder that is a link or a file. A left-over generation, staged
+  or parked, is only called "delete it" while the runtime folder beside it lists at least one pack
+  and passes every check: next to a folder that is a link or a file, is empty, lists no pack, has
+  a broken or unreadable manifest or fails a check, it says "keep it until it does, it may be the
+  only good copy". The neighbours of a folder are listed even when a link or a file stands in its
+  place. An entry of the runtime folder that cannot be read (a folder or a link to itself where a
+  file should be, a folder that cannot be listed) is a finding that names it, not an exception.
 - `npm run assets:verify [-- <target>]` (Blender, `ktx`, scratch folder) is G7: it builds twice and
   compares every hash, then damages copies of the result four ways (a flipped byte in a buffer, a
   missing texture, a stray file, a stray link to a buffer) and requires the checker to reject each.
@@ -117,12 +120,13 @@ files, lives under the scratch folder.
       the folder to delete.
 
    The folder a reader finds is the old generation or the new one, never a mix. Between the two
-   renames there is a moment with no runtime folder; a crash in it leaves a `.previous-*` folder,
-   which `assets:check` reports together with the rename that puts it back (if more than one is
-   parked, only one can go back: the report names them all, and you compare their manifests, keep
-   one and delete the rest). The run folder is removed unless `--keep` was given or the build
-   failed. A build that fails before the take leaves the runtime folder exactly as it was, and one
-   that fails after it puts the old generation back.
+   renames there is a moment with no runtime folder; a crash in it leaves a `.previous-*` folder
+   and the `.next-*` copy that was being installed, which `assets:check` reports: one left-over
+   generation with the rename that puts it back, several as one finding that names them all and
+   leaves the choice to you (rename the one to keep and run the check again; it says which of the
+   others are safe to delete once that folder passes). The run folder is removed unless `--keep`
+   was given or the build failed. A build that fails before the take leaves the runtime folder
+   exactly as it was, and one that fails after it puts the old generation back.
 
 ## Gates in place
 
@@ -291,13 +295,18 @@ Measured on the development machine with Blender 5.2.3 and KTX-Software 4.4.2:
   same bytes first cannot be told apart from the original. Nothing is lost by it: what is in place
   is exactly what the build read.
 - **Zstandard data after the first frame is not reliably judged.** G11 decodes a Zstandard level
-  with Node's `zstdDecompressSync`, and what follows the first frame depends on how large the level
-  is. Probed on Node 24.13.1, with the output limit set to the declared size: in levels that
-  declare under 16,384 bytes a second frame, stray bytes, a zero byte and a truncated second frame
-  were all accepted; from 16,384 bytes up a second frame and bytes that are not a frame were
-  refused, but a second frame cut off inside its first 9 bytes was still accepted. The real
-  encoder writes one frame per level; a reader that treats trailing data as an error is judged
-  when the Basis transcoder comes in with M1c.
+  with Node's `zstdDecompressSync`, and Node looks at what follows the first frame only when the
+  level inflates to an exact multiple of its 16,384-byte output chunk. Probed on Node 24.13.1, with
+  the output limit set to the declared size: at 16,384, 32,768, 49,152, 65,536 and 131,072 bytes a
+  second frame and eight stray bytes were refused (at 16,384 and 65,536 bytes so were one zero byte
+  and a second frame cut off at 10 bytes or more, but one cut off inside its first 9 bytes was
+  accepted); at 64, 100, 1,000, 16,383, 16,385, 16,400, 32,767, 32,784, 49,153, 65,537 and 100,000
+  bytes a second frame and eight stray bytes were both accepted. The real encoder writes one frame
+  per level, so what the pipeline produces is not affected; a reader that treats trailing data as
+  an error is judged when the Basis transcoder comes in with M1c. Giving the decoder a `chunkSize`
+  equal to the level size made it refuse every tested level of 64 bytes or more, but Node rejects a
+  chunk under 64 bytes and a 64-byte chunk is never filled by the 16 to 48-byte levels at the end
+  of every mip chain, so that would only shrink the limit and it is not done.
 - **The loader that judges a pack is gltf-transform's, not the browser's.** The last gate reads a
   pack with the reader the build uses. Three.js `GLTFLoader` is another implementation, and a pack
   that one reads and the other refuses is judged in the client (M1d).

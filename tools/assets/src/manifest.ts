@@ -290,7 +290,13 @@ export async function verifyFiles(root: string, manifest: Manifest): Promise<str
   const findings: string[] = [];
   const read = diskReader(root);
   for (const [file, entry] of Object.entries(manifest.files)) {
-    const bytes = await read(file);
+    let bytes: Uint8Array | null;
+    try {
+      bytes = await read(file);
+    } catch (error) {
+      findings.push(`${file} cannot be read (${(error as Error).message})`);
+      continue;
+    }
     if (!bytes) {
       findings.push(`${file} is in the manifest but missing on disk`);
       continue;
@@ -302,7 +308,13 @@ export async function verifyFiles(root: string, manifest: Manifest): Promise<str
       findings.push(`${file} does not match its manifest hash`);
   }
 
-  const { files: onDisk, odd } = await listFiles(root);
+  let listed: Awaited<ReturnType<typeof listFiles>> = { files: [], odd: [] };
+  try {
+    listed = await listFiles(root);
+  } catch (error) {
+    findings.push(`the folder cannot be listed (${(error as Error).message})`);
+  }
+  const { files: onDisk, odd } = listed;
   for (const file of onDisk) {
     if (file !== MANIFEST_NAME && !Object.hasOwn(manifest.files, file)) {
       findings.push(`${file} is on disk but not in the manifest (stray file)`);

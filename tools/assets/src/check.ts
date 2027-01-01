@@ -131,19 +131,36 @@ async function checkPack(
 /**
  * What `npm run assets:check` verifies inside the runtime folder: the hash chain, G1, G11, the
  * JSON-level character gates and the build's recorded G8 and G9 measurements. `generation` is false
- * when there is no manifest to judge (an empty folder, or files without one) or it is not valid
- * JSON: nothing in the folder is then a generation that could stand in for a parked one.
+ * when there is no manifest to judge (an empty folder, or files without one, or one that cannot be
+ * read), it is not valid JSON, or it lists no pack: nothing in the folder is then a generation that
+ * could stand in for a parked one. An entry that cannot be read is a finding, never an exception.
  */
 async function checkRuntimeContents(
   root: string,
   checksFor: (target: string) => Promise<PackChecks | undefined>,
 ): Promise<{ findings: string[]; note?: string; generation: boolean }> {
   const read = diskReader(root);
-  const manifestBytes = await read(MANIFEST_NAME);
+  let manifestBytes: Uint8Array | null;
+  try {
+    manifestBytes = await read(MANIFEST_NAME);
+  } catch (error) {
+    return {
+      findings: [`${MANIFEST_NAME} cannot be read (${(error as Error).message})`],
+      generation: false,
+    };
+  }
   if (!manifestBytes) {
-    const { files, odd } = await listFiles(root);
+    let listed: Awaited<ReturnType<typeof listFiles>>;
+    try {
+      listed = await listFiles(root);
+    } catch (error) {
+      return {
+        findings: [`the folder cannot be listed (${(error as Error).message})`],
+        generation: false,
+      };
+    }
     // A link is something, even when it is all there is: a tree of links is not an empty tree.
-    const others = [...files.filter((file) => file !== MANIFEST_NAME), ...odd].sort();
+    const others = [...listed.files.filter((file) => file !== MANIFEST_NAME), ...listed.odd].sort();
     if (others.length === 0) {
       return { findings: [], note: 'no runtime assets committed', generation: false };
     }
@@ -171,14 +188,14 @@ async function checkRuntimeContents(
   for (const [gltfPath, pack] of Object.entries(manifest.packs)) {
     findings.push(...(await checkPack(gltfPath, pack, manifest, read, checksFor)));
   }
-  return { findings, generation: true };
+  return { findings, generation: Object.keys(manifest.packs).length > 0 };
 }
 
 /**
  * Everything `npm run assets:check` verifies on the committed runtime assets, and what an unfinished
- * promotion left around them. A generation parked next to the runtime folder is only called
- * deletable when the folder passes every check; a link or a file in the folder's place is reported
- * alone, without reading through it.
+ * promotion left around them. A generation left next to the runtime folder, staged or parked, is
+ * only called deletable when the folder passes every check and lists at least one pack; a link or a
+ * file in the folder's place is reported alone, without reading through it.
  */
 export async function checkRuntimeAssets(
   root: string,
