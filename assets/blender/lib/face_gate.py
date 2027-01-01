@@ -5,12 +5,16 @@ through the band's UVs. Brows and the mouth are then found as connected componen
 pixels. The round-3 painting (dots snapped to lodH vertices) must fail; it runs on every build."""
 import numpy as np
 
+from .controls import must_fail
+
 STEP = 0.0005
 X0, X1, Z0, Z1 = -0.11, 0.11, 0.86, 1.09
 BROW_LEN, MOUTH_W = 0.0784, 0.080  # lod0's geometric brow (4 x 16 mm + 2 radii) and mouth (69 mm + 11 mm) in metres
 BROW_ASPECT = 3.0
 BROW_TOL, MOUTH_TOL = 0.15, 0.20
 NOSE_MIN = 20.0  # colour distance of the nose tint from the forehead skin, 0-255
+ARCH_MIN = 0.0025  # brow centre line bows at least 2.5 mm off its chord (real 4.5-5.9 mm at all four bands)
+CURVE_MIN = 0.008  # mouth centre line bows at least 8 mm off its chord (real 15.7-16.8 mm)
 
 
 def render(base, tris, uvs_px):
@@ -71,6 +75,18 @@ def _xz(cells):
     return np.stack([X0 + (cells[:, 1] + 0.5) * STEP, Z1 - (cells[:, 0] + 0.5) * STEP], 1)
 
 
+def bow(along, across, bin_width=0.002):
+    """Largest distance (m) of the centre line of a stroke from the straight line through its two ends."""
+    along, across = np.asarray(along, float), np.asarray(across, float)
+    idx = np.floor((along - along.min()) / bin_width).astype(int)
+    xs = np.array([along[idx == i].mean() for i in np.unique(idx)])
+    ys = np.array([across[idx == i].mean() for i in np.unique(idx)])
+    if len(xs) < 3 or xs[-1] - xs[0] < 1e-9:
+        return 0.0
+    line = ys[0] + (ys[-1] - ys[0]) * (xs - xs[0]) / (xs[-1] - xs[0])
+    return float(np.abs(ys - line).max())
+
+
 def _near(img, colour, dist):
     return np.nan_to_num(np.linalg.norm(img - np.asarray(colour, np.float32), axis=2), nan=1e9) < dist
 
@@ -93,12 +109,13 @@ def measure(img, hair, lip, skin):
         axis = np.linalg.svd(p, full_matrices=False)[2][0]
         along, across = p @ axis, p @ np.array([-axis[1], axis[0]])
         length, width = np.ptp(along), max(np.ptp(across), STEP)
-        res['brows'].append({'length': length, 'aspect': length / width, 'x': _xz(max(comps, key=len))[:, 0].mean(),
-                             'z': _xz(max(comps, key=len))[:, 1].mean()})
+        res['brows'].append({'length': length, 'aspect': length / width, 'arch': bow(along, across),
+                             'x': _xz(max(comps, key=len))[:, 0].mean(), 'z': _xz(max(comps, key=len))[:, 1].mean()})
     lips = [c for c in components(lip_mask) if len(c) >= 10]
     res['mouth_parts'] = len(lips)
     allp = np.vstack([_xz(c) for c in lips]) if lips else np.zeros((1, 2))
     res['mouth_width'] = float(np.ptp(allp[:, 0])) if lips else 0.0
+    res['mouth_curve'] = bow(allp[:, 0], allp[:, 1]) if lips else 0.0
     nose = np.nanmean(img[int((Z1 - 0.953) / STEP):int((Z1 - 0.932) / STEP), int((0.0 - 0.009 - X0) / STEP):int((0.009 - X0) / STEP)], axis=(0, 1))
     fore = np.nanmean(img[int((Z1 - 1.012) / STEP):int((Z1 - 1.0) / STEP), int((-0.01 - X0) / STEP):int((0.01 - X0) / STEP)], axis=(0, 1))
     res['nose_dist'] = float(np.linalg.norm(nose - fore)) if not (np.isnan(nose).any() or np.isnan(fore).any()) else 0.0
@@ -117,8 +134,12 @@ def check(band, m, need_nose):
             fails.append(f'{band} brow {side} aspect {b["aspect"]:.2f} < {BROW_ASPECT}')
         if abs(b['length'] - BROW_LEN) > BROW_TOL * BROW_LEN:
             fails.append(f'{band} brow {side} length {b["length"] * 1000:.1f} mm vs {BROW_LEN * 1000:.1f} +-15%')
+        if b['arch'] < ARCH_MIN:
+            fails.append(f'{band} brow {side} arch {b["arch"] * 1000:.1f} mm < {ARCH_MIN * 1000:.1f} (a straight bar)')
     if m['mouth_parts'] != 1:
         fails.append(f'{band} mouth is {m["mouth_parts"]} parts, want 1 connected arc')
+    if m['mouth_curve'] < CURVE_MIN:
+        fails.append(f'{band} mouth curve {m["mouth_curve"] * 1000:.1f} mm < {CURVE_MIN * 1000:.1f} (a straight line, no smile)')
     if abs(m['mouth_width'] - MOUTH_W) > MOUTH_TOL * MOUTH_W:
         fails.append(f'{band} mouth width {m["mouth_width"] * 1000:.1f} mm vs {MOUTH_W * 1000:.1f} +-20%')
     if need_nose and m['nose_dist'] < NOSE_MIN:
@@ -127,27 +148,35 @@ def check(band, m, need_nose):
 
 
 def summary(band, m):
-    b = [f'{x["length"] * 1000:.0f}mm/{x["aspect"]:.1f}:1' if x else 'none' for x in m['brows']]
+    b = [f'{x["length"] * 1000:.0f}mm/{x["aspect"]:.1f}:1/arch{x["arch"] * 1000:.1f}mm' if x else 'none' for x in m['brows']]
     return (f'{band} brows {b[0]} {b[1]} mouth_parts={m["mouth_parts"]} mouth_width={m["mouth_width"] * 1000:.0f}mm '
-            f'nose={m["nose_dist"]:.0f}')
+            f'mouth_curve={m["mouth_curve"] * 1000:.1f}mm nose={m["nose_dist"]:.0f}')
+
+
+def enforce(band, m, need_nose):
+    fails = check(band, m, need_nose)
+    assert not fails, fails
 
 
 def negative_controls():
-    """A good face passes; each single defect must be flagged by its own check."""
-    good = {'brows': [{'length': 0.0784, 'aspect': 4.0}] * 2, 'mouth_parts': 1, 'mouth_width': 0.08, 'nose_dist': 40.0}
-    assert not check('lod1', good, True), 'the good synthetic face fails the face gate'
+    """A good face passes; each single defect must be flagged by its own check, through the asserting wrapper."""
+    good = {'brows': [{'length': 0.0784, 'aspect': 4.0, 'arch': 0.005}] * 2, 'mouth_parts': 1, 'mouth_width': 0.08,
+            'mouth_curve': 0.016, 'nose_dist': 40.0}
+    enforce('lod1', good, True)
     cases = {
-        'aspect': dict(good, brows=[{'length': 0.0784, 'aspect': 1.4}] * 2),
-        'brow length short': dict(good, brows=[{'length': 0.05, 'aspect': 4.0}] * 2),
-        'brow length long': dict(good, brows=[{'length': 0.10, 'aspect': 4.0}] * 2),
+        'aspect': dict(good, brows=[dict(good['brows'][0], aspect=1.4)] * 2),
+        'brow length short': dict(good, brows=[dict(good['brows'][0], length=0.05)] * 2),
+        'brow length long': dict(good, brows=[dict(good['brows'][0], length=0.10)] * 2),
         'brow missing': dict(good, brows=[None, good['brows'][0]]),
+        'brow straight': dict(good, brows=[good['brows'][0], dict(good['brows'][0], arch=0.0005)]),
         'parts': dict(good, mouth_parts=3),
         'mouth width narrow': dict(good, mouth_width=0.05),
         'mouth width wide': dict(good, mouth_width=0.11),
+        'mouth straight': dict(good, mouth_curve=0.001),
         'nose': dict(good, nose_dist=5.0),
     }
     for name, m in cases.items():
-        assert check('lod1', m, True), f'face defect "{name}" not flagged'
+        must_fail(enforce, 'lod1', m, True)
 
     hair, lip, skin = (60, 40, 30), (200, 40, 60), (240, 200, 180)
     img = np.full((int(round((Z1 - Z0) / STEP)), int(round((X1 - X0) / STEP)), 3), skin, np.float32)
@@ -158,3 +187,13 @@ def negative_controls():
     box(-0.06, -0.02, 1.030, 1.036, hair)  # only the -x brow is painted; the measurement must not mirror it
     m = measure(img, hair, lip, skin)
     assert m['brows'][0] is None and m['brows'][1] is not None, 'the brow measurement does not tell the two sides apart'
+
+    # straight bars: two 78 mm brows (aspect 13:1) and a straight mouth of the right width, with a nose tint
+    img[:] = skin
+    box(0.009, 0.087, 1.030, 1.036, hair)
+    box(-0.087, -0.009, 1.030, 1.036, hair)
+    box(-0.04, 0.04, 0.905, 0.909, lip)
+    m = measure(img, hair, lip, skin)
+    assert m['brows'][0] and m['brows'][1] and m['mouth_parts'] == 1, 'the straight-bar fixture is not measured'
+    must_fail(enforce, 'lod1', dict(m, nose_dist=40.0), True)
+    assert m['brows'][0]['arch'] < ARCH_MIN and m['mouth_curve'] < CURVE_MIN, 'straight bars are measured as curved'

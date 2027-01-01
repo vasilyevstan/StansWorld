@@ -1111,7 +1111,7 @@ def face_gate_report(assets, bands=ALL_BANDS):
         m = fg.measure(fg.render(assets.faces['now'], *rigs[band]), hair, lip, None)
         fails = fg.check(band, m, need_nose)
         print('FACE_GATE', fg.summary(band, m), 'PASS' if not fails else 'FAIL ' + '; '.join(fails))
-        assert not fails, fails
+        fg.enforce(band, m, need_nose)
         if band in ('lod1', 'lod2'):
             old = fg.measure(fg.render(legacy, *rigs[band]), hair, lip, None)
             bad = fg.check(band, old, need_nose)
@@ -1134,8 +1134,8 @@ def shape_gate_report(bands=ALL_BANDS):
             hm = hand_metrics(parts['top_01_cosmonaut_suit'], side)
             bad = hg.check_hand(band, hm)
             print('HAND_GATE', hg.summary(band, name, hm), ('FAIL ' + '; '.join(bad)) if bad else ('ok' if band in hg.GATED else 'reported'))
-            assert not bad, bad
-            if band in hg.GATED:
+            hg.enforce_hand(band, name, hm)
+            if band in ('lodH', 'lod0'):
                 global LEGACY_HAND
                 LEGACY_HAND = True
                 try:

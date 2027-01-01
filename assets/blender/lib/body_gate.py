@@ -51,7 +51,7 @@ def visible_body_pixels(body_tris, other_tris, azimuth_deg, neck_z=NECK_Z, pixel
             inside = (l0 >= -1e-9) & (l1 >= -1e-9) & (l2 >= -1e-9)
             z = l0 * d[0] + l1 * d[1] + l2 * d[2]
             cur = depth[v0:v1 + 1, u0:u1 + 1]
-            win = inside & (z < cur - 1e-6 if ident == 0 else z < cur - 0.004)  # the body must be clearly in front
+            win = inside & (z < cur - 1e-6)  # the nearer surface wins by more than float noise; no tie band
             cur[win] = z[win]
             owner[v0:v1 + 1, u0:u1 + 1][win] = ident
     vis = (owner == 1) & (depth < np.inf)
@@ -78,3 +78,8 @@ def negative_controls():
     assert worst_body_pixels(body, cover, 'threeq') > 0, 'a leak seen only in the 3/4 view is missed'
     slit = np.vstack([_quad(-0.06, -0.003, 0.15, 0.45, -0.1), _quad(0.003, 0.06, 0.15, 0.45, -0.1)])
     assert worst_body_pixels(body, slit, 'front') > 0, 'a 6 mm slit in front of the body is missed'
+    # skin only 3 mm in front of its cover (inside the old 4 mm tie band) is visible in both views
+    patch = _quad(-0.05, 0.05, 0.2, 0.4, -0.103)
+    thin_cover = _quad(-0.06, 0.06, 0.15, 0.45, -0.1)
+    for view in VIEWS:
+        assert worst_body_pixels(patch, thin_cover, view) > 0, f'skin 3 mm in front of its cover is missed in the {view} view'

@@ -5,6 +5,8 @@ gate synthetic data that must fail, so a gate that passes everything is caught.
 """
 import numpy as np
 
+from .controls import must_fail
+
 MIRROR_LIMIT = 0.0001  # brow meshes mirror each other within 0.1 mm
 CROTCH_LIMIT = 0.005  # nothing between the thighs protrudes more than 5 mm beyond the thigh front plane
 BROW_HAIR_CLEAR = 0.012  # the lowest hair point over the face is at least 12 mm above the brow tops
@@ -65,22 +67,23 @@ def check_brow_clearance(hair, brow_top_z):
 
 
 def negative_controls():
-    """Each gate must reject data built to violate it (and accept the matching good data)."""
+    """Each gate must reject data built to violate it (and accept the matching good data). The bad cases call the
+    asserting check_* functions the build calls, so deleting one assertion fails its control."""
     rng = np.random.default_rng(3)
     brow = rng.random((40, 3)) * 0.05
     check_mirror(brow, brow * np.array([-1.0, 1.0, 1.0]))
     skewed = brow * np.array([-1.0, 1.0, 1.0]) + np.array([0.0, 0.0, 0.001])
-    assert mirror_error(brow, skewed) > MIRROR_LIMIT, 'mirror gate accepts a 1 mm lift'
+    must_fail(check_mirror, brow, skewed)  # a 1 mm lift
     thin = brow * np.array([-1.0, 0.6, 1.0])
-    assert mirror_error(brow, thin) > MIRROR_LIMIT, 'mirror gate accepts a thinner brow'
+    must_fail(check_mirror, brow, thin)  # a thinner brow
 
     z = 0.35
     legs = np.array([[sx * 0.085, -0.072, z + dz] for sx in (1, -1) for dz in (-0.04, 0.0, 0.04)])
     flush = np.vstack([legs, [[0.0, -0.072, z], [0.02, -0.070, z + 0.03]]])
     assert check_crotch(flush, z) <= CROTCH_LIMIT
     pouch = np.vstack([legs, [[0.0, -0.090, z], [0.02, -0.085, z + 0.03]]])
-    assert crotch_extent(pouch, z) > CROTCH_LIMIT, 'crotch gate accepts an 18 mm pouch'
-    assert crotch_extent(np.vstack([flush, [[0.0, -0.090, z + 0.2]]]), z) <= CROTCH_LIMIT, 'window ignored'
+    must_fail(check_crotch, pouch, z)  # an 18 mm pouch
+    assert check_crotch(np.vstack([flush, [[0.0, -0.090, z + 0.2]]]), z) <= CROTCH_LIMIT, 'window ignored'
     for bad in (np.zeros((0, 3)), legs):
         try:
             crotch_extent(bad, z)
@@ -91,4 +94,4 @@ def negative_controls():
     hair = np.array([[0.0, -0.15, 1.13], [0.07, -0.16, 1.10], [0.2, -0.05, 1.0]])
     assert check_brow_clearance(hair, 1.056) >= BROW_HAIR_CLEAR
     low = np.vstack([hair, [[0.06, -0.16, 1.060]]])
-    assert brow_clearance(low, 1.056) < BROW_HAIR_CLEAR, 'brow gate accepts a lock over the brow'
+    must_fail(check_brow_clearance, low, 1.056)  # a lock over the brow
