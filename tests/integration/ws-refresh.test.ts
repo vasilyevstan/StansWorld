@@ -70,6 +70,34 @@ describe('the HTTP API tells the room about every character write', () => {
     expect(relooked.json.revision).toBeGreaterThan(renamed.json.revision);
   });
 
+  it('after a rename and a new look, the viewer asks and gets PROFILE with the new name and look', async () => {
+    const owner = await fx.player('Sleeper');
+    const c = await viewer();
+    const id = owner.ids[0];
+    c.send({ type: 'PROFILE_REQ', ids: [id] });
+    await fx.until(() => all(c, 'PROFILE').length === 1, 'the first PROFILE');
+    expect(all(c, 'PROFILE')[0]).toMatchObject({ id, name: 'Sleeper' });
+
+    const renamed = await owner.client.send('PATCH', `/api/characters/${id}`, {
+      body: { name: 'Renamed' },
+    });
+    expect(renamed.status).toBe(200);
+    fx.clock.advance(10_000);
+    await fx.until(
+      () =>
+        all(c, 'CELL').some((m) => m.sleepers.some((s) => s.revision === renamed.json.revision)),
+      'the renamed revision in a CELL',
+    );
+    fx.clock.advance(1_000); // the PROFILE_REQ bucket refills
+    c.send({ type: 'PROFILE_REQ', ids: [id] });
+    await fx.until(() => all(c, 'PROFILE').length === 2, 'the second PROFILE');
+    expect(all(c, 'PROFILE')[1]).toMatchObject({
+      id,
+      name: 'Renamed',
+      revision: renamed.json.revision,
+    });
+  });
+
   it('a deleted character is forgotten by the viewers that list it', async () => {
     const owner = await fx.player('Doomed');
     const c = await viewer();
