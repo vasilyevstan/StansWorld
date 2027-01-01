@@ -73,4 +73,52 @@ describe('body region partition', () => {
       '"body_lod1" regions do not share one material',
     ]);
   });
+
+  it('fails regions that name no material at all', () => {
+    const json = bodyJson();
+    for (const primitive of json.meshes![0].primitives) delete primitive.material;
+    expect(checkBodyRegions(json, bands)).toEqual([
+      '"body_lod0" regions do not share one material',
+    ]);
+  });
+
+  it('calls a region of one or two indices empty', () => {
+    const json = bodyJson();
+    json.accessors![json.meshes![0].primitives[2].indices!].count = 1;
+    json.accessors![json.meshes![1].primitives[4].indices!].count = 2;
+    expect(checkBodyRegions(json, bands)).toEqual([
+      '"body_lod0" region "arms" is empty',
+      '"body_lod1" region "hips" is empty',
+    ]);
+  });
+
+  it('fails a region whose position bounds are missing, so a swap cannot hide behind them', () => {
+    const json = bodyJson();
+    const [head, torso] = json.meshes![0].primitives;
+    [json.meshes![0].primitives[0], json.meshes![0].primitives[1]] = [torso, head];
+    for (const primitive of json.meshes![0].primitives.slice(0, 2)) {
+      delete (json.accessors![primitive.attributes.POSITION] as { min?: number[] }).min;
+    }
+    expect(checkBodyRegions(json, bands)).toEqual([
+      '"body_lod0" region "head" has unusable position bounds',
+      '"body_lod0" region "torso" has unusable position bounds',
+    ]);
+  });
+
+  it('fails a region with a zero, negative or non-finite extent', () => {
+    const json = bodyJson();
+    const at = (mesh: number, region: number) =>
+      json.accessors![json.meshes![mesh].primitives[region].attributes.POSITION] as unknown as {
+        min: number[];
+        max: number[];
+      };
+    at(0, 3).max[1] = at(0, 3).min[1];
+    [at(0, 4).min[1], at(0, 4).max[1]] = [at(0, 4).max[1], at(0, 4).min[1]];
+    at(1, 0).min[0] = Number.NaN;
+    expect(checkBodyRegions(json, bands)).toEqual([
+      '"body_lod0" region "hands" has unusable position bounds',
+      '"body_lod0" region "hips" has unusable position bounds',
+      '"body_lod1" region "head" has unusable position bounds',
+    ]);
+  });
 });

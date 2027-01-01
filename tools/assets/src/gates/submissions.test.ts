@@ -69,4 +69,55 @@ describe('static submission classes', () => {
       'lodH: 0 glass materials in the composition, expected 1',
     ]);
   });
+
+  describe('the three named materials', () => {
+    const roles = { atlas: 'cosmo_atlas', hair: 'cosmo_hair', glass: 'cosmo_glass' };
+    const check = checkSubmissionClasses as (
+      json: GltfJson,
+      composition: readonly string[],
+      bands: readonly string[],
+      roles?: Record<string, string>,
+    ) => string[];
+    function named(): GltfJson {
+      const json = pack();
+      const names = ['cosmo_atlas', 'cosmo_hair', 'cosmo_glass'];
+      json.materials!.forEach((material, i) => ((material as { name?: string }).name = names[i]));
+      return json;
+    }
+
+    it('passes atlas OPAQUE, hair MASK and glass BLEND', () => {
+      expect(check(named(), composition, ['lodH'], roles)).toEqual([]);
+    });
+
+    it('fails swapped atlas and glass roles', () => {
+      const json = named();
+      const materials = json.materials as unknown as { alphaMode?: string }[];
+      materials[0].alphaMode = 'BLEND';
+      materials[2].alphaMode = undefined;
+      expect(check(json, composition, ['lodH'], roles)).toEqual([
+        'lodH: material "cosmo_atlas" is BLEND, expected OPAQUE',
+        'lodH: material "cosmo_glass" is OPAQUE, expected BLEND',
+      ]);
+    });
+
+    it('fails a fourth material of any alpha mode, known or not', () => {
+      for (const alphaMode of ['MASK', 'BLEND', 'OPAQUE', 'FOO']) {
+        const json = named();
+        json.materials!.push({ name: 'extra', alphaMode } as never);
+        json.meshes![0].primitives.push({ attributes: { POSITION: 0 }, material: 3 });
+        expect(check(json, composition, ['lodH'], roles)).toContain(
+          'lodH: material "extra" is not one of the atlas, hair and glass materials',
+        );
+      }
+    });
+
+    it('fails an alpha mode that is not a glTF alpha mode, even without names', () => {
+      const json = pack();
+      json.materials!.push({ alphaMode: 'FOO' } as never);
+      json.meshes![0].primitives.push({ attributes: { POSITION: 0 }, material: 3 });
+      expect(checkSubmissionClasses(json, composition, ['lodH'])).toContain(
+        'lodH: material #3 has the unknown alpha mode "FOO"',
+      );
+    });
+  });
 });

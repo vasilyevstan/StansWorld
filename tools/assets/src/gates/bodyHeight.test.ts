@@ -54,4 +54,35 @@ describe('bare body height', () => {
       'lodH: the height of the body cannot be read (no position bounds)',
     ]);
   });
+
+  it('takes the top of the whole body, not of its last primitive', () => {
+    const json = pack();
+    json.accessors!.push({ count: 3, min: [0, 0, 0], max: [1, 0.3, 1] } as never);
+    json.meshes![0].primitives.push({ attributes: { POSITION: 2 } });
+    expect(checkBodyHeight(json, composition, 1.262)).toEqual([]);
+  });
+
+  it('counts a detail of the band that makes the composition taller', () => {
+    const json = pack();
+    json.accessors!.push({ count: 3, min: [0, 0, 0], max: [1, 1.6, 1] } as never);
+    json.meshes!.push({ primitives: [{ attributes: { POSITION: 2 } }] });
+    json.nodes!.push({ name: 'headwear_01_cosmonaut_dome__rim_lodH', mesh: 2, skin: 0 });
+    json.nodes![3].children!.push(5);
+    expect(checkBodyHeight(json, composition, 1.262)).toEqual([
+      'lodH: the bare body is 0.946 m of a 1.262 m composition, expected 1.2 m +/- 0.05',
+    ]);
+  });
+
+  it('fails a composition without height instead of dividing by zero', () => {
+    const flat = pack(0, 0);
+    (flat.accessors![1] as unknown as { min: number[] }).min[1] = 0;
+    expect(checkBodyHeight(flat, composition, 1.262)).toEqual([
+      'lodH: the body or the composition has no usable height',
+    ]);
+    const nan = pack();
+    (nan.accessors![0] as unknown as { max: number[] }).max[1] = Number.NaN;
+    expect(checkBodyHeight(nan, composition, 1.262)).toEqual([
+      'lodH: the body or the composition has no usable height',
+    ]);
+  });
 });
