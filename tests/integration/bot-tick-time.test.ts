@@ -1,4 +1,4 @@
-import { loadavg } from 'node:os';
+import { availableParallelism, loadavg } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -76,6 +76,7 @@ describe('tick time gate', () => {
           `TICKGATE ${JSON.stringify({
             attempt,
             load: at,
+            cpus: availableParallelism(),
             whole: { p50: p50(samples), p99: p99(samples) },
             advance: { p50: p50(advance), p99: p99(advance) },
             flush: { p50: p50(flush), p99: p99(flush) },
