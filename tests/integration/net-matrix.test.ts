@@ -376,6 +376,8 @@ describe('enter() and wake() are allowed from exactly the states the rules name'
     [
       'disconnected',
       (s: ServerSocket) => {
+        // only the first connection is served; the RESUME attempts are left waiting
+        if (connections.length > 1) return;
         s.send(welcome());
         setImmediate(() => s.terminate());
       },
