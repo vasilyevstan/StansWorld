@@ -207,6 +207,8 @@ LEGACY_CARDS = False  # True leaves the strand cards where 1b471ef put them (up 
 LEGACY_ROOTS = False  # True anchors each card by its vertex nearest the shell (1a1d71c: root edge up to 14.7 mm off): the card gate's control
 LEGACY_CAP1A = False  # True rebuilds the 1a1d71c lod1 hair cap (45/192/0 skin pixels in the back region): the hair cover control
 PROBE_TIP_ROOTS = False  # True records each card's TIP vertices as its roots (the closure-2 liar probe for the card gates)
+LEGACY_LOWER = False  # True leaves the three lower-rung lod0 cards at their d2872cb length (tips 26.3 mm off the head): the tip gate's control
+LOWER_SCALE = 0.7  # lod0: the lower-rung cards keep this fraction of their length
 LEGACY_SNAP_RECORD = False  # True snaps the recorded root pair, not the UV-derived one (the d2872cb snap): the card gate's control
 
 
@@ -795,6 +797,25 @@ def snap_roots(cards, shell):
     cards.set_points(pts)
 
 
+def shorten_lower(cards, k):
+    """lod0 only: pull the tip of every card rooted at or below LOWER_ROOT_Z_MAX towards its root by scaling the part of
+    each vertex offset that runs along the card (root to tip); the root edge does not move."""
+    from lib import card_gate as cg
+    pts = cards.points().copy()
+    comps = cg.components(len(pts), cards.faces)
+    for comp, (root, tip) in zip(comps, cg.ends(cards.faces, cards.uvs)):
+        rmid = pts[list(root)].mean(axis=0)
+        if rmid[2] > cg.LOWER_ROOT_Z_MAX:
+            continue
+        axis = shapes.unit(pts[list(tip)].mean(axis=0) - rmid)
+        for v in comp:
+            if v in root:
+                continue
+            along = float(np.dot(pts[v] - rmid, axis))
+            pts[v] -= axis * along * (1.0 - k)
+    cards.set_points(pts)
+
+
 def build_hair(b):
     out = Parts('hair_03_short', b.band)
     build_hair_cap(out, b, cropped=False)
@@ -811,6 +832,8 @@ def build_hair(b):
         if b.level >= 2 and not LEGACY_CARDS and not LEGACY_ROOTS:
             snap_roots(shape, out.main)
             clamp_to_dome(shape)
+        if b.level == 2 and shape is out.det['cards'] and not LEGACY_LOWER:
+            shorten_lower(shape, LOWER_SCALE)
     clamp_to_dome(out.main)  # the cards baked into the main mesh at the coarse bands
     return out
 
@@ -1323,6 +1346,7 @@ def tip_report(assets, bands=('lodH', 'lod0')):
     and the hair shell (cap and locks, no other card); the count of such cards per band is a constant. A card re-rooted
     above the cut must fail the count."""
     from lib import card_gate as cg
+    global LEGACY_LOWER
     tint = assets.pages['hair']['tintMask']
 
     def measure(band):
@@ -1347,6 +1371,14 @@ def tip_report(assets, bands=('lodH', 'lod0')):
         d = cg.tip_distances(pts, derived, shell_p, shell_f, cg.LOWER_ROOT_Z_MAX)
         line('CARD_TIP', band, d)
         if band == 'lod0':
+            LEGACY_LOWER = True
+            try:
+                old = measure(band)
+            finally:
+                LEGACY_LOWER = False
+            d0 = cg.tip_distances(old[0], old[1], old[2], old[3], cg.LOWER_ROOT_Z_MAX)
+            line('CARD_TIP_CONTROL d2872cb_lower_cards', band, d0)
+            assert cg.check_tips(band, d0) and max(d0) >= cg.MAX_TIP * 1.19, 'the d2872cb lod0 cards must fail with the margin'
             moved = pts.copy()
             root = derived[int(np.argmin([pts[list(r)][:, 2].mean() for r, _t in derived]))][0]
             moved[list(root), 2] += 0.2
