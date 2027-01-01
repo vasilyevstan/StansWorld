@@ -412,3 +412,94 @@ describe('sleep, wake and checkpoint', () => {
     third.close();
   });
 });
+
+describe('wakeAtomic', () => {
+  const setup = () => {
+    const store = open(tmp.file('db.sqlite'));
+    const player = newPlayer(store);
+    const make = (name: string) =>
+      store.createCharacter({ playerId: player, name, appearance: look(), spawn });
+    return { store, player, a: make('A'), b: make('B') };
+  };
+
+  it('retires the other character and wakes the target in one commit, at the given position', () => {
+    const { store, player, a, b } = setup();
+    expect(store.wakeCharacter(player, a.id).ok).toBe(true);
+    clock.advance(1000);
+    const now = clock.now();
+    const result = store.wakeAtomic({
+      playerId: player,
+      id: b.id,
+      now,
+      position: { x: 99, z: 297, heading: 9 },
+      retire: { id: a.id, x: 10, z: 20, heading: 5, lastActiveAt: now - 500 },
+    });
+    expect(result.ok).toBe(true);
+    expect(store.getCharacter(a.id)).toMatchObject({
+      state: 0,
+      x: 10,
+      z: 20,
+      heading: 5,
+      lastActiveAt: now - 500,
+    });
+    expect(store.getCharacter(b.id)).toMatchObject({
+      state: 1,
+      x: 99,
+      z: 297,
+      heading: 9,
+      lastActiveAt: now,
+    });
+    expect(store.getPlayer(player)?.lastSeenAt).toBe(now);
+    store.close();
+  });
+
+  it('an expired target changes nothing, not even the retired character', () => {
+    const { store, player, a, b } = setup();
+    expect(store.wakeCharacter(player, a.id).ok).toBe(true);
+    const now = clock.now() + INACTIVE_TTL_MS;
+    const before = JSON.stringify([store.getCharacter(a.id), store.getCharacter(b.id)]);
+    expect(
+      store.wakeAtomic({
+        playerId: player,
+        id: b.id,
+        now,
+        position: { x: 1, z: 1, heading: 0 },
+        retire: { id: a.id, x: 10, z: 20, heading: 5, lastActiveAt: now },
+      }),
+    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(JSON.stringify([store.getCharacter(a.id), store.getCharacter(b.id)])).toBe(before);
+    store.close();
+  });
+
+  it('refuses a foreign player and times that are not whole u48 milliseconds, writing nothing', () => {
+    const { store, player, a, b } = setup();
+    const other = newPlayer(store, 2);
+    const base = { id: b.id, position: { x: 1, z: 1, heading: 0 } };
+    expect(store.wakeAtomic({ ...base, playerId: other, now: clock.now() })).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+    for (const now of [Number.NaN, Infinity, -1, 1.5, 2 ** 48]) {
+      expect(() => store.wakeAtomic({ ...base, playerId: player, now })).toThrow(RangeError);
+    }
+    expect(() =>
+      store.wakeAtomic({
+        ...base,
+        playerId: player,
+        now: clock.now(),
+        retire: { id: a.id, x: 1, z: 1, heading: 0, lastActiveAt: 1.5 },
+      }),
+    ).toThrow(RangeError);
+    expect(store.getCharacter(b.id)?.state).toBe(0);
+    for (const at of [Number.NaN, -1, 1.5, 2 ** 48]) {
+      expect(() => store.sleepCharacter(a.id, { x: 1, z: 1, lastActiveAt: at })).toThrow(
+        RangeError,
+      );
+      expect(() =>
+        store.checkpointAwake([{ id: a.id, x: 1, z: 1, heading: 0, lastActiveAt: at }]),
+      ).toThrow(RangeError);
+      expect(() => store.touchPlayer(player, at)).toThrow(RangeError);
+    }
+    store.close();
+  });
+});

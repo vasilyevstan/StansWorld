@@ -498,6 +498,21 @@ describe('survivors of the first review', () => {
     expect(fx.room.awakeById.get(c.id)!.validator.authority.x).toBe(9616);
   });
 
+  it('S23 a takeover restarts the 5 s desync clock of the validator', () => {
+    const c = fx.character(1, 'Ann', 150, 300);
+    const first = fx.join(1, c.id);
+    first.session.receive(moveTo(160, 300, 0, 1));
+    first.session.disconnected();
+    fx.clock.advance(4000);
+    fx.room.advance(fx.clock.monotonic());
+    const second = fx.connect(1);
+    second.session.receive(resume(c.id));
+    fx.clock.advance(1500);
+    fx.room.advance(fx.clock.monotonic());
+    expect(fx.room.awakeById.get(c.id)?.session).toBe(second.session);
+    expect(second.sink.types()).toEqual(['WELCOME']);
+  });
+
   it('S27 WELCOME carries the world hash of the room’s own world (B = 4060547659)', () => {
     fx.close();
     fx = makeFixture({ variant: 'b' });
@@ -531,5 +546,15 @@ describe('survivors of the first review', () => {
     fx.clock.advance(10_000);
     session.receive(frame({ type: 'RENAME', name: 'Annie' }));
     expect(sink.messages.at(-1)).toMatchObject({ type: 'PROFILE', name: 'Annie' });
+  });
+});
+
+describe('a closed session is terminal', () => {
+  it('queues nothing behind a terminated session', () => {
+    const c = fx.character(1, 'Ann');
+    const { session } = fx.join(1, c.id);
+    session.terminate('dead');
+    session.queue({ type: 'PONG', t: 1, serverTime: 2 });
+    expect(session.queued).toEqual([]);
   });
 });
