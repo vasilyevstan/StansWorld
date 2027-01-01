@@ -10,7 +10,9 @@ downloaded, nothing AI-generated.
 - Scripts under `assets/blender/` are the source of truth and are deterministic (fixed seeds).
 - Headless builds: `Blender -b --factory-startup --python-exit-code 1 -P <script>.py -- <args>`.
 - Build output goes to a scratch folder outside the repository; only validated outputs are
-  promoted to the runtime pack, and a failed build leaves the previous pack in use.
+  promoted to the runtime pack, and a build that fails leaves the previous pack in use. A crash in
+  the middle of the swap, or a failure to put the old pack back, is the exception: it is reported
+  with the rename that repairs it (see "From a Blender export to a runtime pack").
 - Runtime models are `.gltf` with external `.bin` and content-hashed `.ktx2` textures, compressed
   with meshopt. A shared atlas is one file, fetched once.
 - Approved contact sheets (WebP, at most 300 KB each) are committed to `docs/art/` at the look-dev
@@ -64,8 +66,9 @@ files, lives under the scratch folder.
    run folder on the scratch drive.
 2. The optimiser reads the export and rebuilds one skin per LOD band from the frozen rig. It
    collects every finding before it writes anything: material slots and map contents (G8), rig data
-   (G5), texel density (G9) and the structure of the pack (G2, G3, G5). Every file it reads from the
-   stage folder must be a regular file inside it: a link is refused, whatever it points to.
+   (G5), texel density (G9) and the structure of the pack (G2, G3, G5). The `.glb`, the materials
+   file and every map it reads from the stage folder must be regular files that lie inside it: a
+   link is refused, whatever it points to. The rig baseline export is read the same way.
 3. It binds each baked map once, encodes it to KTX2 with `ktx`, names the file after the hash of its
    bytes (`tex/<16 hex digits>.ktx2`) and applies meshopt compression with quantisation. The
    compressed pack is read back and must have the vertex total it had before compression and the
@@ -73,28 +76,39 @@ files, lives under the scratch folder.
    compared (see the limits at the end).
 4. The files that were written are checked (G11, the shape of the glTF first), and then the whole
    tree a promotion would leave behind: the runtime folder as it is now plus this pack, described
-   by a manifest of hashes and sizes. A runtime folder that is a link, or that holds anything but
-   folders and regular files, is refused before anything is written.
-5. Only a tree that passes everything is promoted, and it replaces the runtime folder as a whole;
-   no file of the live folder is ever written to.
-   1. A promotion refuses to start while a `<runtime>.next-*` or `<runtime>.previous-*` folder is
-      left over from one that did not finish.
+   by a manifest of hashes and sizes. The tree is assembled in a new, empty folder (anything else,
+   or a link, is refused). A runtime folder that is a link, or that holds anything but folders and
+   regular files, is refused before anything is written. The build records what it read of the
+   runtime folder: the list of its files and the hash of its manifest.
+5. Only a tree that passes everything is promoted. A promotion takes the runtime folder, checks
+   what it took against what the build read and swaps the new folder in; it never writes into a
+   live file and never deletes anything the build did not read.
+   1. It refuses to start while a `<runtime>.next-*` or `<runtime>.previous-*` folder is left over
+      from a promotion that did not finish (or is running at that moment), and while the tree is
+      missing, is a link or holds anything but regular files.
    2. The tree is copied as fresh files into `<runtime>.next-<token>` and verified there against
       its manifest, byte for byte, the manifest file included.
-   3. The live manifest must still be the one the build started from (its hash is recorded when
-      the tree is assembled), else the build stops with "the runtime folder changed while this
-      build ran; build again".
-   4. The runtime folder is renamed to `<runtime>.previous-<token>` and the new folder to
-      `<runtime>`. If the second rename fails, the first is undone and the original error is
-      reported; if that fails too, the message says where the old generation is.
-   5. The old generation is removed; if that fails, the build says the promotion happened and names
+   3. A runtime folder that did not exist when the build read it must still not exist, and one that
+      did must still exist.
+   4. The runtime folder is taken by renaming it to `<runtime>.previous-<token>`. The file system
+      lets one promotion do that to one generation, so this rename decides between two promotions.
+      What was taken must be what the build read: a real folder of regular files with the same
+      file names and the same manifest. If not (a file added or removed, another manifest, a
+      link), the generation is moved back and the build stops with what changed, for example "the
+      runtime folder changed while this build ran (its files changed: added notes.txt); build
+      again". If it cannot be moved back, the message says where it is and which rename restores it.
+   5. The new folder is renamed to `<runtime>`. If that fails, the old generation is moved back and
+      the original error is reported (if it cannot be moved back, the message says where it is). A
+      first promotion that finds a folder already there is refused: another promotion installed
+      one first.
+   6. The old generation is removed; if that fails, the build says the promotion happened and names
       the folder to delete.
 
    The folder a reader finds is the old generation or the new one, never a mix. Between the two
    renames there is a moment with no runtime folder; a crash in it leaves a `.previous-*` folder,
    which `assets:check` reports together with the rename that puts it back. The run folder is
-   removed unless `--keep` was given or the build failed. A failed build never changes the runtime
-   folder.
+   removed unless `--keep` was given or the build failed. A build that fails before the take leaves
+   the runtime folder exactly as it was, and one that fails after it puts the old generation back.
 
 ## Gates in place
 
@@ -111,8 +125,11 @@ Each gate has a negative control in its tests: a deliberately bad input must fai
   `Parts` or a part has a non-identity transform.
 - **G5** (build, check): a joint is missing or not in the frozen rig contract, a bind matrix differs
   from it, a mesh does not use exactly the joints of its band in contract order, a vertex has more
-  than four influences or weights that are not normalised, or an animation track is aimed at a joint
-  that is not in the rig. The structure is checked again on the committed files.
+  than four influences or weights that are not normalised, an animation track is aimed at a joint
+  that is not in the rig, or the skin attributes have the wrong kind: `JOINTS_0` must be a VEC4 of
+  unsigned bytes or shorts (not normalised), `WEIGHTS_0` a VEC4 of floats or normalised unsigned
+  bytes or shorts, and each as long as `POSITION`. The structure is checked again on the committed
+  files.
 - **G7** (`assets:verify`): two builds of the same sources write different files, or a damaged
   copy of the result passes the checker.
 - **G8** (build; the statistics again in check): a material does not declare its baseColor, normal
@@ -120,12 +137,16 @@ Each gate has a negative control in its tests: a deliberately bad input must fai
   of 2 or more on the 0 to 255 scale); or a tint mask channel has under 0.5% of its pixels at 128 or
   more. The statistics are stored in the manifest, so the committed files are judged without the
   PNG sources. A primitive with no material, or with one that does not exist, fails too (build and
-  check).
+  check). On the committed glTF (check), every material that a primitive uses must bind a
+  baseColor, a metallicRoughness, a normal and an occlusion texture. Whether a material should carry
+  a tint mask is not recorded in the glTF, so that requirement is judged at build time only.
 - **G9** (build, check): a material's texel density (texture size times the square root of UV area
   over surface area, per primitive) is under the minimum its target sets for that LOD band; or a
   rule matches no measurement at all (a pack that lost every measurement, or a band no primitive is
   in, would otherwise pass); or, on the committed files, the manifest records more, fewer or other
-  measurements than the pack has primitives, by node and material name. The build judges coverage
+  measurements than the pack has primitives, by node and material name, or a band other than the
+  one the node's name says (`_lodH`, `_lod0`, `_lod1`, `_lod2`). The band that decides which minimum
+  applies is always the one in the node's name, never the recorded one. The build judges coverage
   only when nothing else has failed, because an earlier failure would explain the missing
   measurement.
 - **G11** (build, check): a runtime `.gltf` is not glTF JSON, does not use and require
@@ -135,8 +156,18 @@ Each gate has a negative control in its tests: a deliberately bad input must fai
   multiple of 4 and the transfer function its use needs (sRGB for colour, linear for data). The
   file must also be well formed for a loader: glTF 2.0, every reference (scene, node, mesh, skin,
   accessor, buffer view, material, texture, image, animation sampler) names something that exists,
-  every accessor and buffer view lies inside its buffer, and the nodes form trees. A finding of
-  that kind stops every other gate on the file, which would otherwise read damaged data.
+  every accessor and buffer view lies inside its buffer, and the nodes form trees. An accessor may
+  not use sparse storage or a fractional `byteOffset`; a buffer view with `EXT_meshopt_compression`
+  needs a valid count, byteStride, mode and filter (stride rules per mode and filter, `byteLength`
+  equal to count times stride, a multiple of 3 for TRIANGLES); animation samplers and channels must
+  be lists and every channel names a target and a path (translation, rotation, scale or weights). A
+  finding of that kind stops every other gate on the file, which would otherwise read damaged data.
+  Then the data itself is read: the meshopt decoder runs over every compressed view of a stored
+  buffer and a view that does not decode is a finding; every mip level of a UASTC texture, plain or
+  Zstandard-compressed, must hold the blocks its size needs, and a Zstandard level must be one
+  valid frame that inflates to exactly the bytes it declares (inflation is capped at that length).
+  A pack the checker cannot evaluate is itself a finding that names the pack and the error, and
+  the other packs are still judged. Basis LZ (ETC1S) payloads are not decoded yet (see the limits).
 - **Manifest** (build, check): a hash, size or file list disagrees with the folder, a file is
   missing, stray or used by no pack, a pack uses a file its entry does not list, or the folder holds
   an entry that is not a regular file (a link).
@@ -166,18 +197,21 @@ in the M1b pull request: a deliberate change to it must make a test fail.
   B channels mark the colourway regions. The runtime applies the colourway; Blender never bakes one
   in.
 - **Content-hashed names.** A texture shared by two packs is one file, one URL and one request.
-- **Links are never followed.** Everything read from a stage folder goes through `readInside`: the
-  path must stay inside the folder as written, name a regular file (a link is refused, whatever it
-  points to) and still lie inside the real folder once resolved. The runtime folder is treated the
-  same way: a link where the folder should be is refused, so are links inside it, and a promotion
-  copies into a fresh folder with exclusive writes, so no existing file, and no link, is ever
-  written through.
+- **Links at a root are refused; the tools trust their own run folder.** The stage files are read
+  through `readInside`: the path must stay inside the folder as written, name a regular file (a
+  link is refused, whatever it points to) and still lie inside the real folder once resolved. The
+  assembled tree must be a new, empty folder and the runtime folder a real folder of regular files:
+  a link where either should be is refused, so are links inside them, and a promotion copies into
+  a fresh folder with exclusive writes, so no existing file, and no link, is ever written through.
+  The boundary is deliberately narrow: the tools trust the run folder they create and the
+  repository's Blender scripts, and the folders above a root may be links. It guards against a
+  mistake; it is not a sandbox.
 
 ## Evidence (M1b, fixture)
 
 Measured on the development machine with Blender 5.2.3 and KTX-Software 4.4.2:
 
-- `npm run assets:verify -- fixture` passes: two builds write identical files and all three damaged
+- `npm run assets:verify -- fixture` passes: two builds write identical files and all four damaged
   copies are rejected.
 - The fixture pack is 6 files and 69,659 bytes: `characters/fixture.gltf` 21,683,
   `characters/fixture.bin` 26,312 and four KTX2 textures of 5,914, 11,811, 1,158 and 2,781 bytes.
@@ -200,9 +234,16 @@ Measured on the development machine with Blender 5.2.3 and KTX-Software 4.4.2:
   encoded one. A review probe of the real encoder lost a one-pixel stripe at 128 or more that was
   not aligned to a 4 x 4 block, so M1c compares ETC1S with UASTC on the real atlas, mips included;
   if a real mask shows loss or bleeding, masks move to UASTC.
-- **The promotion guard is optimistic.** It reads the live manifest and then swaps the folders, so a
-  build that started from an older folder is refused, but two promotions in the same instant are
-  not excluded. Promote from one build at a time.
+- **What the promotion check does not see.** The rename that takes the runtime folder decides
+  between two promotions, and what was taken is compared with what the build read by file names
+  and manifest hash. The bytes of the asset files themselves are not hashed again, so a file
+  rewritten in place between the build's read and the take is not noticed, and neither is an empty
+  folder added in that gap. A promotion that starts while another one is staging or holds the old
+  generation finds its `.next-*` or `.previous-*` folder and refuses as if an earlier one had not
+  finished. Promote from one build at a time.
+- **Basis LZ payloads are not decoded.** G11 reads the header, the level table and the sizes of an
+  ETC1S texture, not that its payload transcodes; the Basis transcoder comes with M1c, which also
+  judges the real atlases.
 - **Atlas submissions.** "At most 3 main-pass submissions per character" may not hold when wardrobe
   items need more than one atlas page. It is measured in M1c; a conflict goes to the owner.
 - **Mutations that no test can catch, on purpose.** The `Math.max(0, …)` guard in the standard
