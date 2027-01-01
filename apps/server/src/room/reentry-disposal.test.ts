@@ -377,13 +377,13 @@ describe('reentering observers', () => {
   for (const name of ['onMove', 'onProfile'] as const) {
     it(`${name} that reenters and throws is logged; the operation and the queued call complete`, () => {
       const errors: string[] = [];
-      let session: Handle['session'] | undefined;
+      const held: Handle[] = [];
       build({
         room: {
           log: (m) => errors.push(m),
           listener: {
             [name]: () => {
-              session!.receive(ping(42));
+              held[0].session.receive(ping(42));
               throw new Error('hook failed');
             },
           },
@@ -391,7 +391,8 @@ describe('reentering observers', () => {
       });
       const c = fx.character(1, 'Ann');
       const joined = fx.join(1, c.id);
-      session = joined.session;
+      held.push(joined);
+      const { session } = joined;
       session.receive(
         name === 'onMove' ? moveTo(150.25, 300, 0, 1) : frame({ type: 'RENAME', name: 'Anna' }),
       );
