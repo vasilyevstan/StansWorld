@@ -81,11 +81,12 @@ export function inspectKtx2(bytes: Uint8Array): { info: KtxInfo | null; findings
   if (width % 4 !== 0 || height % 4 !== 0) {
     findings.push(`is ${width}x${height}; both sides must be a multiple of 4`);
   }
-  if (container.faceCount !== 1 || container.layerCount > 1 || container.pixelDepth > 0) {
+  if (container.faceCount !== 1 || container.layerCount > 0 || container.pixelDepth > 0) {
     findings.push('must be a plain 2D texture (no cube, array or 3D data)');
   }
+  // ktx-parse stores as many levels as the header says (at least one), so the header is the count.
   const expected = Math.floor(Math.log2(Math.max(width, height))) + 1;
-  if (container.levelCount !== expected || container.levels.length !== expected) {
+  if (container.levelCount !== expected) {
     findings.push(
       `has ${container.levels.length} mip levels (header says ${container.levelCount}), ` +
         `expected the complete chain of ${expected}`,

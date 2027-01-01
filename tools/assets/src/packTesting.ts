@@ -36,7 +36,16 @@ export interface KtxOptions {
   transfer?: 'srgb' | 'linear';
   /** Stored mip levels; defaults to the complete chain. */
   levels?: number;
+  /** The level count the header states; 0 asks the loader to generate the chain. */
+  headerLevels?: number;
   vkFormat?: VKFormat;
+  /** Header and descriptor values that the gates judge, for files that break the contract. */
+  supercompression?: number;
+  colorModel?: number;
+  transferFunction?: number;
+  faces?: number;
+  layers?: number;
+  depth?: number;
   /** Changes the bytes without changing the structure, so two textures do not collide. */
   salt?: number;
 }
@@ -51,16 +60,22 @@ export function syntheticKtx2(options: KtxOptions = {}): Uint8Array {
   container.typeSize = 1;
   container.pixelWidth = width;
   container.pixelHeight = height;
-  container.levelCount = levels;
+  container.pixelDepth = options.depth ?? 0;
+  container.layerCount = options.layers ?? 0;
+  container.faceCount = options.faces ?? 1;
+  container.levelCount = options.headerLevels ?? levels;
   container.levels = Array.from({ length: levels }, (_, level) => ({
     levelData: new Uint8Array(16).fill(salt + level),
     uncompressedByteLength: model === 'uastc' ? 16 : 0,
   }));
   const descriptor = container.dataFormatDescriptor[0];
-  descriptor.colorModel = model === 'etc1s' ? KHR_DF_MODEL_ETC1S : KHR_DF_MODEL_UASTC;
-  descriptor.transferFunction = transfer === 'srgb' ? KHR_DF_TRANSFER_SRGB : KHR_DF_TRANSFER_LINEAR;
+  descriptor.colorModel =
+    options.colorModel ?? (model === 'etc1s' ? KHR_DF_MODEL_ETC1S : KHR_DF_MODEL_UASTC);
+  descriptor.transferFunction =
+    options.transferFunction ??
+    (transfer === 'srgb' ? KHR_DF_TRANSFER_SRGB : KHR_DF_TRANSFER_LINEAR);
   if (model === 'etc1s') {
-    container.supercompressionScheme = KHR_SUPERCOMPRESSION_BASISLZ;
+    container.supercompressionScheme = options.supercompression ?? KHR_SUPERCOMPRESSION_BASISLZ;
     container.globalData = {
       endpointCount: 1,
       selectorCount: 1,
@@ -77,7 +92,7 @@ export function syntheticKtx2(options: KtxOptions = {}): Uint8Array {
       extendedData: new Uint8Array(0),
     };
   } else {
-    container.supercompressionScheme = KHR_SUPERCOMPRESSION_NONE;
+    container.supercompressionScheme = options.supercompression ?? KHR_SUPERCOMPRESSION_NONE;
   }
   return write(container);
 }
