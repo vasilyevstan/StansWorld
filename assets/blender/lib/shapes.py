@@ -47,6 +47,7 @@ class Shape:
         self.tags = []
         self.uvs = []  # per face: one (u, v) per corner, in the unit square of its island
         self.labels = []  # per face: the island label
+        self.roots = []  # (i, j): the two vertex indices of each hair card's root edge
         self.islands = {}  # label -> {'mat', 'w', 'h'} in metres
         self._seen = {}
         self._centres = {}
@@ -92,6 +93,7 @@ class Shape:
         self.tags.extend(other.tags)
         self.uvs.extend(other.uvs)
         self.labels.extend(other.labels)
+        self.roots.extend((i + base, j + base) for i, j in other.roots)
         for label, isl in other.islands.items():
             self.islands.setdefault(label, isl)
         for line, n in other._seen.items():
@@ -327,6 +329,7 @@ def card(shape, p0, p1, width, bend, seg_v, mat, tag, share, front=(0, -1, 0)):
         c = p0 + (p1 - p0) * t + ax * bend * math.sin(math.pi * t * 0.5)
         rows.append((c - side * w, c + side * w))
     verts = np.array([r for pair in rows for r in pair])
+    shape.roots.append((shape.count, shape.count + 1))  # the t = 0 edge
     for k in range(seg_v):
         i0, i1 = 2 * k, 2 * k + 1
         j0, j1 = 2 * k + 2, 2 * k + 3

@@ -27,6 +27,8 @@ def cut_points(points, faces, z0):
 def footprint(points, faces, side=1):
     """(length along y, width along x, overall length along y) of one boot (the one with x of the given sign)."""
     pts = points[points[:, 0] * side > 0]
+    if len(pts) == 0:
+        return 0.0, 0.0, 0.0  # that boot is missing
     keep = [f for f in faces if all(points[i][0] * side > 0 for i in f)]
     cut = cut_points(points, keep, CUT_Z)
     if len(cut) < 3:
@@ -61,8 +63,30 @@ def _block(l, w, h, tip):
     return np.array(pts, float), faces
 
 
+def footprints(points, faces):
+    """Footprints of both boots: (left, right) for x > 0 and x < 0."""
+    return footprint(points, faces, 1), footprint(points, faces, -1)
+
+
+def check_pair(band, pair):
+    return check(f'{band} left boot', pair[0]) + check(f'{band} right boot', pair[1])
+
+
+def enforce_pair(band, pair):
+    fails = check_pair(band, pair)
+    assert not fails, fails
+
+
+def _mirrored(points, faces):
+    """Both boots: the fixture and its mirror image across x = 0."""
+    n = len(points)
+    mirror = points * np.array([-1.0, 1.0, 1.0])
+    return np.vstack([points, mirror]), list(faces) + [tuple(i + n for i in f) for f in faces]
+
+
 def negative_controls():
-    """A block passes; a cone-tipped boot (ends shrink to a point over half the length) and a narrow flipper fail."""
+    """A block passes; a cone-tipped boot (ends shrink to a point over half the length) and a narrow flipper fail;
+    so does a pair with one good boot and one flipper, and a pair with one boot removed."""
     block = _block(0.3, 0.13, 0.1, 1.0)
     enforce('control', footprint(*block))
     cone = []
@@ -74,4 +98,11 @@ def negative_controls():
             cone.append((0.1 + 0.5 * w * (sx + 1), 0.3 * t, rise + sz * 0.05))
     faces = [(k * 4 + i, k * 4 + (i + 1) % 4, (k + 1) * 4 + (i + 1) % 4, (k + 1) * 4 + i) for k in range(8) for i in range(4)]
     must_fail(enforce, 'control', footprint(np.array(cone, float), faces))
-    must_fail(enforce, 'control', footprint(*_block(0.3, 0.05, 0.1, 1.0)))
+    flipper = _block(0.3, 0.05, 0.1, 1.0)
+    must_fail(enforce, 'control', footprint(*flipper))
+    enforce_pair('control', footprints(*_mirrored(*block)))
+    bad_pts, bad_faces = flipper
+    mixed_pts = np.vstack([block[0], bad_pts * np.array([-1.0, 1.0, 1.0])])
+    mixed_faces = list(block[1]) + [tuple(i + len(block[0]) for i in f) for f in bad_faces]
+    must_fail(enforce_pair, 'control', footprints(mixed_pts, mixed_faces))  # the right boot is a flipper
+    must_fail(enforce_pair, 'control', footprints(*block))  # the right boot is missing

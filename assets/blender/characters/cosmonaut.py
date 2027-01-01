@@ -204,6 +204,7 @@ LEGACY_HAIRCAP = False  # True rebuilds the 1b471ef lod1/lod2 hair cap (facets i
 LEGACY_BOOT = False  # True rebuilds the 1b471ef lod2 boot (pointed cone ends): the boot gate's negative control
 LEGACY_DECALS = False  # True puts the flag and patches back under the pack straps (1b471ef): the decal gate's control
 LEGACY_CARDS = False  # True leaves the strand cards where 1b471ef put them (up to 9 mm off the hair shell): the card gate's control
+LEGACY_ROOTS = False  # True anchors each card by its vertex nearest the shell (1a1d71c: root edge up to 14.7 mm off): the card gate's control
 
 
 def roll_blocks(shape, first, origin, axis, s, degrees=None):
@@ -1124,58 +1125,71 @@ def body_visibility_report(bands=('lod1', 'lod2')):
 
 
 def hair_cover_report(bands=ALL_BANDS):
-    """No head skin visible through the hair from behind; the 1b471ef lod1/lod2 hair cap must fail the same test."""
+    """No head skin visible through the hair from behind (region clipped at the planes, whole head skin as occluder);
+    the bare head must have a region; the 1b471ef lod1/lod2 hair cap must fail the same test."""
     from lib import hair_cover_gate as hc
     from lib import body_gate as bg
     global LEGACY_HAIRCAP
     hc.negative_controls()
     z_min = float(HEAD_C[2]) - 0.07  # above the scalloped nape hairline, where bare skin is legitimate
 
-    def count(band):
+    def measure(band):
         parts = build_parts(band, [n for n in NODES if n not in ('hair_03_short_cropped', 'headwear_01_cosmonaut_dome')])
         body = parts['body']
-        head = [f for f, t in zip(body.main.faces, body.main.tags)
-                if t == 'head' and body.main.points()[list(f)][:, 1].mean() > hc.BACK_Y]
-        cover = [bg.fan(s.points(), s.faces) for n, o in parts.items() if n != 'body' for s in [o.main, *o.det.values()]]
-        return hc.skin_pixels(bg.fan(body.main.points(), head), np.vstack(cover), z_min)
+        is_head = [t == 'head' for t in body.main.tags]
+        head = [f for f, h in zip(body.main.faces, is_head) if h]
+        rest = [f for f, h in zip(body.main.faces, is_head) if not h]
+        cover = [bg.fan(body.main.points(), rest)]
+        cover += [bg.fan(s.points(), s.faces) for n, o in parts.items() if n != 'body' for s in [o.main, *o.det.values()]]
+        return hc.measure(bg.fan(body.main.points(), head), np.vstack(cover), z_min)
 
     for band in bands:
-        n = count(band)
-        print('HAIR_COVER', band, f'head_skin_pixels_from_behind={n}', 'ok' if n <= hc.MAX_PIXELS else 'FAIL')
-        hc.enforce(band, n)
+        visible, bare = measure(band)
+        fails = hc.check(band, visible, bare)
+        print('HAIR_COVER', band, 'visible_px(180/140/220)=' + '/'.join(map(str, visible)), 'region_px_bare=' + '/'.join(map(str, bare)), 'ok' if not fails else 'FAIL')
+        hc.enforce(band, visible, bare)
     for band in bands:
         if band in ('lod1', 'lod2'):
             LEGACY_HAIRCAP = True
             try:
-                old = count(band)
+                old, bare = measure(band)
             finally:
                 LEGACY_HAIRCAP = False
-            print('HAIR_COVER_CONTROL 1b471ef', band, f'head_skin_pixels_from_behind={old}', 'FAILS' if old > hc.MAX_PIXELS else 'PASSES')
-            assert old > hc.MAX_PIXELS, f'the 1b471ef hair cap passes the hair cover gate at {band}'
+            print('HAIR_COVER_CONTROL 1b471ef', band, 'visible_px(180/140/220)=' + '/'.join(map(str, old)), 'FAILS' if hc.check(band, old, bare) else 'PASSES')
+            assert hc.check(band, old, bare), f'the 1b471ef hair cap passes the hair cover gate at {band}'
 
 
 def card_report(bands=('lodH', 'lod0')):
-    """Every strand card is rooted on the hair shell within 4 mm; the 1b471ef cards (up to 9 mm off) must fail."""
+    """The root edge of every strand card lies on the hair shell within 4 mm; the 1a1d71c cards (nearest vertex anchored,
+    13-15 mm) and the 1b471ef cards (up to 9 mm by the nearest vertex) must fail the same test."""
     from lib import card_gate as cg
-    global LEGACY_CARDS
+    global LEGACY_CARDS, LEGACY_ROOTS
     cg.negative_controls()
 
-    def worst(band):
+    def roots(band):
         h = build_parts(band, ['hair_03_short'])['hair_03_short']
-        return max(max(cg.root_distances(s.points(), s.faces, h.main.points(), h.main.faces)) for s in h.det.values())
+        out, cards = [], 0
+        for s in h.det.values():
+            out += cg.root_distances(s.points(), s.roots, h.main.points(), h.main.faces)
+            cards += len(cg.components(len(s.points()), s.faces))
+        return out, cards
+
+    def line(tag, band, d, cards):
+        return f'{tag} {band} cards={cards} max_root_mm={max(d) * 1000:.2f} over_4mm={sum(1 for x in d if x > cg.MAX_ROOT)}'
 
     for band in bands:
-        w = worst(band)
-        print('CARD_ROOT', band, f'max_root_mm={w * 1000:.1f}', 'ok' if w <= cg.MAX_ROOT else 'FAIL')
-        cg.enforce(band, [w])
-    LEGACY_CARDS = True
-    try:
-        for band in bands:
-            old = worst(band)
-            print('CARD_ROOT_CONTROL 1b471ef', band, f'max_root_mm={old * 1000:.1f}', 'FAILS' if old > cg.MAX_ROOT else 'PASSES')
-            assert old > cg.MAX_ROOT, f'the 1b471ef cards pass the card gate at {band}'
-    finally:
-        LEGACY_CARDS = False
+        d, cards = roots(band)
+        print(line('CARD_ROOT', band, d, cards), 'ok' if not cg.check(band, d, cards) else 'FAIL')
+        cg.enforce(band, d, cards)
+    for flag, tag in (('LEGACY_ROOTS', '1a1d71c'), ('LEGACY_CARDS', '1b471ef')):
+        globals()[flag] = True
+        try:
+            for band in bands:
+                d, cards = roots(band)
+                print(line(f'CARD_ROOT_CONTROL {tag}', band, d, cards), 'FAILS' if cg.check(band, d, cards) else 'PASSES')
+                assert cg.check(band, d, cards), f'the {tag} cards pass the card gate at {band}'
+        finally:
+            globals()[flag] = False
 
 
 def decal_report(bands=('lodH', 'lod0')):
@@ -1191,19 +1205,19 @@ def decal_report(bands=('lodH', 'lod0')):
         top = parts['top_01_cosmonaut_suit']
         decal = top.det['patches']
         cover = [bg.fan(s.points(), s.faces) for n, o in parts.items() for s in [o.main, *[d for k, d in o.det.items() if not (n == top_node and k == 'patches')]]]
-        return dg.visible_fraction(bg.fan(decal.points(), decal.faces), np.vstack(cover))
+        return dg.fractions(decal.points(), decal.faces, np.vstack(cover))
 
     top_node = 'top_01_cosmonaut_suit'
     for band in bands:
         f = fraction(band)
-        print('DECAL_GATE', band, f'visible_from_front={f:.3f}', 'ok' if f >= dg.MIN_VISIBLE else 'FAIL')
+        print('DECAL_GATE', band, 'visible_from_front(flag,patch)=' + '/'.join(f'{v:.3f}' for v in f), 'ok' if not dg.check(band, f) else 'FAIL')
         dg.enforce(band, f)
     LEGACY_DECALS = True
     try:
         for band in bands:
             old = fraction(band)
-            print('DECAL_GATE_CONTROL 1b471ef', band, f'visible_from_front={old:.3f}', 'FAILS' if old < dg.MIN_VISIBLE else 'PASSES')
-            assert old < dg.MIN_VISIBLE, f'the 1b471ef decal placement passes the decal gate at {band}'
+            print('DECAL_GATE_CONTROL 1b471ef', band, 'visible_from_front=' + '/'.join(f'{v:.3f}' for v in old), 'FAILS' if dg.check(band, old) else 'PASSES')
+            assert dg.check(band, old), f'the 1b471ef decal placement passes the decal gate at {band}'
     finally:
         LEGACY_DECALS = False
 
@@ -1217,19 +1231,22 @@ def boot_report(bands=('lod1', 'lod2')):
 
     def fp(band):
         boots = build_parts(band, ['shoes_01_cosmonaut_boots'])['shoes_01_cosmonaut_boots'].main
-        return bt.footprint(boots.points(), boots.faces)
+        return bt.footprints(boots.points(), boots.faces)
+
+    def text(pair):
+        return ' | '.join(f'{f[0] * 1000:.0f}mm x {f[1] * 1000:.0f}mm of {f[2] * 1000:.0f}mm' for f in pair)
 
     for band in bands:
         f = fp(band)
-        print('BOOT_GATE', band, f'footprint={f[0] * 1000:.0f}mm x {f[1] * 1000:.0f}mm of {f[2] * 1000:.0f}mm', 'ok' if not bt.check(band, f) else 'FAIL')
-        bt.enforce(band, f)
+        print('BOOT_GATE', band, f'footprint(left | right)={text(f)}', 'ok' if not bt.check_pair(band, f) else 'FAIL')
+        bt.enforce_pair(band, f)
     LEGACY_BOOT = True
     try:
         old = fp('lod2')
     finally:
         LEGACY_BOOT = False
-    print('BOOT_GATE_CONTROL 1b471ef lod2', f'footprint={old[0] * 1000:.0f}mm x {old[1] * 1000:.0f}mm of {old[2] * 1000:.0f}mm', 'FAILS' if bt.check('lod2', old) else 'PASSES')
-    assert bt.check('lod2', old), 'the 1b471ef lod2 boot passes the boot gate'
+    print('BOOT_GATE_CONTROL 1b471ef lod2', f'footprint(left | right)={text(old)}', 'FAILS' if bt.check_pair('lod2', old) else 'PASSES')
+    assert bt.check_pair('lod2', old), 'the 1b471ef lod2 boot passes the boot gate'
 
 
 def hair_gate_report(bands=('lodH', 'lod0')):
