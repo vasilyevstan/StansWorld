@@ -21,6 +21,7 @@ interface Entry {
   session: Session | undefined;
   framesReceived: number;
   closing: boolean;
+  dropped: boolean;
 }
 
 export interface NetOptions {
@@ -69,6 +70,8 @@ export function attachNet(options: NetOptions): Net {
   };
 
   const drop = (entry: Entry): void => {
+    if (entry.dropped) return;
+    entry.dropped = true;
     guard('disconnect', () => entry.session?.disconnected());
   };
 
@@ -76,6 +79,13 @@ export function attachNet(options: NetOptions): Net {
     entry.closing = true;
     entry.ws.terminate();
     drop(entry);
+  };
+
+  // A client that does not answer the close handshake is cut after a short while.
+  const armFallback = (entry: Entry): void => {
+    const fallback = setTimeout(() => entry.ws.terminate(), CLOSE_GRACE_MS);
+    fallback.unref();
+    entry.ws.once('close', () => clearTimeout(fallback));
   };
 
   const flush = (entry: Entry): void => {
@@ -97,6 +107,7 @@ export function attachNet(options: NetOptions): Net {
       session: undefined,
       framesReceived: 0,
       closing: false,
+      dropped: false,
     };
     sockets.add(entry);
     const sink: Sink = {
@@ -105,8 +116,13 @@ export function attachNet(options: NetOptions): Net {
         if (entry.closing) return;
         entry.closing = true;
         if (ws.readyState !== WebSocket.OPEN) return;
-        for (const frame of entry.outbound.drainForClose()) ws.send(frame, { binary: true });
-        ws.close(1000);
+        try {
+          for (const frame of entry.outbound.drainForClose()) ws.send(frame, { binary: true });
+          ws.close(1000);
+        } catch (error) {
+          log(`net: a farewell failed: ${error instanceof Error ? error.message : String(error)}`);
+          ws.terminate();
+        }
       },
     };
     ws.on('message', (data: RawData, isBinary: boolean) => {
@@ -135,9 +151,24 @@ export function attachNet(options: NetOptions): Net {
     });
     ws.on('error', (error) => {
       log(`net: socket error: ${error.message}`);
+      if (ws.readyState === WebSocket.CLOSING) {
+        // ws has queued its own close frame (1009 for an oversize frame): let it be written.
+        entry.closing = true;
+        drop(entry);
+        armFallback(entry);
+        return;
+      }
       cut(entry);
     });
-    entry.session = room.connect(playerId, sink);
+    try {
+      entry.session = room.connect(playerId, sink);
+    } catch (error) {
+      log(`net: room.connect failed: ${error instanceof Error ? error.message : String(error)}`);
+      entry.closing = true;
+      sockets.delete(entry);
+      ws.close(1011);
+      armFallback(entry);
+    }
   };
 
   const refuse = (socket: Duplex, status: number, text: string): void => {
@@ -151,7 +182,14 @@ export function attachNet(options: NetOptions): Net {
     if (!isOriginAllowed(req.headers.origin, origins)) return refuse(socket, 403, 'Forbidden');
     const token = readIdentityToken(req.headers.cookie);
     const playerId = token === undefined ? undefined : hashToken(token);
-    if (!playerId || !store.getPlayer(playerId)) return refuse(socket, 401, 'Unauthorized');
+    let known: boolean;
+    try {
+      known = playerId !== undefined && store.getPlayer(playerId) !== undefined;
+    } catch (error) {
+      log(`net: player lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(socket, 500, 'Internal Server Error');
+    }
+    if (!playerId || !known) return refuse(socket, 401, 'Unauthorized');
     wss.handleUpgrade(req, socket, head, (ws) => accept(ws, playerId));
   });
 
@@ -192,10 +230,7 @@ export function attachNet(options: NetOptions): Net {
             new Promise<void>((resolve) => {
               if (entry.ws.readyState === WebSocket.CLOSED) return resolve();
               entry.ws.once('close', () => resolve());
-              // A client that does not answer the close handshake is cut after a short while.
-              const fallback = setTimeout(() => entry.ws.terminate(), CLOSE_GRACE_MS);
-              fallback.unref();
-              entry.ws.once('close', () => clearTimeout(fallback));
+              armFallback(entry);
               if (entry.ws.readyState === WebSocket.OPEN) {
                 entry.closing = true;
                 entry.ws.close(1001);

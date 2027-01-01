@@ -162,7 +162,11 @@ function changed(deps: ApiDeps, id: number): void {
   try {
     deps.onCharacterChanged?.(id);
   } catch (error) {
-    deps.log(`api: onCharacterChanged(${id}) failed: ${String(error)}`);
+    try {
+      deps.log(`api: onCharacterChanged(${id}) failed: ${String(error)}`);
+    } catch {
+      // the diagnostic is best effort: the write is already committed
+    }
   }
 }
 

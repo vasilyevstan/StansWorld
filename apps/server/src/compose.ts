@@ -89,11 +89,18 @@ export function compose(options: ComposeOptions): Composed {
   const shutdown = async (): Promise<void> => {
     purge.stop();
     net.stop();
-    room.shutdown();
-    await net.closeAll();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    store.close();
+    try {
+      room.shutdown();
+    } finally {
+      // Whatever happened to the save, the sockets, the HTTP server and the store are released.
+      try {
+        await net.closeAll();
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      } finally {
+        store.close();
+      }
+    }
   };
   return {
     server,
