@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   encodeClientFrame,
   encodeServerFrame,
+  decodeServerFrame,
   encodeServerMessage,
   type ClientMessage,
   type ServerMessage,
@@ -183,5 +184,18 @@ describe('the encoder writes the same bytes as before', () => {
     expect(ok).toBeGreaterThan(12_000);
     expect(bad).toBeGreaterThan(1_000);
     expect(hash.digest('hex')).toBe(GOLDEN);
+  });
+
+  it('a frame far past the first buffer, of names and looks written as raw bytes, round-trips', () => {
+    const messages: ServerMessage[] = Array.from({ length: 90 }, (_, i) => ({
+      type: 'PROFILE',
+      id: i,
+      revision: i + 1,
+      name: `Name${i}`,
+      appearance: Uint8Array.from({ length: 24 }, (_, k) => (i + k) & 0xff),
+    }));
+    const bytes = encodeServerFrame(messages);
+    expect(bytes.length).toBeGreaterThan(3000);
+    expect(decodeServerFrame(bytes)).toEqual(messages);
   });
 });
