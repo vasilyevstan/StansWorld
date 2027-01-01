@@ -194,3 +194,11 @@ export function leaks(room: Room): string | undefined {
   }
   return found.length > 0 ? found.join(', ') : undefined;
 }
+
+// The oracle for "no stale work": after an outermost public call (returned or thrown) nothing may
+// wait in the queue. Throws a message naming the count, so a harness reports it as a violation.
+export function expectQuiet(room: Room): void {
+  if (room.pendingOperations !== 0) {
+    throw new Error(`${room.pendingOperations} operations are still queued after the call`);
+  }
+}

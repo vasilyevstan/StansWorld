@@ -11,7 +11,9 @@ import type { Session, Sink } from './session';
 // and must hold no stale queued work (the registry and session states do not change when the
 // recovery call runs). This is a liveness and accounting check, NOT a semantic oracle: a mutant
 // that changes what an operation means (for example M3) still passes it; the deterministic tests
-// kill those.
+// kill those. Thrown values are sometimes hostile (their text conversion re-enters the room or
+// throws), and `pendingOperations` must be zero after every call. Snapshot comparisons are skipped
+// when a dead handle is still pending; the count is printed.
 
 const SEEDS = 500;
 const STEPS = 30;
@@ -36,6 +38,10 @@ interface Item {
   player: number;
 }
 
+// Steps whose before/after snapshot comparison was skipped because a dead handle was still pending.
+let steps = 0;
+let skipped = 0;
+
 function runSeed(seed: number): void {
   const rng = mulberry32(0x5a17c0de ^ seed);
   const int = (n: number): number => Math.floor(rng() * n);
@@ -47,6 +53,21 @@ function runSeed(seed: number): void {
   let probes = 0;
   // Set once the helpers exist: the logger re-enters like a sink callback.
   let onLog: () => void = () => {};
+  let action: () => void = () => {};
+
+  // A thrown value whose conversion to text is user code: it re-enters the room or throws.
+  const hostile = (): unknown => {
+    const reenter = chance(0.5);
+    return {
+      [Symbol.toPrimitive]: () => {
+        if (!chaos || callbacks >= CALLBACK_BOUND) return 'hostile';
+        callbacks += 1;
+        if (!reenter) throw new Error('the printer failed');
+        for (let n = 1 + int(2); n > 0; n--) action();
+        return 'hostile';
+      },
+    };
+  };
 
   const f = makeFixture({
     room: {
@@ -56,9 +77,21 @@ function runSeed(seed: number): void {
           if (ids.includes(PROBE_ID)) probes += 1;
         },
         onMove: () => {
-          if (chaos && items.length > 0 && chance(0.2)) {
-            items[int(items.length)].session.queue({ type: 'PONG', t: 2 ** 40, serverTime: 1 });
+          if (!chaos || items.length === 0) return;
+          const victim = items[int(items.length)].session;
+          if (chance(0.2)) victim.queue({ type: 'PONG', t: 2 ** 40, serverTime: 1 });
+          // An encoder fault whose own text is produced by a hostile printer.
+          if (chance(0.15)) {
+            const value = hostile();
+            victim.queue({
+              type: 'PONG',
+              serverTime: 1,
+              get t(): number {
+                throw value;
+              },
+            } as never);
           }
+          if (chance(0.1)) throw hostile();
         },
       },
     },
@@ -89,7 +122,7 @@ function runSeed(seed: number): void {
       item.session.receive(choices[int(choices.length)]);
     };
 
-    const action = (): void => {
+    action = (): void => {
       const pick = (): Item | undefined => items[int(items.length)];
       try {
         switch (int(6)) {
@@ -129,7 +162,7 @@ function runSeed(seed: number): void {
           // refused
         }
       }
-      if (chance(0.08)) throw new Error('chaos');
+      if (chance(0.08)) throw chance(0.5) ? new Error('chaos') : hostile();
     };
 
     class ChaosSink implements Sink {
@@ -206,6 +239,9 @@ function runSeed(seed: number): void {
       f.clock.forceWall(undefined);
       f.clock.forceMonotonic(undefined);
 
+      // The oracle for a "fourth state": the call that just ended (returned or thrown) left nothing
+      // queued, before the recovery call could run it.
+      expect(f.room.pendingOperations, `step ${step}: work left in the queue`).toBe(0);
       const before = probes;
       // A session still pending (a dead handle left by the settle bound) is closed by this very
       // flush, so the snapshot only has to hold for everything else.
@@ -213,8 +249,11 @@ function runSeed(seed: number): void {
       const snap = snapshot();
       f.room.forget([PROBE_ID]);
       expect(probes, `step ${step}: the room is not live (forget did not run)`).toBe(before + 1);
+      steps += 1;
+      if (!settled) skipped += 1;
       if (settled)
         expect(snapshot(), `step ${step}: stale work ran in the recovery call`).toBe(snap);
+      expect(f.room.pendingOperations, `step ${step}: the recovery call left work`).toBe(0);
       expect(callbacks, `step ${step}: callbacks`).toBeLessThan(CALLBACK_BOUND);
       for (const sink of sinks)
         expect(sink.closed, `step ${step}: a sink closed twice`).toBeLessThan(2);
@@ -252,6 +291,7 @@ describe('R6-6 re-entrancy fuzz', () => {
         failures.push(`seed ${seed}: ${(error as Error).message.split('\n')[0]}`);
       }
     }
+    console.log(`fuzz: ${skipped} of ${steps} snapshot comparisons skipped`);
     expect(failures).toEqual([]);
   }, 600_000);
 });

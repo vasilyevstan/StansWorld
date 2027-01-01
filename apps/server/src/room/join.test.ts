@@ -210,7 +210,7 @@ describe('takeover and RESUME', () => {
     expect(w.spawnZ).toBe(19200);
     expect(fx.store.getCharacter(c.id)!.lastActiveAt).toBe(lastActive);
     // Activity was not reset: 120 s after the MOVE (not after the takeover) it sleeps.
-    const base = fx.room.mono();
+    const base = fx.clock.monotonic();
     fx.clock.advance(120_000 - 14_999 - 1);
     fx.room.advance(base + 120_000 - 14_999 - 1);
     expect(fx.room.awakeCount).toBe(1);
