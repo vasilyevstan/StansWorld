@@ -112,7 +112,6 @@ const environment = (): BuildEnvironment => ({
 beforeAll(async () => {
   TARGETS[target.name] = target;
   await mkdir(path.join(sandbox.repo, 'assets/blender'), { recursive: true });
-  await writeFile(path.join(sandbox.repo, target.rig), JSON.stringify(testContract));
   // Not prettier's default indentation, so a rig written with the defaults is told apart.
   await writeFile(path.join(sandbox.repo, '.prettierrc.json'), '{ "tabWidth": 4 }');
   await writeFile(sandbox.blender, FAKE_BLENDER);
@@ -126,6 +125,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await mkdir(sandbox.scratch, { recursive: true });
+  await writeFile(path.join(sandbox.repo, target.rig), JSON.stringify(testContract));
   await rm(sandbox.runtime, { recursive: true, force: true });
   await rm(sandbox.counter, { force: true });
   await rm(`${sandbox.counter}.args`, { force: true });
