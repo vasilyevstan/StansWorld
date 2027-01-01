@@ -9,6 +9,7 @@ import {
   NAME_WIRE_MAX_BYTES,
   NAME_WIRE_MIN_BYTES,
   PROFILE_REQ_MAX,
+  RENAME_MIN_BYTES,
   REJECT_REASON_MAX,
   RESERVED_OPCODE_MIN,
   SERVER_FRAME_MAX_BYTES,
@@ -200,9 +201,12 @@ class Writer {
     this.raw(code);
   }
 
-  name(name: string): void {
+  name(name: string, minBytes: number): void {
+    if (/[\ud800-\udfff]/u.test(name)) {
+      throw new ProtocolError('bad_utf8', 'name has an unpaired surrogate');
+    }
     const data = utf8Encoder.encode(name);
-    if (data.length < NAME_WIRE_MIN_BYTES || data.length > NAME_WIRE_MAX_BYTES) {
+    if (data.length < minBytes || data.length > NAME_WIRE_MAX_BYTES) {
       throw new ProtocolError('bad_length', `name is ${data.length} bytes`);
     }
     this.bytes.push(data.length);
@@ -297,7 +301,8 @@ class Reader {
 
   take(n: number): Uint8Array {
     this.need(n);
-    const out = this.data.slice(this.pos, this.pos + n);
+    // A copy, not a view: a Buffer's slice and subarray alias the input frame.
+    const out = Uint8Array.from(this.data.subarray(this.pos, this.pos + n));
     this.pos += n;
     return out;
   }
@@ -310,9 +315,9 @@ class Reader {
     return code;
   }
 
-  name(): string {
+  name(minBytes: number): string {
     const length = this.u8();
-    if (length < NAME_WIRE_MIN_BYTES || length > NAME_WIRE_MAX_BYTES) {
+    if (length < minBytes || length > NAME_WIRE_MAX_BYTES) {
       throw new ProtocolError('bad_length', `name length ${length}`);
     }
     const data = this.take(length);
@@ -346,7 +351,7 @@ function encodeClient(w: Writer, m: ClientMessage): void {
       w.appearance(m.code);
       break;
     case 'RENAME':
-      w.name(m.name);
+      w.name(m.name, RENAME_MIN_BYTES);
       break;
     case 'PROFILE_REQ':
       if (m.ids.length > PROFILE_REQ_MAX) {
@@ -433,7 +438,7 @@ function encodeServer(w: Writer, m: ServerMessage): void {
     case 'PROFILE':
       w.varint(m.id, 'id');
       w.varint(m.revision, 'revision');
-      w.name(m.name);
+      w.name(m.name, NAME_WIRE_MIN_BYTES);
       w.appearance(m.appearance);
       break;
     case 'CORRECT':
@@ -486,7 +491,7 @@ function readClient(r: Reader): ClientMessage {
     case CLIENT_OPCODES.APPEARANCE:
       return { type: 'APPEARANCE', code: r.appearance() };
     case CLIENT_OPCODES.RENAME:
-      return { type: 'RENAME', name: r.name() };
+      return { type: 'RENAME', name: r.name(RENAME_MIN_BYTES) };
     case CLIENT_OPCODES.PROFILE_REQ: {
       const count = r.u8();
       if (count > PROFILE_REQ_MAX) {
@@ -572,7 +577,7 @@ function readServer(r: Reader): ServerMessage {
         type: 'PROFILE',
         id: r.varint(),
         revision: r.varint(),
-        name: r.name(),
+        name: r.name(NAME_WIRE_MIN_BYTES),
         appearance: r.appearance(),
       };
     case SERVER_OPCODES.CORRECT:
@@ -594,6 +599,7 @@ function encodeAll<T>(
   maxBytes: number,
 ): Uint8Array {
   const w = new Writer();
+  if (messages.length === 0) throw new ProtocolError('empty_frame', 'frame has no messages');
   for (const m of messages) encode(w, m);
   if (w.bytes.length > maxBytes) {
     throw new ProtocolError('frame_too_large', `frame is ${w.bytes.length} bytes, max ${maxBytes}`);

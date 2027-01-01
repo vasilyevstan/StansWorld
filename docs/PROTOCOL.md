@@ -40,8 +40,12 @@ The canonical form is the only form the encoder writes.
 **Fixed fields.** x and z are u16 (1/64 m steps), heading is u8, `epoch` and `server time` are u48
 (a JS number; below 2^53), `seed`, `worldHash` and `t` are u32. The `state` byte has the motion in
 bits 0 to 2 (0 idle, 1 walk, 2 run, 3 wade, 4 jump, 5 fall, 6 lie) and bits 3 to 7 reserved:
-any set bit, or motion 7, is rejected. Names travel as `length u8` plus UTF-8, 2 to 32 bytes,
-decoded with a fatal UTF-8 decoder. The appearance code is 24 raw bytes whose reserved bytes 19
+any set bit, or motion 7, is rejected. Names travel as `length u8` plus UTF-8, at most 32 bytes
+(PROFILE 2 to 32; a complete RENAME of 0 to 32 bytes decodes, because the 2-code-point minimum
+belongs to the shared name validator and is answered with REJECT(name)), decoded with a fatal
+UTF-8 decoder; encoders also refuse ill-formed UTF-16 and empty frames. Decoded appearance codes
+are copies, never views of the input frame. The appearance code is 24 raw bytes whose reserved
+bytes 19
 to 23 must be zero (the catalogue rules live in `packages/characters`).
 
 ### Opcodes
@@ -81,7 +85,7 @@ version byte through unchecked: a mismatch is answered with BYE(version), not a 
 | ACTIVE      | 1   | 1    | -                                                                                                    |
 | SLEEP (C)   | 1   | 1    | -                                                                                                    |
 | APPEARANCE  | 25  | 25   | code 24 B                                                                                            |
-| RENAME      | 4   | 34   | length u8, UTF-8 2 to 32 B                                                                           |
+| RENAME      | 2   | 34   | length u8, UTF-8 0 to 32 B (the name validator enforces 2 code points)                               |
 | PROFILE_REQ | 2   | 194  | count u8 (at most 48), count ids: `2 + n` to `2 + 4n`                                                |
 | PING        | 5   | 5    | t u32                                                                                                |
 | WELCOME     | 29  | 29   | version, slot, epoch u48, time u48, seed u32, hash u32, spawn x z heading, tick rate                 |
@@ -102,8 +106,12 @@ version byte through unchecked: a mismatch is answered with BYE(version), not a 
 
 ### Helpers
 
-- `unwrapTick(previousUnwrapped, tickByte)`: the UPDATE `tick` is the 100 ms server tick modulo
-  256; the result is the unwrapped value nearest the previous one (seed it with the first stamp).
+- `serverTick(serverTimeMs)`: `floor(serverTimeMs / 100)`, the current tick from the WELCOME or
+  PONG synchronised clock.
+- `unwrapTick(referenceTick, tickByte)`: the UPDATE `tick` is the server tick modulo 256. The
+  reference is the current synchronised server tick, never the previous stamp, so a late join or
+  an idle gap over 12.8 s still resolves. The result is the value congruent to the stamp nearest
+  the reference; an exact half turn (distance 128) resolves forward.
 - `wireBytes(direction, payloadLength)`: payload plus WebSocket framing for the bandwidth gates.
   Server frames add 2 bytes, or 4 from 126 bytes; client frames add the 4-byte mask (6 bytes) and,
   like any WebSocket frame, the same 2 extended-length bytes from 126 bytes (8). Payloads are 0 to

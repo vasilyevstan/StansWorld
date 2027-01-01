@@ -206,6 +206,7 @@ describe('size table (payload bytes including the opcode)', () => {
     expect(size({ type: 'MOVE', x: 0, z: 0, heading: 0, state: 0 })).toBe(7);
     for (const type of ['HEARTBEAT', 'ACTIVE', 'SLEEP'] as const) expect(size({ type })).toBe(1);
     expect(size({ type: 'APPEARANCE', code: appearance() })).toBe(25);
+    expect(size({ type: 'RENAME', name: '' })).toBe(2);
     expect(size({ type: 'RENAME', name: 'ab' })).toBe(4);
     expect(size({ type: 'RENAME', name: 'a'.repeat(32) })).toBe(34);
     expect(size({ type: 'PING', t: 1 })).toBe(5);
@@ -426,16 +427,31 @@ describe('strict decoding', () => {
     );
   });
 
-  it('limits RENAME and PROFILE names to 2 to 32 bytes of valid UTF-8', () => {
+  it('limits names to 32 bytes of valid UTF-8; RENAME takes 0 to 32, PROFILE 2 to 32', () => {
     expect(code(() => decodeClientMessage(bytes(8, 33, ...new Array(33).fill(97))))).toBe(
       'bad_length',
     );
-    expect(code(() => decodeClientMessage(bytes(8, 1, 97)))).toBe('bad_length');
-    expect(code(() => decodeClientMessage(bytes(8, 0)))).toBe('bad_length');
+    expect(decodeClientMessage(bytes(8, 1, 97))).toEqual({ type: 'RENAME', name: 'a' });
+    expect(decodeClientMessage(bytes(8, 0))).toEqual({ type: 'RENAME', name: '' });
+    expect(encodeClientMessage({ type: 'RENAME', name: '' })).toEqual(bytes(8, 0));
+    expect(code(() => decodeClientMessage(bytes(8, 1)))).toBe('truncated');
+    expect(code(() => decodeServerMessage(bytes(9, 1, 1, 1, 97, ...new Uint8Array(24))))).toBe(
+      'bad_length',
+    );
     expect(code(() => encodeClientMessage({ type: 'RENAME', name: 'a'.repeat(33) }))).toBe(
       'bad_length',
     );
-    expect(code(() => encodeClientMessage({ type: 'RENAME', name: 'a' }))).toBe('bad_length');
+    expect(
+      code(() =>
+        encodeServerMessage({
+          type: 'PROFILE',
+          id: 1,
+          revision: 1,
+          name: 'a',
+          appearance: appearance(),
+        }),
+      ),
+    ).toBe('bad_length');
     for (const bad of [
       [0xff, 0xfe],
       [0xc0, 0xaf],
@@ -452,6 +468,30 @@ describe('strict decoding', () => {
       type: 'RENAME',
       name: '\ufeffa',
     });
+  });
+
+  it('never aliases a Buffer input frame in decoded appearance bytes', () => {
+    const appearanceFrame = Buffer.from([7, ...appearance()]);
+    const decoded = decodeClientMessage(appearanceFrame);
+    if (decoded.type !== 'APPEARANCE') throw new Error('wrong type');
+    decoded.code.fill(0xee);
+    expect([...appearanceFrame.subarray(1)]).toEqual([...appearance()]);
+
+    const profileFrame = Buffer.from([9, 1, 1, 2, 97, 98, ...appearance()]);
+    const profile = decodeServerMessage(profileFrame);
+    if (profile.type !== 'PROFILE') throw new Error('wrong type');
+    profile.appearance.fill(0xee);
+    expect([...profileFrame.subarray(6)]).toEqual([...appearance()]);
+    const frame = decodeClientFrame(Buffer.from([7, ...appearance()]));
+    expect(frame).toHaveLength(1);
+  });
+
+  it('rejects empty frame inputs and ill-formed UTF-16 names when encoding', () => {
+    expect(code(() => encodeClientFrame([]))).toBe('empty_frame');
+    expect(code(() => encodeServerFrame([]))).toBe('empty_frame');
+    expect(code(() => encodeClientMessage({ type: 'RENAME', name: '\uD800x' }))).toBe('bad_utf8');
+    expect(code(() => encodeClientMessage({ type: 'RENAME', name: 'x\uDC00' }))).toBe('bad_utf8');
+    expect(encodeClientMessage({ type: 'RENAME', name: '\u{1F600}' })).toHaveLength(6);
   });
 
   it('requires appearance reserved bytes 19 to 23 to be zero and exactly 24 bytes', () => {

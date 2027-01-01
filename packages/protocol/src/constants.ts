@@ -10,8 +10,11 @@ export const SERVER_FRAME_MAX_BYTES = 0xffff;
 export const APPEARANCE_BYTES = 24;
 export const APPEARANCE_RESERVED_FROM = 19;
 
+// PROFILE names are at least 2 bytes; a RENAME may be any complete 0 to 32 bytes, because the
+// 2-code-point minimum belongs to the shared name validator (answered with REJECT(name)).
 export const NAME_WIRE_MIN_BYTES = 2;
 export const NAME_WIRE_MAX_BYTES = 32;
+export const RENAME_MIN_BYTES = 0;
 export const RENAME_MAX_BYTES = NAME_WIRE_MAX_BYTES;
 
 // Sleepers listed per AOI cell, hard for everyone.

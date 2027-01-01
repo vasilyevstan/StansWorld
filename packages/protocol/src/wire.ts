@@ -2,21 +2,21 @@ import { SERVER_FRAME_MAX_BYTES, TICK_MS } from './constants';
 
 export type Direction = 'client' | 'server';
 
-// The UPDATE tick stamp is the server tick number modulo 256. Returns the unwrapped value nearest
-// to the previous unwrapped one, so small reordering or repeats resolve backwards and a wrap
-// resolves forwards. Seed it with the first stamp seen.
-export function unwrapTick(previousUnwrapped: number, tickByte: number): number {
+// The current server tick from the synchronised server clock (WELCOME or PONG server time).
+export function serverTick(serverTimeMs: number): number {
+  return Math.floor(serverTimeMs / TICK_MS);
+}
+
+// The UPDATE tick stamp is the server tick number modulo 256. The reference must be the current
+// synchronised server tick (`serverTick(...)`), never the previous stamp, so a late join or an
+// idle gap longer than 12.8 s still resolves correctly. Returns the value congruent to the stamp
+// modulo 256 nearest the reference; an exact half turn (distance 128) resolves forward.
+export function unwrapTick(referenceTick: number, tickByte: number): number {
   if (!Number.isInteger(tickByte) || tickByte < 0 || tickByte > 0xff) {
     throw new RangeError('tickByte must be a u8');
   }
-  const base = previousUnwrapped - (((previousUnwrapped % 256) + 256) % 256) + tickByte;
-  let best = base;
-  for (const candidate of [base - 256, base + 256]) {
-    if (Math.abs(candidate - previousUnwrapped) < Math.abs(best - previousUnwrapped)) {
-      best = candidate;
-    }
-  }
-  return best;
+  const ahead = (((tickByte - referenceTick) % 256) + 256) % 256;
+  return referenceTick + (ahead <= 128 ? ahead : ahead - 256);
 }
 
 export function tickToMs(unwrappedTick: number): number {

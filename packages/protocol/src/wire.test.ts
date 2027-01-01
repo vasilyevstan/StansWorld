@@ -1,24 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { unwrapTick, wireBytes } from './index';
+import { serverTick, unwrapTick, wireBytes } from './index';
 
 describe('unwrapTick', () => {
-  it('counts up across the u8 wrap', () => {
-    let tick = 250;
-    const seen: number[] = [];
-    for (let i = 0; i < 20; i++) {
-      tick = unwrapTick(tick, (250 + i) % 256);
-      seen.push(tick);
-    }
-    expect(seen).toEqual(Array.from({ length: 20 }, (_, i) => 250 + i));
-    expect(unwrapTick(255, 0)).toBe(256);
-    expect(unwrapTick(511, 0)).toBe(512);
-    expect(unwrapTick(1_000_000, 1_000_000 % 256)).toBe(1_000_000);
+  it('resolves against the current server tick: late join at tick 300, stamp 0x2c', () => {
+    expect(unwrapTick(serverTick(30_050), 0x2c)).toBe(300);
+    expect(serverTick(30_099)).toBe(300);
   });
 
-  it('resolves a slightly older stamp backwards, also across the wrap', () => {
-    expect(unwrapTick(257, 255)).toBe(255);
-    expect(unwrapTick(260, 259 % 256)).toBe(259);
-    expect(unwrapTick(300, 290 % 256)).toBe(290);
+  it('survives an idle gap longer than 12.8 s because the reference is the server clock', () => {
+    const previousStamp = 1000;
+    const now = previousStamp + 200;
+    expect(unwrapTick(previousStamp, now % 256)).not.toBe(now);
+    expect(unwrapTick(now, now % 256)).toBe(now);
+    expect(unwrapTick(now, (now - 3) % 256)).toBe(now - 3);
+  });
+
+  it('resolves an exact half turn forward', () => {
+    expect(unwrapTick(200, 0x48)).toBe(328);
+    expect(unwrapTick(0, 128)).toBe(128);
+    expect(unwrapTick(1000, (1000 + 128) % 256)).toBe(1128);
+  });
+
+  it('counts across the 255 to 0 wrap', () => {
+    for (let i = 0; i < 20; i++) expect(unwrapTick(250 + i, (250 + i) % 256)).toBe(250 + i);
+    expect(unwrapTick(255, 0)).toBe(256);
+    expect(unwrapTick(256, 255)).toBe(255);
+    expect(unwrapTick(1_000_000, 1_000_000 % 256)).toBe(1_000_000);
   });
 
   it('jumps at most half a turn either way and rejects non-bytes', () => {
