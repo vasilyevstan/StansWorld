@@ -10,6 +10,20 @@ export default defineConfig(({ mode }) => {
       host,
       port: Number(env.WEB_PORT || 5400),
       strictPort: true,
+      fs: {
+        deny: [
+          // Vite 8.4.6's defaults, repeated because setting deny replaces them (a test guards drift).
+          '.env',
+          '.env.*',
+          '*.{crt,pem,key,p12,pfx,cer,der}',
+          '.npmrc',
+          '.yarnrc.yml',
+          '**/.git/**',
+          // The SQLite database, its -wal/-shm sidecars and migration backups.
+          '**/data/**',
+          '**/*.sqlite*',
+        ],
+      },
       proxy: { '/api': target, '/ws': { target, ws: true } },
     },
     build: { outDir: '../../dist/web', emptyOutDir: true },
