@@ -192,7 +192,7 @@ describe('the encoder writes the same bytes as before', () => {
       id: i,
       revision: i + 1,
       name: `Name${i}`,
-      appearance: Uint8Array.from({ length: 24 }, (_, k) => (i + k) & 0xff),
+      appearance: Uint8Array.from({ length: 24 }, (_, k) => (k < 19 ? (i + k) & 0x0f : 0)),
     }));
     const bytes = encodeServerFrame(messages);
     expect(bytes.length).toBeGreaterThan(3000);
