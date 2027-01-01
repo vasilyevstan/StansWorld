@@ -1,6 +1,12 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { type Document, NodeIO, PropertyType, type Texture } from '@gltf-transform/core';
+import {
+  type Document,
+  type JSONDocument,
+  NodeIO,
+  PropertyType,
+  type Texture,
+} from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRTextureBasisu } from '@gltf-transform/extensions';
 import { meshopt, prune } from '@gltf-transform/functions';
 import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer';
@@ -68,7 +74,7 @@ interface LoadedMap {
 const byName = (a: DensityMeasurement, b: DensityMeasurement) =>
   a.node === b.node ? a.material.localeCompare(b.material) : a.node.localeCompare(b.node);
 
-function vertexTotal(doc: Document): number {
+export function vertexTotal(doc: Document): number {
   let total = 0;
   for (const mesh of doc.getRoot().listMeshes()) {
     for (const primitive of mesh.listPrimitives()) {
@@ -79,7 +85,7 @@ function vertexTotal(doc: Document): number {
 }
 
 /** Triangles per named node must not change when meshopt reorders and quantises the meshes. */
-function compareTriangles(before: GltfJson, after: GltfJson): string[] {
+export function compareTriangles(before: GltfJson, after: GltfJson): string[] {
   const findings: string[] = [];
   for (const node of nodesOf(before)) {
     if (node.mesh === undefined || !node.name) continue;
@@ -90,6 +96,32 @@ function compareTriangles(before: GltfJson, after: GltfJson): string[] {
     if (was !== now)
       findings.push(`"${node.name}": ${was} triangles before compression, ${now} after`);
   }
+  return findings;
+}
+
+/**
+ * Read a compressed pack back. It must decode, with the vertices it had before compression and
+ * the same triangles in every named node.
+ */
+export async function verifyCompression(
+  io: NodeIO,
+  written: JSONDocument,
+  before: GltfJson,
+  verticesBefore: number,
+): Promise<string[]> {
+  // `readJSON` rewrites the object it is given, so it gets a copy; `written.json` is what is written.
+  const reread = await io.readJSON({
+    json: structuredClone(written.json),
+    resources: written.resources,
+  });
+  const findings: string[] = [];
+  const vertices = vertexTotal(reread);
+  if (vertices !== verticesBefore) {
+    findings.push(
+      `the compressed pack decodes to ${vertices} vertices, expected ${verticesBefore}`,
+    );
+  }
+  findings.push(...compareTriangles(before, written.json as unknown as GltfJson));
   return findings;
 }
 
@@ -220,22 +252,10 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
     }),
   );
   const written = await io.writeJSON(doc);
-  const after = written.json as unknown as GltfJson;
-
-  // Read the compressed result back: it must decode, with the same vertices and triangles.
-  // `readJSON` rewrites the object it is given, so it gets a copy; `after` is what is written.
-  const reread = await io.readJSON({
-    json: structuredClone(written.json),
-    resources: written.resources,
-  });
-  if (vertexTotal(reread) !== verticesBefore) {
-    findings.push(
-      `the compressed pack decodes to ${vertexTotal(reread)} vertices, expected ${verticesBefore}`,
-    );
-  }
-  findings.push(...compareTriangles(before, after));
+  findings.push(...(await verifyCompression(io, written, before, verticesBefore)));
   if (findings.length > 0) return { findings, gltf: gltfPath, record };
 
+  const after = written.json as unknown as GltfJson;
   await mkdir(path.join(outDir, path.posix.dirname(gltfPath)), { recursive: true });
   await writeFile(resolveInside(outDir, gltfPath), JSON.stringify(after));
   for (const [uri, data] of Object.entries(written.resources)) {
