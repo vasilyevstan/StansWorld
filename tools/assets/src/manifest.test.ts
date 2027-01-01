@@ -541,6 +541,33 @@ describe('verifyFiles (the hash chain)', () => {
     );
   });
 
+  it('reports a texture entry named like an Object property instead of crashing', async () => {
+    const { manifest, pack } = await committed();
+    Object.assign(manifest.textures, { constructor: manifest.textures[pack.textures.orm] });
+    expect(await verifyFiles(root, manifest)).toContain(
+      'texture constructor has an entry but is not in the manifest files',
+    );
+  });
+
+  it.each(['constructor', 'toString', '__proto__'])(
+    'notices a stray file named %s',
+    async (name) => {
+      const { manifest } = await committed();
+      await writeFile(path.join(root, name), 'x');
+      expect(await verifyFiles(root, manifest)).toEqual([
+        `${name} is on disk but not in the manifest (stray file)`,
+      ]);
+    },
+  );
+
+  it('notices a pack that lists a file named like an Object property', async () => {
+    const { manifest, pack } = await committed();
+    manifest.packs[pack.gltf].files.push('toString');
+    expect(await verifyFiles(root, manifest)).toEqual([
+      `pack ${pack.gltf} lists toString, which is not in the manifest files`,
+    ]);
+  });
+
   it('notices a tex/ file with no texture entry', async () => {
     const { manifest, pack } = await committed();
     delete manifest.textures[pack.textures.orm];

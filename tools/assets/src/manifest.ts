@@ -316,7 +316,7 @@ export async function verifyFiles(root: string, manifest: Manifest): Promise<str
     }
   }
   for (const [file, texture] of Object.entries(manifest.textures)) {
-    const listed = manifest.files[file];
+    const listed = Object.hasOwn(manifest.files, file) ? manifest.files[file] : undefined;
     if (!listed) {
       findings.push(`texture ${file} has an entry but is not in the manifest files`);
       continue;
