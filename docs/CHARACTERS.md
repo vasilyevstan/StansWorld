@@ -178,9 +178,9 @@ Details per band (what survives; the rest is a known item for M1e):
 - `lod1`: baked into the part mesh: collar, belt, chest panel, cuffs, hems, soles, backpack valves, dome rim, hair
   cards. Dropped: patches, zip, pockets, hoses, elbow and knee pads, fingers, buckles, treads, lamps, connectors,
   antenna, straps, flyaways; the face is painted.
-- `lod2`: baked: dome rim, hair cards. Everything else above is dropped. Colour blocks are not mapped onto the
-  lod1/lod2 UVs: that was not attempted in this round (it needs new UV islands, which cost atlas rows; an earlier
-  experiment with extra islands cost 44 rows, 83.4 % fill), so it is left to M1e.
+- `lod2`: baked: dome rim, hair cards. Everything else above is dropped. Mapping the colour blocks onto the
+  lod1/lod2 UVs needs new UV islands per band: the experiment cost 44 atlas rows (1,932 of 2,048, 83.4 % fill, against
+  1,888 and 79.8 %), so it was reverted under the no-new-atlas-rows rule and the drop is a known item for M1e.
 
 M1e budget note: spare triangles are 3,058 / 106 / 82 / 2 (lodH / lod0 / lod1 / lod2) and will move. A second opaque
 submission on top of the current three would break the hero and lod0 budget; the browser merging into three
