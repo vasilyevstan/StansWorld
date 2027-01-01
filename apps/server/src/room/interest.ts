@@ -1,4 +1,4 @@
-import { ForgetReason, quantise, type ServerMessage } from '@stansworld/protocol';
+import { ForgetReason, VARINT_MAX, quantise, type ServerMessage } from '@stansworld/protocol';
 import { isExpired } from '../expiry';
 import { playerKey } from '../identity';
 import type { CharacterRow, Store } from '../store';
@@ -12,7 +12,11 @@ import {
   cellsAround,
 } from './aoi';
 import type { Session } from './session';
-import { SleeperIndex, type CellListing, type SleeperEntry } from './sleepers';
+import { SleeperIndex, type CellListing, type IndexedSleeper, type SleeperEntry } from './sleepers';
+
+const NOTHING_KNOWN: ReadonlySet<number> = new Set();
+const isVarint = (value: number): boolean =>
+  Number.isInteger(value) && value >= 0 && value <= VARINT_MAX;
 
 // What interest management reads of an awake character (an AwakeCharacter satisfies it).
 export interface Viewer {
@@ -191,7 +195,11 @@ export class Interest {
     return cellOf(x, z);
   }
 
-  private build(owner: string, cell: number, known: ReadonlySet<number> = NOTHING_KNOWN): CellListing {
+  private build(
+    owner: string,
+    cell: number,
+    known: ReadonlySet<number> = NOTHING_KNOWN,
+  ): CellListing {
     const wall = this.options.wall();
     return this.index.list(
       cell,

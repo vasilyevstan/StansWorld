@@ -157,6 +157,11 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   replaces a known cell is sent only from `advance`, at most once per 10 s per cell per session and
   only if its content changed; FORGET is immediate and only for ids the client was told about. A
   cell lists at most 48 sleepers: the viewer's own first, then ascending id, plus an overflow count.
+  A replacement CELL keeps an entry the session already knows even after it expires, until the purge
+  sends FORGET(expired); expired sleepers are never admitted to a first listing or a new
+  subscription. A row whose id or revision is outside 0..2^28-1 cannot be encoded: it is left out of
+  every CELL (not counted as overflow) and logged once per id, so one bad row never breaks a
+  neighbour's join. The API cannot produce such values (one rename per 10 s needs over 80 years).
 - **Numbers.** The idle cadence (46 B up / 13 B down per 110 s) is computed framing, not measured
   WebSocket traffic; the bandwidth, sleeper and tick budgets are 3b-3d targets.
 - **Sleep order** (commit, then notify). Save position and `last_active_at`, state asleep; queue SLEEP

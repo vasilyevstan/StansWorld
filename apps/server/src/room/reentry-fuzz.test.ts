@@ -146,6 +146,7 @@ function runSeed(seed: number): void {
             break;
           default:
             if (chance(0.05)) f.room.shutdown();
+            else if (chance(0.4)) f.room.refreshSleeper(charIds[int(PLAYERS)]);
             else f.room.forget([100 + int(50)]);
         }
       } catch {
@@ -230,7 +231,8 @@ function runSeed(seed: number): void {
             f.room.advance(f.clock.monotonic() + int(30_000));
             break;
           case 6:
-            f.room.forget([100 + int(50)]);
+            if (chance(0.4)) f.room.refreshSleeper(charIds[int(PLAYERS)]);
+            else f.room.forget([100 + int(50)]);
             break;
           default:
             if (chance(0.15)) f.room.shutdown();

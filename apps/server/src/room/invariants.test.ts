@@ -263,6 +263,9 @@ function run(seed: number): string | undefined {
       withBadClock(() => safe('advance', () => f.room.advance(f.clock.monotonic())));
     } else if (roll < 0.985 && step > STEPS - 20) {
       withBadClock(() => safe('shutdown', () => f.room.shutdown()));
+    } else if (roll >= 0.985) {
+      const id = pick(ids);
+      withBadClock(() => safe('refreshSleeper', () => f.room.refreshSleeper(id)));
     }
   };
 
@@ -289,7 +292,9 @@ function run(seed: number): string | undefined {
       else if (kind < 0.9) {
         safe('reentrant forgets', () => {
           forget();
+          f.room.refreshSleeper(pick(ids));
           forget();
+          f.room.refreshSleeper(pick(ids));
           forget();
         });
       } else {
