@@ -22,9 +22,28 @@ beforeEach(async () => {
 });
 afterEach(() => h.close());
 
-// Sends the headers and half of the body, runs `between`, then sends the rest: the server is
-// awaiting the body while `between` changes the world.
+// Resolves once the API has looked the character up for the first time. The handler does that
+// before it awaits the body, so afterwards the request is known to be parked on its body read.
+function firstLookup(id: number): Promise<void> {
+  const store = h.store;
+  const original = store.getCharacter.bind(store);
+  return new Promise((resolve) => {
+    store.getCharacter = (lookedUp) => {
+      const row = original(lookedUp);
+      if (lookedUp === id) {
+        store.getCharacter = original;
+        resolve();
+      }
+      return row;
+    };
+  });
+}
+
+// Sends the headers and half of the body, waits until the server has passed its first row check,
+// runs `between`, then sends the rest: the server is awaiting the body while `between` changes
+// the world.
 async function sendWithPendingBody(
+  id: number,
   method: string,
   path: string,
   type: string,
@@ -32,6 +51,7 @@ async function sendWithPendingBody(
   between: () => void,
 ): Promise<{ status: number; json: unknown }> {
   const url = new URL(h.url(path));
+  const seen = firstLookup(id);
   return new Promise((resolve, reject) => {
     const req = request(
       {
@@ -58,14 +78,12 @@ async function sendWithPendingBody(
     req.on('error', reject);
     const half = Math.floor(body.length / 2);
     req.write(body.subarray(0, half));
-    setTimeout(() => {
-      try {
+    seen
+      .then(() => {
         between();
         req.end(body.subarray(half));
-      } catch (error) {
-        reject(error);
-      }
-    }, 50);
+      })
+      .catch(reject);
   });
 }
 
@@ -77,6 +95,7 @@ describe('a write re-checks the character after its body has been read', () => {
     h.clock.advance(TTL - 1);
     const before = snapshot(h, ada);
     const res = await sendWithPendingBody(
+      created.id,
       'PATCH',
       `/api/characters/${created.id}`,
       'application/json',
@@ -92,6 +111,7 @@ describe('a write re-checks the character after its body has been read', () => {
     const created = await withCharacter(ada);
     const before = snapshot(h, ada);
     const res = await sendWithPendingBody(
+      created.id,
       'PATCH',
       `/api/characters/${created.id}`,
       'application/json',
@@ -111,6 +131,7 @@ describe('a write re-checks the character after its body has been read', () => {
     const created = await withCharacter(ada);
     h.clock.advance(TTL - 1);
     await sendWithPendingBody(
+      created.id,
       'PATCH',
       `/api/characters/${created.id}`,
       'application/json',
@@ -126,6 +147,7 @@ describe('a write re-checks the character after its body has been read', () => {
     const created = await withCharacter(ada);
     h.clock.advance(TTL - 1);
     const res = await sendWithPendingBody(
+      created.id,
       'PUT',
       `/api/characters/${created.id}/thumb`,
       'image/webp',

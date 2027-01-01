@@ -77,9 +77,12 @@ Rules the modules enforce:
 
   A refused write saves nothing and does not bump `revision`.
 
-- **Database files stay out of the dev server.** `apps/web/vite.config.ts` denies `**/data/**` and
-  `**/*.sqlite*` on top of Vite's default list, so the database, its `-wal`/`-shm` files and the
-  migration backups cannot be fetched through `/@fs/` (for example in LAN mode).
+- **Database files stay out of the dev server.** Setting `server.fs.deny` replaces Vite's defaults,
+  so `apps/web/vite.config.ts` repeats the full Vite 8.4.6 default list (`.env`, `.env.*`,
+  `*.{crt,pem,key,p12,pfx,cer,der}`, `.npmrc`, `.yarnrc.yml`, `**/.git/**`) and adds `**/data/**`
+  and `**/*.sqlite*`. The database, its `-wal`/`-shm` files and the migration backups therefore
+  cannot be fetched through `/@fs/` (for example in LAN mode). `tests/integration/vite-fs-deny.test.ts`
+  probes a real dev server and fails if a default of the installed Vite is missing from the list.
 - **`revision`** grows in the same transaction as an accepted name or look change, and only when the
   value actually changes. A new look drops the stored thumbnail, which shows the look only.
 - The WebSocket layer (M2a-3) reuses `Clock`, `Limiters`, the Origin check, and the store's
