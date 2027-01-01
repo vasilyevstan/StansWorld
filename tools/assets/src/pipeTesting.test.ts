@@ -411,6 +411,35 @@ describe('runWatched on fake timers', () => {
       expect(opens()).toBe(0);
     });
 
+    it('leaves no timer armed when the action fails before the patience has run out', async () => {
+      const failure = new Error('the action failed early');
+      const run = watchPipe(1000);
+      await pass(10);
+      run.fail(failure);
+      await run.done;
+      expect(run.outcome()).toBe(failure);
+      expect(vi.getTimerCount()).toBe(0);
+      await pass(10_000);
+      expect(opens()).toBe(0);
+    });
+
+    // A path goes to the system as it is written: `..` means the parent of what the part before it
+    // really is, and a link can make that another folder than the text names.
+    it.each([
+      ['a parent step behind a folder that may be a link', '/base/link/../pipe'],
+      ['two parent steps', '/a/b/../../pipe'],
+      ['a current-folder step', './pipe'],
+      ['doubled separators', '/some//folder///pipe'],
+    ])('opens a path with %s exactly as it is written', async (_name, written) => {
+      const run = watch(100, given(written));
+      await pass(160);
+      expect(vi.mocked(open).mock.calls).toEqual([
+        [written, constants.O_WRONLY | constants.O_NONBLOCK],
+      ]);
+      run.answer('done');
+      await run.done;
+    });
+
     // Four ticks come while the first writer is still connecting. The helper skips them; one that
     // queued them would start three more writers after the action had already answered.
     it.each([
@@ -561,9 +590,12 @@ describe('runWatched on fake timers', () => {
   }
   interface Try {
     at: string | undefined;
+    /** The lookup fails instead of answering. */
+    lookupFails?: true;
     opens?: (writers: Writer[]) => Promise<never>;
   }
   const noPipeYet: Try = { at: undefined };
+  const lookupFails: Try = { at: undefined, lookupFails: true };
   const refused = (at: string, code: string): Try => ({
     at,
     opens: () => Promise.reject(coded(code)),
@@ -605,7 +637,11 @@ describe('runWatched on fake timers', () => {
     let turn = -1;
     const writers: Writer[] = [];
     vi.mocked(open).mockImplementation((async () => tries[turn]?.opens?.(writers)) as never);
-    const run = watch(100, () => tries[(turn += 1)]?.at);
+    const run = watch(100, () => {
+      const next = tries[(turn += 1)];
+      if (next?.lookupFails) throw new Error('the staging folder is not there yet');
+      return next?.at;
+    });
     await pass(100 + 50 * tries.length);
     run.answer('done');
     await run.done;
@@ -621,9 +657,12 @@ describe('runWatched on fake timers', () => {
     ['a plain file', (at) => writerOn(at, { pipe: false })],
     ['nobody reading (ENXIO)', (at) => refused(at, 'ENXIO')],
     ['no access (EACCES)', (at) => refused(at, 'EACCES')],
+    ['a folder (EISDIR)', (at) => refused(at, 'EISDIR')],
+    ['a pipe that is gone (ENOENT)', (at) => refused(at, 'ENOENT')],
     ['a writer whose stat fails', (at) => writerOn(at, { stat: 'fails' })],
     ['a writer whose isFIFO fails', (at) => writerOn(at, { stat: 'throws' })],
     ['no pipe yet', () => noPipeYet],
+    ['a failing lookup', () => lookupFails],
   ];
   const once = (writers: Writer[]) => writers.map(() => ({ examined: 1, closed: 1 }));
 
@@ -673,6 +712,12 @@ describe('runWatched on fake timers', () => {
     ],
     ['lost for good', [writerOn(first), noPipeYet, noPipeYet], [first]],
     ['an empty path, a path like any other', [writerOn('')], ['']],
+    ['found after a lookup that failed', [lookupFails, writerOn(first)], [first]],
+    [
+      'found somewhere else after a lookup failed once it had connected',
+      [writerOn(first), lookupFails, writerOn(second, { pipe: false })],
+      [first, second],
+    ],
   ])(
     'follows a pipe that is %s: it opens what the lookup says now',
     async (_name, tries, paths) => {
@@ -704,6 +749,38 @@ describe('runWatched on fake timers', () => {
     expect(one.outcome()).toEqual({ result: 'done', waited: true });
     await pass(200);
     expect([opensOf('one'), opensOf('two')]).toEqual([1, 7]);
+
+    two.answer('done');
+    await two.done;
+    expect(two.outcome()).toEqual({ result: 'done', waited: false });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // The calls share a path but nothing else: a writer of one that is still connecting is no reason
+  // for the other to wait, and stopping one leaves the other trying.
+  it('watches each call on its own also when both watch the same path', async () => {
+    let connect = () => {};
+    vi.mocked(open).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          connect = () => resolve(handle(true));
+        }) as never,
+    );
+    vi.mocked(open).mockImplementation(async () => handle(false));
+    const one = watch(100, pipe);
+    const two = watch(100, pipe);
+    // One's first writer stays connecting; two tries at 150, 200 and 250 ms all the same.
+    await pass(260);
+    expect(opens()).toBe(4);
+
+    one.answer('done');
+    await pass(0);
+    expect(one.settled()).toBe('pending');
+    connect();
+    await one.done;
+    expect(one.outcome()).toEqual({ result: 'done', waited: true });
+    await pass(100);
+    expect(opens()).toBe(6);
 
     two.answer('done');
     await two.done;
@@ -751,6 +828,23 @@ describe('runWatched on fake timers', () => {
       run.answer('done');
       await run.done;
       expect(run.outcome()).toEqual({ result: 'done', waited: false });
+    });
+    expect(unhandled).toEqual([]);
+  });
+
+  // Whatever an attempt fails with is swallowed, whether or not an earlier one already found a reader.
+  it('takes every failure after a counted reader as no reader too, and leaves nothing unhandled', async () => {
+    const unhandled = await unhandledDuring(async () => {
+      const { outcome, opened } = await through([
+        writerOn(first),
+        refused(first, 'EACCES'),
+        refused(first, 'EIO'),
+        refused(first, 'EISDIR'),
+        lookupFails,
+        writerOn(first, { pipe: false }),
+      ]);
+      expect(outcome).toEqual({ result: 'done', waited: true });
+      expect(opened).toEqual(forWriting(first, first, first, first, first));
     });
     expect(unhandled).toEqual([]);
   });
