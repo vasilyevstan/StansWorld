@@ -319,6 +319,25 @@ describe('a long frame does not tunnel through the wall', () => {
     expect(rig.client.state.kind).toBe('world');
   });
 
+  it('an honest walk around the wall corner is not stalled by a stale anchor', async () => {
+    const p = await fx.player('Ada');
+    const db = new DatabaseSync(fx.tmp.file('stansworld.sqlite'));
+    try {
+      db.exec(`UPDATE characters SET x = 198, z = 103 WHERE id = ${p.ids[0]}`);
+    } finally {
+      db.close();
+    }
+    const rig = sim.rig(p.client.cookie);
+    await sim.enter(rig, p.ids[0]);
+    rig.hook = (dt) => {
+      const north = rig.client.player.z > 98.5 && rig.client.player.x < 199;
+      rig.client.frame(dt, north ? RUN_NORTH : RUN_EAST);
+    };
+    await sim.until(() => rig.client.player.x > 206, 'the far side of the corner', 400);
+    expect(rig.events.filter((e) => e.type === 'correct')).toEqual([]);
+    expect(rig.client.player.z).toBeLessThan(100);
+  });
+
   it('1.5 s of running at the wall stops at it, and the server never corrects', async () => {
     const { rig } = await inWorld();
     rig.hook = (dt) => {

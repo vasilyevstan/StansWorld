@@ -284,6 +284,23 @@ describe('LocalPlayer against the server validator past a wall corner', () => {
     },
   );
 
+  // Without a known last pose every step is still judged alone, on a 1 m path sample at most.
+  it.each([
+    ['350 degrees', 194, 101.25, 350],
+    ['340 degrees', 194, 102.5, 340],
+  ] as const)('unanchored, %s: the frame end is accepted by MoveValidator', (_n, x, z, deg) => {
+    const rad = (deg * Math.PI) / 180;
+    const p = new LocalPlayer(world);
+    p.reset(x, z, 0);
+    p.anchor = undefined;
+    p.step(1.5, go(Math.cos(rad), Math.sin(rad), true));
+    const v = new MoveValidator(world, { x: quantise(x), z: quantise(z), heading: 0 }, 0);
+    expect(
+      v.move({ x: quantise(p.x), z: quantise(p.z), heading: p.heading, state: p.state }, 1_500),
+    ).toEqual({ kind: 'accept' });
+    expect(p.x).toBeLessThan(200.5);
+  });
+
   it('a straight 5 m run in the open ends at the same point with and without the chord rule', () => {
     const plain = new LocalPlayer(world);
     plain.reset(100, 100, 0);
