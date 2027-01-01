@@ -287,15 +287,35 @@ describe('review round 1', () => {
     expect(fx.room.awakeById.get(b.id)!.lastActivityMono).toBe(before);
   });
 
-  it('a discarded repeat is not an accepted MOVE: idle still arrives on time', () => {
+  it('a corrected or discarded MOVE is not an accepted MOVE: idle still arrives on time', () => {
     const { watching, mover } = setup();
     tick(1_000);
     mover.session.receive(moveTo(153.25, 300, 0, 1));
     tick(300);
     mover.session.receive(moveTo(900, 900, 0, 1));
+    tick(100);
+    mover.session.receive(moveTo(900, 900, 0, 1));
     watching.sink.clear();
-    tick(200);
+    tick(100);
     expect(watching.sink.all.filter((m) => m.type === 'UPDATE')).toHaveLength(1);
+  });
+
+  it('a repeated MOVE does not reach the public onMove hook', () => {
+    const moves: number[] = [];
+    const f = makeFixture({ room: { listener: { onMove: (c) => moves.push(c.id) } } });
+    try {
+      const b = f.character(2, 'Bob', 153, 300);
+      const mover = f.join(2, b.id);
+      f.clock.advance(1_000);
+      f.room.advance(f.clock.monotonic());
+      mover.session.receive(moveTo(153.25, 300, 0, 1));
+      f.clock.advance(100);
+      f.room.advance(f.clock.monotonic());
+      mover.session.receive(moveTo(153.25, 300, 0, 1));
+      expect(moves).toEqual([b.id]);
+    } finally {
+      f.close();
+    }
   });
 
   it('a throwing presence seam never escapes a MOVE', () => {
