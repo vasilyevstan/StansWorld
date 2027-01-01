@@ -213,6 +213,15 @@ limits, the session rules or whether a name or look is acceptable; the server do
   a logger that throws is dropped silently, a value that cannot be printed gets a fixed text (one safe printer covers every message the room builds), a thrown value that escapes the disposal of the queue is printed only when the room is quiet (its text conversion may call back into the room; those calls are ordinary new operations, and `pendingOperations` is zero when the call returns or throws; every other diagnostic that prints a user value is built in one of three places: the drain loop, a disposal pass, or a quiet room (the chain-cap log and the late-fault log run in a quiet room); values checked at ingress are printed in the caller's state, before anything is queued), the helpers of the room core are not public members (`bye` and the like cannot be called on a `Room`), and every executed operation is flushed in a `finally` (defence in depth). An error of
   the outermost operation itself (for example a failed SLEEP write) still reaches its caller; a
   queued operation's error is logged.
+- **Interest: sleepers (3b-1).** After WELCOME (same frame) the server queues one CELL for every
+  cell of the 5x5 square around the player (9 to 25, ascending cell index, empty ones included).
+  A CELL replaces everything the client knew for that cell and lists at most 48 sleepers (own
+  first, then ascending id) with the overflow count; the viewer's own character is never listed.
+  A cell is subscribed within Chebyshev distance 2 and dropped (CELL_DROP) only beyond 3, so
+  walking back and forth over a border repeats nothing. A changed cell is resent only on the tick,
+  at most once per 10 s per cell per session, and only if its content differs. FORGET(woke,
+  expired, deleted) is immediate and only for ids the client was told about. Expired sleepers are
+  not listed. A takeover of a character in its grace period gets the full AOI again.
 - **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.
 
 ## Targets for M2
