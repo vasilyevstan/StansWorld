@@ -1,5 +1,6 @@
 import {
   appendFile,
+  mkdir,
   mkdtemp,
   readFile,
   rename,
@@ -519,6 +520,31 @@ describe('verifyFiles (the hash chain)', () => {
     await symlink('test.bin', path.join(root, 'characters/link.bin'));
     expect(await verifyFiles(root, manifest)).toEqual([
       'characters/link.bin is not a regular file',
+    ]);
+  });
+
+  it('reports a listed file that cannot be read, by name, instead of throwing, and judges the others', async () => {
+    const { manifest, pack } = await committed();
+    await rm(path.join(root, pack.textures.orm));
+    await mkdir(path.join(root, pack.textures.orm));
+    await rm(path.join(root, pack.textures.tintMask));
+    const findings = await verifyFiles(root, manifest);
+    expect(findings).toHaveLength(2);
+    expect(findings).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(`${pack.textures.orm} cannot be read (EISDIR`),
+        `${pack.textures.tintMask} is in the manifest but missing on disk`,
+      ]),
+    );
+  });
+
+  it('reports a listed file that links to itself both as unreadable and as not a regular file', async () => {
+    const { manifest } = await committed();
+    await rm(path.join(root, 'characters/test.bin'));
+    await symlink('test.bin', path.join(root, 'characters/test.bin'));
+    expect(await verifyFiles(root, manifest)).toEqual([
+      expect.stringContaining('characters/test.bin cannot be read (ELOOP'),
+      'characters/test.bin is not a regular file',
     ]);
   });
 

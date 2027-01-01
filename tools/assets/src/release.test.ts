@@ -277,10 +277,8 @@ describe('the runtime folder and its neighbours', () => {
 
   it('tells how to get the old generation back when the folder itself is missing', async () => {
     await mkdir(at('assets.previous-aabbccdd'));
-    await mkdir(at('assets.next-0a1b2c3d'));
     expect(await checkRuntimeFolder(at('assets'))).toEqual({
       findings: [
-        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
         'assets is missing and assets.previous-aabbccdd holds the generation it replaced: ' +
           'rename assets.previous-aabbccdd back to assets',
       ],
@@ -288,27 +286,52 @@ describe('the runtime folder and its neighbours', () => {
     });
   });
 
-  it('tells nobody to rename two parked generations back: with more than one the state is ambiguous', async () => {
+  it('tells nobody to delete the staged copy when the folder is missing and an old generation is parked: either may be the good one', async () => {
     await mkdir(at('assets.previous-aabbccdd'));
-    await mkdir(at('assets.previous-11223344'));
     await mkdir(at('assets.next-0a1b2c3d'));
     expect(await checkRuntimeFolder(at('assets'))).toEqual({
       findings: [
-        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
-        'assets is missing and 2 generations are parked next to it ' +
-          '(assets.previous-11223344, assets.previous-aabbccdd); only one of them can go back as ' +
-          'assets: compare their manifest.json files, rename the one to keep and delete the rest',
+        'assets is missing and 2 generations are left next to it ' +
+          '(assets.next-0a1b2c3d, assets.previous-aabbccdd); only one of them can be assets: ' +
+          'rename the one to keep and run assets:check, which then says which of the others ' +
+          'are safe to delete',
       ],
       usable: true,
     });
   });
 
-  it('counts every parked generation, and still says "delete it" for each of them while the folder is there', async () => {
+  it('tells nobody to rename one of several generations back: with more than one the state is ambiguous', async () => {
+    await mkdir(at('assets.previous-aabbccdd'));
+    await mkdir(at('assets.previous-11223344'));
+    await mkdir(at('assets.next-0a1b2c3d'));
+    expect(await checkRuntimeFolder(at('assets'))).toEqual({
+      findings: [
+        'assets is missing and 3 generations are left next to it ' +
+          '(assets.next-0a1b2c3d, assets.previous-11223344, assets.previous-aabbccdd); only one of ' +
+          'them can be assets: rename the one to keep and run assets:check, which then says ' +
+          'which of the others are safe to delete',
+      ],
+      usable: true,
+    });
+  });
+
+  it('asks for a staged generation that is all there is to be renamed and checked, not deleted', async () => {
+    await mkdir(at('assets.next-0a1b2c3d'));
+    expect(await checkRuntimeFolder(at('assets'))).toEqual({
+      findings: [
+        'assets is missing and assets.next-0a1b2c3d holds the generation a promotion was staging: ' +
+          'rename assets.next-0a1b2c3d to assets and run assets:check on it',
+      ],
+      usable: true,
+    });
+  });
+
+  it('counts every generation, and still says "delete it" for each of them while the folder is there', async () => {
     for (const name of ['assets.previous-aabbccdd', 'assets.previous-11223344']) {
       await mkdir(at(name));
     }
     expect((await checkRuntimeFolder(at('assets'))).findings[0]).toContain(
-      'assets is missing and 2 generations are parked',
+      'assets is missing and 2 generations are left next to it',
     );
     await mkdir(at('assets'));
     expect(await checkRuntimeFolder(at('assets'))).toEqual({
@@ -386,33 +409,92 @@ describe('the runtime folder and its neighbours', () => {
       `${entry} is left over from a promotion that did not finish, and assets does not pass the checks: ` +
       'keep it until it does, it may be the only good copy';
     const blocked = 'assets is a link; the runtime folder must be a real folder';
+    const another = 'assets.previous-11223344';
+    const anotherStaged = 'assets.next-ffeeddcc';
+    const several = (...entries: string[]) =>
+      `assets is missing and ${entries.length} generations are left next to it (${entries.join(', ')}); ` +
+      'only one of them can be assets: rename the one to keep and run assets:check, which then ' +
+      'says which of the others are safe to delete';
 
     it.each<[string, RuntimeFolder, boolean, string[]]>([
       ['a folder that passes: both can go', around({}), true, [drop(staged), drop(parked)]],
       [
-        'a folder that does not pass: the parked one may be the only good copy',
+        'a folder that does not pass: either may be the only good copy',
         around({}),
         false,
-        [drop(staged), keep(parked)],
+        [keep(staged), keep(parked)],
       ],
       [
-        'a link: reported first, the parked one is kept',
+        'a link: reported first, both are kept',
         around({ present: false, blocked }),
         false,
-        [blocked, drop(staged), keep(parked)],
+        [blocked, keep(staged), keep(parked)],
       ],
       [
-        'a missing folder: the parked one goes back',
+        'a missing folder with a staged and a parked generation: which one stays is not for the checker to say',
         around({ present: false }),
         false,
+        [several(staged, parked)],
+      ],
+      [
+        'a missing folder with one parked generation: it goes back',
+        around({ present: false, staged: [] }),
+        false,
         [
-          drop(staged),
           `assets is missing and ${parked} holds the generation it replaced: rename ${parked} back to assets`,
         ],
+      ],
+      [
+        'a missing folder with one staged generation: it is renamed and checked',
+        around({ present: false, parked: [] }),
+        false,
+        [
+          `assets is missing and ${staged} holds the generation a promotion was staging: ` +
+            `rename ${staged} to assets and run assets:check on it`,
+        ],
+      ],
+      [
+        'a missing folder with two staged generations',
+        around({ present: false, staged: [staged, anotherStaged], parked: [] }),
+        false,
+        [several(staged, anotherStaged)],
+      ],
+      [
+        'a missing folder with two parked generations',
+        around({ present: false, staged: [], parked: [parked, another] }),
+        false,
+        [several(parked, another)],
+      ],
+      [
+        'nothing around a missing folder',
+        around({ present: false, staged: [], parked: [] }),
+        false,
+        [],
       ],
       ['nothing around a folder that passes', around({ staged: [], parked: [] }), true, []],
     ])('%s', (_name, folder, valid, expected) => {
       expect(judgeRuntimeFolder(folder, valid)).toEqual(expected);
+    });
+  });
+
+  it('lists several staged and several parked neighbours, each group in name order, whichever order the disk reports them in', async () => {
+    const names = [
+      'assets.next-00000000',
+      'assets.next-11111111',
+      'assets.previous-22222222',
+      'assets.previous-33333333',
+    ];
+    for (const name of [...names].reverse()) await mkdir(at(name));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(readdir).mockImplementationOnce((async (folder: string) =>
+      (await actual.readdir(folder)).sort().reverse()) as never);
+
+    expect(await inspectRuntimeFolder(at('assets'))).toEqual({
+      name: 'assets',
+      blocked: null,
+      present: false,
+      staged: [names[0], names[1]],
+      parked: [names[2], names[3]],
     });
   });
 });
@@ -463,6 +545,50 @@ describe('a root with ".." in it', () => {
   it('is not needed: the same folder spelled without it is judged as it always was (control)', async () => {
     expect(await findLeftovers(at('local'))).toEqual([]);
     expect(await checkRuntimeFolder(at('local'))).toEqual({ findings: [], usable: true });
+  });
+
+  it('is not put off by a name that merely holds two dots: only a ".." segment is refused (control)', async () => {
+    await mkdir(at('assets..v2'));
+    await mkdir(at('assets..v2.next-0a1b2c3d'));
+    for (const spelling of [at('assets..v2'), `${at('assets..v2')}/.`]) {
+      expect(await findLeftovers(spelling)).toEqual(['assets..v2.next-0a1b2c3d']);
+      expect(await checkRuntimeFolder(spelling)).toEqual({
+        findings: [
+          'assets..v2.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
+        ],
+        usable: true,
+      });
+    }
+    expect(await readManifest(at('assets..v2'))).toEqual(emptyManifest());
+  });
+});
+
+describe('a runtime folder that cannot be listed', () => {
+  const refusal = 'EACCES: permission denied, scandir';
+  /** Listing `folder` fails; every other listing runs as it is. */
+  async function refuseToList(folder: string): Promise<void> {
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(readdir).mockImplementation((async (target: string, ...rest: unknown[]) => {
+      if (target === folder) throw Object.assign(new Error(refusal), { code: 'EACCES' });
+      return (actual.readdir as (...args: unknown[]) => unknown)(target, ...rest);
+    }) as never);
+  }
+
+  it('is a finding for a folder that has no manifest, not an exception', async () => {
+    await mkdir(at('assets'));
+    await refuseToList(at('assets'));
+    expect(await checkRuntimeAssets(at('assets'), checksFor)).toEqual({
+      findings: [`the folder cannot be listed (${refusal})`],
+    });
+  });
+
+  it('is a finding beside the others for a folder that has one', async () => {
+    const { pack } = await commitTo(at('assets'), 'characters/test.gltf');
+    await rm(at('assets', pack.textures.orm));
+    await refuseToList(at('assets'));
+    const { findings } = await checkRuntimeAssets(at('assets'), checksFor);
+    expect(findings).toContain(`the folder cannot be listed (${refusal})`);
+    expect(findings).toContain(`${pack.textures.orm} is in the manifest but missing on disk`);
   });
 });
 

@@ -8,7 +8,7 @@ import {
   KHR_SUPERCOMPRESSION_ZSTD,
   VK_FORMAT_R8G8B8A8_SRGB,
 } from 'ktx-parse';
-import { MeshoptDecoder } from 'meshoptimizer';
+import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diskReader } from './files';
 import { checkRuntimePack, inspectKtx2, resolveUri } from './format';
@@ -707,6 +707,41 @@ describe('G11 runtime packs', () => {
       const result = await check(pack);
       expect(result.findings).toEqual([]);
       expect(result.json).toEqual(JSON.parse(await readFile(path.join(root, pack.gltf), 'utf8')));
+    });
+
+    it('is given every buffer file of the pack, not only the first (control: a view whose data is in the second)', async () => {
+      const pack = await makePack(root);
+      await MeshoptEncoder.ready;
+      const [count, stride] = [4, 16];
+      const data = MeshoptEncoder.encodeGltfBuffer(
+        new Uint8Array(count * stride),
+        count,
+        stride,
+        'ATTRIBUTES',
+      );
+      await writeFile(path.join(root, 'characters/second.bin'), data);
+      pack.json.buffers!.push({ uri: 'second.bin', byteLength: data.length });
+      pack.json.bufferViews!.push({
+        buffer: 0,
+        byteOffset: 0,
+        byteLength: count * stride,
+        byteStride: stride,
+        extensions: {
+          EXT_meshopt_compression: {
+            buffer: 1,
+            byteOffset: 0,
+            byteLength: data.length,
+            byteStride: stride,
+            count,
+            mode: 'ATTRIBUTES',
+            filter: 'NONE',
+          },
+        },
+      });
+      await savePack(pack);
+      const result = await check(pack);
+      expect(result.findings).toEqual([]);
+      expect(result.json).not.toBeNull();
     });
 
     it('prints nothing for an optional extension it does not know (the logger is silent)', async () => {

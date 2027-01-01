@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,6 +7,7 @@ import {
   type BuildRecord,
   MANIFEST_NAME,
   type Manifest,
+  emptyManifest,
   parseManifest,
   serialiseManifest,
 } from './manifest';
@@ -496,6 +497,23 @@ describe('assets:check around the runtime folder', () => {
   const sibling = (name: string) => path.join(root, name);
   const check = () =>
     checkRuntimeAssets(folder(), async (target) => (target === 'tiny' ? tinyChecks : undefined));
+  const drop = (entry: string) =>
+    `${entry} is left over from a promotion that did not finish: delete it`;
+  const keep = (entry: string) =>
+    `${entry} is left over from a promotion that did not finish, and assets does not pass the checks: ` +
+    'keep it until it does, it may be the only good copy';
+  /** A complete generation in a folder next to the runtime folder. */
+  async function generation(name: string): Promise<void> {
+    const pack = await makeCheckablePack(sibling(name));
+    await commitPack(pack, testRecord(pack));
+  }
+  /** Flip one byte of a generation's buffer: its files no longer match its manifest. */
+  async function damage(name: string): Promise<void> {
+    const file = path.join(sibling(name), 'characters/test.bin');
+    const bytes = await readFile(file);
+    bytes[3] ^= 0x01;
+    await writeFile(file, bytes);
+  }
 
   it('fails a folder that holds nothing but a link: a link is not "no runtime assets"', async () => {
     await mkdir(folder());
@@ -551,11 +569,7 @@ describe('assets:check around the runtime folder', () => {
   it('fails a generation left next to an empty runtime folder, instead of calling it "no runtime assets"', async () => {
     await mkdir(folder());
     await mkdir(sibling('assets.next-0a1b2c3d'));
-    expect(await check()).toEqual({
-      findings: [
-        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
-      ],
-    });
+    expect(await check()).toEqual({ findings: [keep('assets.next-0a1b2c3d')] });
   });
 
   it('fails a missing runtime folder whose old generation is parked next to it, and says how to put it back', async () => {
@@ -573,18 +587,11 @@ describe('assets:check around the runtime folder', () => {
     await writeFile(path.join(folder(), MANIFEST_NAME), '{"version": 1,');
     await mkdir(sibling('assets.next-0a1b2c3d'));
     expect(await check()).toEqual({
-      findings: [
-        'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
-        'manifest.json is not valid JSON',
-      ],
+      findings: [keep('assets.next-0a1b2c3d'), 'manifest.json is not valid JSON'],
     });
   });
 
-  describe('a parked generation is asked to be deleted only once the runtime folder beside it passes', () => {
-    const keep = (entry: string) =>
-      `${entry} is left over from a promotion that did not finish, and assets does not pass the checks: ` +
-      'keep it until it does, it may be the only good copy';
-
+  describe('a leftover generation is asked to be deleted only once the runtime folder beside it passes', () => {
     it('lists what a promotion left next to a link in the place of the runtime folder', async () => {
       await mkdir(sibling('real'));
       await symlink(sibling('real'), folder());
@@ -593,8 +600,66 @@ describe('assets:check around the runtime folder', () => {
       expect(await check()).toEqual({
         findings: [
           'assets is a link; the runtime folder must be a real folder',
-          'assets.next-0a1b2c3d is left over from a promotion that did not finish: delete it',
+          keep('assets.next-0a1b2c3d'),
           keep('assets.previous-aabbccdd'),
+        ],
+      });
+    });
+
+    it('keeps a parked generation next to a manifest that lists no pack: that folder is not a generation', async () => {
+      await mkdir(folder());
+      await writeFile(path.join(folder(), MANIFEST_NAME), serialiseManifest(emptyManifest()));
+      await generation('assets.previous-aabbccdd');
+      expect(await check()).toEqual({ findings: [keep('assets.previous-aabbccdd')] });
+    });
+
+    it('reports a manifest that cannot be read instead of throwing, and keeps the parked generation beside it', async () => {
+      await mkdir(path.join(folder(), MANIFEST_NAME), { recursive: true });
+      await generation('assets.previous-aabbccdd');
+      expect(await check()).toEqual({
+        findings: [
+          keep('assets.previous-aabbccdd'),
+          expect.stringMatching(/^manifest\.json cannot be read \(EISDIR/),
+        ],
+      });
+    });
+
+    it('leaves the choice to you when two generations stand in for a missing folder, and deletes nothing first', async () => {
+      await generation('assets.next-0a1b2c3d');
+      await generation('assets.previous-aabbccdd');
+      await damage('assets.previous-aabbccdd');
+      expect(await check()).toEqual({
+        findings: [
+          'assets is missing and 2 generations are left next to it ' +
+            '(assets.next-0a1b2c3d, assets.previous-aabbccdd); only one of them can be assets: ' +
+            'rename the one to keep and run assets:check, which then says which of the others ' +
+            'are safe to delete',
+        ],
+      });
+    });
+
+    it('then judges the folder it was renamed to: "delete it" comes only when that one passes', async () => {
+      await generation('assets.next-0a1b2c3d');
+      await generation('assets.previous-aabbccdd');
+      await damage('assets.previous-aabbccdd');
+
+      await rename(sibling('assets.previous-aabbccdd'), folder());
+      const wrong = await check();
+      expect(wrong.findings[0]).toBe(keep('assets.next-0a1b2c3d'));
+      expect(wrong.findings).toContain('characters/test.bin does not match its manifest hash');
+      expect(wrong.findings.filter((finding) => finding.endsWith(': delete it'))).toEqual([]);
+
+      await rename(folder(), sibling('assets.previous-aabbccdd'));
+      await rename(sibling('assets.next-0a1b2c3d'), folder());
+      expect(await check()).toEqual({ findings: [drop('assets.previous-aabbccdd')] });
+    });
+
+    it('says the one staged generation that is left should be renamed and checked, not deleted', async () => {
+      await generation('assets.next-0a1b2c3d');
+      expect(await check()).toEqual({
+        findings: [
+          'assets is missing and assets.next-0a1b2c3d holds the generation a promotion was ' +
+            'staging: rename assets.next-0a1b2c3d to assets and run assets:check on it',
         ],
       });
     });
@@ -644,4 +709,54 @@ describe('assets:check around the runtime folder', () => {
       expect(findings.length).toBeGreaterThan(1);
     });
   });
+});
+
+describe('assets:check on an entry of the runtime folder that cannot be read', () => {
+  const checksFor = async (target: string) => (target === 'tiny' ? tinyChecks : undefined);
+  /** What stands in the place of a file. Reading each one fails in its own way (EISDIR, ELOOP, ENOENT). */
+  const replacements: Record<string, (file: string, folder: string) => Promise<void>> = {
+    'a folder': async (file) => {
+      await rm(file);
+      await mkdir(file);
+    },
+    'a link to itself': async (file) => {
+      await rm(file);
+      await symlink(path.basename(file), file);
+    },
+    'a link to a folder': async (file, folder) => {
+      await rm(file);
+      await symlink(folder, file);
+    },
+    'a link to nothing': async (file) => {
+      await rm(file);
+      await symlink(path.join(root, 'nowhere'), file);
+    },
+  };
+
+  it.each(Object.keys(replacements))(
+    'reports %s in the place of each file of a pack as a finding that names it, never as an exception',
+    async (kind) => {
+      const sample = await makeCheckablePack(path.join(root, 'sample'));
+      const committed = await commitPack(sample, testRecord(sample));
+      const names = [MANIFEST_NAME, ...Object.keys(committed.files)];
+      expect(names).toHaveLength(7);
+
+      const failures: string[] = [];
+      for (const [index, name] of names.entries()) {
+        const folder = path.join(root, `case-${index}`);
+        const pack = await makeCheckablePack(folder);
+        await commitPack(pack, testRecord(pack));
+        await replacements[kind](path.join(folder, name), folder);
+        try {
+          const { findings } = await checkRuntimeAssets(folder, checksFor);
+          if (!findings.some((finding) => finding.includes(name))) {
+            failures.push(`${name}: no finding names it`);
+          }
+        } catch (error) {
+          failures.push(`${name}: threw ${(error as Error).message}`);
+        }
+      }
+      expect(failures).toEqual([]);
+    },
+  );
 });
