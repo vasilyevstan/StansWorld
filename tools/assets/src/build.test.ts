@@ -130,6 +130,7 @@ beforeEach(async () => {
   await rm(sandbox.counter, { force: true });
   await rm(`${sandbox.counter}.args`, { force: true });
   await rm(sandbox.template, { recursive: true, force: true });
+  await rm(sandbox.secondTemplate, { recursive: true, force: true });
   await stage(sandbox.template);
   process.env.FAKE_BLENDER_STAGE = sandbox.template;
   process.env.FAKE_BLENDER_COUNTER = sandbox.counter;
@@ -203,6 +204,14 @@ describe('buildTarget', () => {
     await buildTarget(target, environment(), options);
     await writeFile(path.join(sandbox.runtime, 'stray.txt'), 'not in the manifest');
     const before = await snapshot(sandbox.runtime);
+    // A different build of the target, so that promoting it would change the folder.
+    await stage(sandbox.secondTemplate, {
+      maps: {
+        ...MAPS,
+        'maps/body_basecolor.png': png((x, y) => [(x + y) % 2 ? 200 : 41, 90, 60]),
+      },
+    });
+    process.env.FAKE_BLENDER_STAGE = sandbox.secondTemplate;
 
     const result = await buildTarget(target, environment(), options);
 
