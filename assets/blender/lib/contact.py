@@ -147,8 +147,14 @@ def place_rig(cam, lights, look, azimuth_deg, distance, focus):
     aim(lights['rim'], focus)
 
 
-def render_crop(cam, distance, crop_w, crop_h, path, focus_z=FOCUS_Z):
+def render_crop(cam, distance, crop_w, crop_h, path, focus_z=FOCUS_Z, backdrop=None):
+    """Render a centred crop. `backdrop` (sRGB grey level) composites the character over a flat colour
+    instead of the sky; the sky still lights it."""
     scene = bpy.context.scene
+    scene.render.film_transparent = backdrop is not None
+    ground = bpy.data.objects.get('ground')
+    if ground:
+        ground.hide_render = backdrop is not None
     scene.render.use_border = True
     scene.render.use_crop_to_border = True
     x0 = (WIDTH - crop_w) // 2
@@ -163,6 +169,9 @@ def render_crop(cam, distance, crop_w, crop_h, path, focus_z=FOCUS_Z):
     img.colorspace_settings.name = 'Non-Color'
     arr = np.array(img.pixels[:], dtype=np.float32).reshape(img.size[1], img.size[0], 4)
     bpy.data.images.remove(img)
+    if backdrop is not None:
+        a = arr[..., 3:4]
+        arr = np.concatenate([arr[..., :3] * a + backdrop * (1 - a), a], axis=-1)
     return np.flipud(arr[..., :3])
 
 
@@ -249,9 +258,11 @@ def write_sidecar(path, data):
     Path(path).write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
 
 
-def glass_shadow_passthrough():
+def glass_shadow_passthrough(name='cosmo_glass'):
     """Render-only: shadow rays pass through the dome glass so it does not shade the face or cause fireflies."""
-    mat = bpy.data.materials.get('glass')
+    mat = bpy.data.materials.get(name)
+    if mat is None:
+        return
     nt = mat.node_tree
     bsdf = nt.nodes['Principled BSDF']
     out = nt.nodes['Material Output']

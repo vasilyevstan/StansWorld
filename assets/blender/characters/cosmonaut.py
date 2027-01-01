@@ -1,10 +1,14 @@
-"""The male Small Cosmonaut (catalog archetype 1): blockout geometry, skinned to the shared rig.
+"""The male Small Cosmonaut (catalog archetype 1): geometry, UV islands, maps, materials, export.
 
 Run: Blender -b --factory-startup --python-exit-code 1 -P cosmonaut.py -- --out <stage dir>
 The contact-sheet runner imports `build_character` instead. Units are metres, Z up, the character
-faces -Y, its left side is +X. Bands are built from the same parametric code with a detail factor.
+faces -Y, its left side is +X. All four bands come from the same parametric code: a band only
+chooses how many segments, rings and optional primitives it builds, so every band shares one UV
+layout (islands are named by the builder call that made them, see lib/shapes.py). A band may skip
+whole call lines or trailing loop iterations, never middle ones.
 """
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -13,10 +17,13 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib import rigspec, shapes  # noqa: E402
-from lib.shapes import Shape, capsule, disc, ellipsoid, loft, path_tube, pillbox, stations_loft  # noqa: E402
+from lib import atlas, rigspec, shapes  # noqa: E402
+from lib.shapes import Shape, capsule, card, disc, ellipsoid, path_tube, pillbox, stations_loft  # noqa: E402
 
-BAND_DETAIL = {'lodH': 1.0, 'lod0': 0.41}
+BAND_DETAIL = {'lodH': 1.0, 'lod0': 0.45, 'lod1': 0.24, 'lod2': 0.06}
+LEVEL = {'lodH': 3, 'lod0': 2, 'lod1': 1, 'lod2': 0}
+ALL_BANDS = ('lodH', 'lod0', 'lod1', 'lod2')
+
 NODES = [
     'body',
     'top_01_cosmonaut_suit',
@@ -25,42 +32,39 @@ NODES = [
     'headwear_01_cosmonaut_dome',
     'back_01_cosmonaut_backpack',
     'hair_03_short',
+    'hair_03_short_cropped',
 ]
-
-# catalog preset (archetype 1): skin 3, hair colour 3, colourways top/bottom/headwear 1, shoes 18, back 7
-PALETTE = {
-    'skin': ('#e3b48f', 0.55, 0.0),
-    'hair': ('#4a2b1a', 0.6, 0.0),
-    'eye_white': ('#f4f1ea', 0.15, 0.0),
-    'iris': ('#6b4a2a', 0.25, 0.0),
-    'pupil': ('#0b0b0d', 0.2, 0.0),
-    'lip': ('#c9685f', 0.5, 0.0),
-    'suit_main': ('#e8edf0', 0.72, 0.0),
-    'suit_trim': ('#2f6fbd', 0.65, 0.0),
-    'suit_accent': ('#f0852d', 0.6, 0.0),
-    'suit_dark': ('#2c3136', 0.55, 0.0),
-    'metal': ('#b9c0c7', 0.28, 1.0),
-    'rubber': ('#1f2226', 0.85, 0.0),
-    'boot_main': ('#34383d', 0.6, 0.0),
-    'boot_trim': ('#f2b632', 0.6, 0.0),
-    'pack_main': ('#4d5a66', 0.6, 0.0),
-    'pack_trim': ('#c9d2d9', 0.6, 0.0),
-    'pack_accent': ('#e05a47', 0.55, 0.0),
+# Named detail nodes per part, built at lodH and lod0 (lod1 and lod2 bake them into the part mesh and the maps).
+DETAILS = {
+    'body': ['eyes', 'eyelids', 'brows', 'nose', 'lips', 'ears'],
+    'top_01_cosmonaut_suit': ['collar', 'cuffs', 'belt', 'chest_panel', 'patches', 'hoses', 'zip', 'elbow_pads',
+                              'pockets', 'fingers'],
+    'bottom_01_cosmonaut_suit': ['hems', 'knee_pads', 'pockets'],
+    'shoes_01_cosmonaut_boots': ['soles', 'treads', 'buckles'],
+    'headwear_01_cosmonaut_dome': ['rim', 'lamps', 'connectors'],
+    'back_01_cosmonaut_backpack': ['valves', 'straps', 'antenna'],
+    'hair_03_short': ['cards', 'flyaways'],
+    'hair_03_short_cropped': [],
 }
-EMISSIVE = {'eye_hi': ('#ffffff', 3.0), 'light_green': ('#5cff9a', 4.0), 'light_red': ('#ff4d3d', 4.0),
-            'light_cyan': ('#6fe8ff', 3.0)}
+REGIONS = ['head', 'torso', 'arms', 'hands', 'hips', 'legs', 'feet']  # the catalog's region order
+PAGE_MATERIAL = {'atlas': 'cosmo_atlas', 'hair': 'cosmo_hair', 'glass': 'cosmo_glass'}
 
 HEAD_C = np.array(rigspec.HEAD_CENTER)
 HEAD_R = np.array([0.178, 0.170, 0.200])
 CHEEK = 0.20
+UNDER = 0.012  # the bare body is this much smaller than the suit over it, so no skin shows through it
 
-REGIONS = ['head', 'torso', 'arms', 'hands', 'hips', 'legs', 'feet']
+DOME_C = 0.99
+DOME_RXY, DOME_RZ = 0.2235, 0.272
+DOME_BASE_Z = 0.83
+RIM_Z0, RIM_Z1, RIM_R = 0.765, 0.830, 0.186
+HAIR_DOME_CLEAR = 0.006
+HAIR_C = HEAD_C + (0, 0.006, 0.012)
+HAIR_R = np.array([0.186, 0.180, 0.204])
 
-# (joints allowed to carry a vertex of that tag, joints favoured by a multiplier)
 
 def _finger_names(side):
-    spec = rigspec.load_spec()
-    return [j['name'] for j in spec['joints'] if j['name'].endswith(f'_{side}') and any(
+    return [j['name'] for j in rigspec.load_spec()['joints'] if j['name'].endswith(f'_{side}') and any(
         k in j['name'] for k in ('thumb', 'index', 'middle', 'ring', 'pinky'))]
 
 
@@ -82,42 +86,6 @@ def skin_rules():
         'pack': (['j03_spine2'], None),
         'antenna': (['j03_spine2', 'j41_antenna_1', 'j42_antenna_2'], None),
     }
-
-
-def linear(hexstr):
-    h = hexstr.lstrip('#')
-    c = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
-    return tuple(((x + 0.055) / 1.055) ** 2.4 if x > 0.04045 else x / 12.92 for x in c) + (1.0,)
-
-
-def make_materials():
-    mats = {}
-    for name, (colour, rough, metal) in PALETTE.items():
-        m = bpy.data.materials.new(name)
-        m.use_nodes = True
-        b = m.node_tree.nodes['Principled BSDF']
-        b.inputs['Base Color'].default_value = linear(colour)
-        b.inputs['Roughness'].default_value = rough
-        b.inputs['Metallic'].default_value = metal
-        mats[name] = m
-    for name, (colour, strength) in EMISSIVE.items():
-        m = bpy.data.materials.new(name)
-        m.use_nodes = True
-        b = m.node_tree.nodes['Principled BSDF']
-        b.inputs['Base Color'].default_value = linear(colour)
-        b.inputs['Emission Color'].default_value = linear(colour)
-        b.inputs['Emission Strength'].default_value = strength
-        mats[name] = m
-    m = bpy.data.materials.new('glass')
-    m.use_nodes = True
-    b = m.node_tree.nodes['Principled BSDF']
-    b.inputs['Base Color'].default_value = (0.82, 0.93, 1.0, 1.0)
-    b.inputs['Roughness'].default_value = 0.02
-    b.inputs['IOR'].default_value = 1.03
-    b.inputs['Transmission Weight'].default_value = 1.0
-    b.inputs['Alpha'].default_value = 1.0
-    mats['glass'] = m
-    return mats
 
 
 # ---- shape helpers ----------------------------------------------------------------------------
@@ -142,10 +110,10 @@ def head_surface_y(x, z):
     return HEAD_C[1] - HEAD_R[1] * f * math.sqrt(max(inside, 0.0))
 
 
-TORSO = [  # z, half width, half depth of the bare torso
+TORSO = [  # z, half width, half depth of the bare torso; the top closes into the neck
     (0.335, 0.0, 0.0), (0.345, 0.075, 0.058), (0.385, 0.130, 0.100), (0.42, 0.145, 0.108),
     (0.50, 0.135, 0.100), (0.60, 0.145, 0.108), (0.68, 0.152, 0.106), (0.722, 0.125, 0.090),
-    (0.745, 0.070, 0.055), (0.752, 0.0, 0.0),
+    (0.738, 0.066, 0.058), (0.745, 0.0, 0.0),
 ]
 
 
@@ -153,19 +121,59 @@ def torso_at(z, inflate=0.0):
     zs = [t[0] for t in TORSO]
     w = float(np.interp(z, zs, [t[1] for t in TORSO]))
     d = float(np.interp(z, zs, [t[2] for t in TORSO]))
-    return (0.0, 0.0, z), d + inflate, w + inflate  # (position, r_front, r_side)
+    k = 1.0 if w > 0 else 0.0
+    return (0.0, 0.0, z), d + inflate * k, w + inflate * k  # (position, r_front, r_side)
+
+
+def suit_y(x, z, inflate=0.016):
+    """Front (-Y) surface of the suit torso at (x, z)."""
+    _pos, d, w = torso_at(z, inflate)
+    return -d * math.sqrt(max(1.0 - (x / w) ** 2, 0.0))
+
+
+class Parts:
+    """One catalog node at one band: the main mesh plus its named detail meshes."""
+
+    def __init__(self, node, band):
+        self.node, self.band = node, band
+        self.main = Shape(node)
+        self.det = {}
+        self.sink = Shape('sink')  # primitives a band does not keep land here and are dropped
+        self.marks = {}
+
+    def d(self, name, keep_level=None):
+        """Target for a detail. At lodH and lod0 it is its own node; below that it is baked into the
+        main mesh when the band is at least `keep_level`, else dropped."""
+        level = LEVEL[self.band]
+        if level >= 2:
+            if name not in self.det:
+                self.det[name] = Shape(f'{self.node}__{name}')
+            return self.det[name]
+        if keep_level is not None and level >= keep_level:
+            return self.main
+        return self.sink
 
 
 class Builder:
     def __init__(self, band):
         self.band = band
         self.q = BAND_DETAIL[band]
+        self.level = LEVEL[band]
 
     def seg(self, n):
-        return max(8, 2 * round(n * self.q / 2))
+        floor = (4, 8, 6, 8)[self.level]
+        return max(floor, 2 * round(n * self.q / 2))
 
     def rings(self, n):
-        return max(3, round(n * self.q))
+        return max((1, 2, 2, 3)[self.level], round(n * self.q))
+
+    def pick(self, h, z, one, two):
+        return (two, one, z, h)[self.level]
+
+    @property
+    def under(self):
+        """Coarser suits cut deeper chords, so the bare body hides further under them."""
+        return (0.036, 0.030, 0.022, UNDER)[self.level]
 
 
 def arm_dir(s):
@@ -180,148 +188,203 @@ def frame_z(d):
     return np.array([e_x, e_y, e_z])
 
 
-def mirror_x(p):
-    return np.array([-p[0], p[1], p[2]])
-
-
-# ---- parts ------------------------------------------------------------------------------------
+# ---- body -------------------------------------------------------------------------------------
 
 def build_body(b):
-    sh = Shape()
+    out = Parts('body', b.band)
+    sh = out.main
     P = rigspec.joint_positions()
     S, R = b.seg, b.rings
-    # head
+    Hd = (lambda n: 4) if b.level == 0 else S  # regions the suit hides keep their primitive but stay minimal at lod2
     t = Shape()
-    ellipsoid(t, HEAD_C, HEAD_R, S(40), R(28), 'skin', 'head')
+    ellipsoid(t, HEAD_C, HEAD_R, max(8, S(40)), max(3, R(26)), 'skin', 'head')
     t.set_points(head_deform(t.points()))
     sh.merge(t)
-    capsule(sh, (0, 0, 0.715), (0, 0, 0.83), 0.058, 0.056, S(20), R(4), 'skin', 'head', mid=2)
+    out.marks['head'] = sh.labels[-1]
+    capsule(sh, (0, 0, 0.715), (0, 0, 0.83), 0.058, 0.056, S(20), R(4), 'skin', 'head', mid=b.pick(2, 2, 1, 1))
+    hip_st = [torso_at(z, -b.under) for z in (0.335, 0.345, 0.385, 0.42)]
+    tor_st = [torso_at(z, -b.under) for z in (0.42, 0.50, 0.60, 0.68, 0.722, 0.738, 0.745)]
+    stations_loft(sh, hip_st, Hd(32), 'skin', 'hips')
+    stations_loft(sh, tor_st, Hd(32), 'skin', 'torso')
+    k = b.under * 0.6
     for s in (1, -1):
-        ellipsoid(sh, (0.172 * s, 0.006, 0.985), (0.013, 0.028, 0.034), S(14), R(8), 'skin', 'head')
-    ellipsoid(sh, (0, head_surface_y(0, 0.945) + 0.002, 0.945), (0.016, 0.019, 0.016), S(14), R(8), 'skin', 'head')
+        side = 'l' if s == 1 else 'r'
+        n = 6 if s == 1 else 10
+        sh_p, el, wr = (P[f'j{n + 1:02d}_upper_arm_{side}'][0], P[f'j{n + 2:02d}_forearm_{side}'][0],
+                        P[f'j{n + 3:02d}_hand_{side}'][0])
+        m = b.pick(2, 2, 1, 1)
+        capsule(sh, sh_p, el, 0.052 - k, 0.046 - k, Hd(20), R(5), 'skin', 'arms', mid=m)
+        capsule(sh, el, wr, 0.046 - k, 0.040 - k, Hd(20), R(4), 'skin', 'arms', cap0=False, cap1=False, mid=m)
+        d = arm_dir(s)
+        ellipsoid(sh, wr + d * 0.026, (0.020, 0.033, 0.030), Hd(20), R(12), 'skin', 'hands', axes=frame_z(d))
+        leg_n = 14 if s == 1 else 18
+        hip, knee, ankle = (P[f'j{leg_n:02d}_thigh_{side}'][0], P[f'j{leg_n + 1:02d}_shin_{side}'][0],
+                            P[f'j{leg_n + 2:02d}_foot_{side}'][0])
+        capsule(sh, hip, knee, 0.062 - k, 0.052 - k, Hd(20), R(5), 'skin', 'legs', mid=m)
+        capsule(sh, knee, ankle, 0.052 - k, 0.042 - k, Hd(20), R(4), 'skin', 'legs', mid=m)
+        x = ankle[0]
+        foot = [((x, 0.092, 0.045), 0, 0), ((x, 0.086, 0.047), 0.040, 0.040), ((x, 0.05, 0.05), 0.048, 0.050),
+                ((x, -0.02, 0.046), 0.050, 0.040), ((x, -0.09, 0.040), 0.050, 0.034),
+                ((x, -0.15, 0.034), 0.042, 0.028), ((x, -0.175, 0.030), 0, 0)]
+        stations_loft(sh, foot, Hd(20), 'skin', 'feet', front=(1, 0, 0))
+
+    # eyes: sunk into the head so about 45 percent of the eyeball shows
+    eyes, lids = out.d('eyes'), out.d('eyelids')
+    rX, rY, rZ = 0.034, 0.024, 0.037
     for s in (1, -1):
         x, z = 0.075 * s, 0.975
-        ye = -0.140
-        ellipsoid(sh, (x, ye, z), (0.036, 0.030, 0.042), S(24), R(16), 'eye_white', 'head')
-        ellipsoid(sh, (x, -0.158, z - 0.003), (0.024, 0.014, 0.027), S(20), R(12), 'iris', 'head')
-        ellipsoid(sh, (x, -0.1625, z - 0.003), (0.012, 0.012, 0.0135), S(14), R(8), 'pupil', 'head')
-        ellipsoid(sh, (x + 0.008 * s, -0.1655, z + 0.009), (0.0065, 0.008, 0.0075), S(10), R(6), 'eye_hi', 'head')
-        brow = [(x + (i - 2) * 0.016 * s, 0, 1.040 + 0.004 * (1 - abs(i - 2) / 2) + 0.005 * (i - 2) * 0.5) for i in range(5)]
+        cy = head_surface_y(x, z) + 0.10 * rY
+        ey = cy - rY
+        ellipsoid(eyes, (x, cy, z), (rX, rY, rZ), S(20), R(12), 'eye_white', 'rigid_head')
+        ellipsoid(eyes, (x, ey + 0.002, z), (0.0190, 0.005, 0.0190), S(20), R(10), 'iris', 'rigid_head')
+        ellipsoid(eyes, (x, ey + 0.0012, z), (0.0098, 0.005, 0.0098), S(14), R(8), 'pupil', 'rigid_head')
+        ellipsoid(eyes, (x + 0.0062, ey + 0.0005, z + 0.0068), (0.0052, 0.005, 0.0052), S(10), R(6), 'eye_hi',
+                  'rigid_head')
+        ellipsoid(lids, (x, cy, z), (rX * 1.07, rY * 1.20, rZ * 1.07), S(24), R(8), 'skin', 'rigid_head',
+                  phi=(37.0, 90.0))
+    brows = out.d('brows')
+    for s in (1, -1):
+        x = 0.075 * s
+        brow = [(x + (i - 2) * 0.016 * s, 0, 1.040 + 0.004 * (1 - abs(i - 2) / 2) + 0.005 * (i - 2) * 0.5)
+                for i in range(5)]
         brow = [(px, head_surface_y(px, pz) - 0.002, pz) for px, _y, pz in brow]
-        path_tube(sh, brow, 0.0065, S(8), 'hair', 'head')
+        path_tube(brows, brow, 0.0065, S(8), 'hair', 'rigid_head')
+    ellipsoid(out.d('nose'), (0, head_surface_y(0, 0.945) + 0.002, 0.945), (0.016, 0.019, 0.016), S(14), R(8),
+              'skin', 'rigid_head')
     smile = []
     for i in range(7):
         x = (i - 3) * 0.0115
         z = 0.905 + 0.016 * (x / 0.0345) ** 2
         smile.append((x, head_surface_y(x, z) - 0.002, z))
-    path_tube(sh, smile, 0.0055, S(8), 'lip', 'head')
-    # torso and hips
-    hip_st = [torso_at(z) for z in (0.335, 0.345, 0.385, 0.42)]
-    tor_st = [torso_at(z) for z in (0.42, 0.50, 0.60, 0.68, 0.722, 0.745, 0.752)]
-    stations_loft(sh, hip_st, S(32), 'skin', 'hips')
-    stations_loft(sh, tor_st, S(32), 'skin', 'torso')
-    # limbs
+    path_tube(out.d('lips'), smile, 0.0055, S(8), 'lip', 'rigid_head')
+    ears = out.d('ears')
     for s in (1, -1):
-        side = 'l' if s == 1 else 'r'
-        n = 6 if s == 1 else 10
-        sh_p, el, wr = P[f'j{n + 1:02d}_upper_arm_{side}'][0], P[f'j{n + 2:02d}_forearm_{side}'][0], P[f'j{n + 3:02d}_hand_{side}'][0]
-        capsule(sh, sh_p, el, 0.052, 0.046, S(20), R(5), 'skin', 'arms')
-        capsule(sh, el, wr, 0.046, 0.040, S(20), R(4), 'skin', 'arms', cap0=False, cap1=False)
-        d = arm_dir(s)
-        ellipsoid(sh, wr + d * 0.042, (0.022, 0.036, 0.047), S(20), R(12), 'skin', 'hands', axes=frame_z(d))
-        base = 44 if side == 'l' else 54
-        for i, fname in enumerate(('thumb', 'index', 'middle', 'ring', 'pinky')):
-            a1, a2 = P[f'j{base + 2 * i:02d}_{fname}_1_{side}'], P[f'j{base + 2 * i + 1:02d}_{fname}_2_{side}']
-            r = 0.0115 if fname == 'thumb' else 0.0105
-            capsule(sh, a1[0], a1[1], r, r * 0.95, S(10), R(3), 'skin', 'hands', mid=1)
-            capsule(sh, a2[0], a2[1], r * 0.95, r * 0.85, S(10), R(3), 'skin', 'hands', mid=1)
-        leg_n = 14 if s == 1 else 18
-        hip, knee, ankle = (P[f'j{leg_n:02d}_thigh_{side}'][0], P[f'j{leg_n + 1:02d}_shin_{side}'][0],
-                            P[f'j{leg_n + 2:02d}_foot_{side}'][0])
-        capsule(sh, hip, knee, 0.062, 0.052, S(20), R(5), 'skin', 'legs')
-        capsule(sh, knee, ankle, 0.052, 0.042, S(20), R(4), 'skin', 'legs')
-        x = ankle[0]
-        foot = [((x, 0.092, 0.045), 0, 0), ((x, 0.086, 0.047), 0.040, 0.040), ((x, 0.05, 0.05), 0.048, 0.050),
-                ((x, -0.02, 0.046), 0.050, 0.040), ((x, -0.09, 0.040), 0.050, 0.034),
-                ((x, -0.15, 0.034), 0.042, 0.028), ((x, -0.175, 0.030), 0, 0)]
-        stations_loft(sh, foot, S(20), 'skin', 'feet', front=(1, 0, 0))
-    return sh
+        ellipsoid(ears, (0.172 * s, 0.006, 0.985), (0.013, 0.028, 0.034), S(14), R(8), 'skin', 'rigid_head')
+    return out
 
 
-def suit_profile_stations(z0, z1, inflate, n):
-    return [torso_at(z, inflate) for z in np.linspace(z0, z1, n)]
-
+# ---- suit -------------------------------------------------------------------------------------
 
 def build_suit_top(b):
-    sh = Shape()
+    out = Parts('top_01_cosmonaut_suit', b.band)
+    sh = out.main
     P = rigspec.joint_positions()
     S, R = b.seg, b.rings
-    st = suit_profile_stations(0.385, 0.738, 0.016, R(9))
-    st[-1] = ((0, 0, 0.745), 0.086, 0.093)
+    st = [torso_at(float(z), 0.016) for z in np.linspace(0.385, 0.734, max(R(9), 5))]
     stations_loft(sh, st, S(36), 'suit_main', 'torso', cap_start=False, cap_end=False)
-    # collar
-    stations_loft(sh, [((0, 0, 0.728), 0.100, 0.107), ((0, 0, 0.758), 0.096, 0.101)], S(32), 'suit_trim', 'torso', p=2.0)
-    # belt
-    stations_loft(sh, [((0, 0, 0.425), 0.128, 0.165), ((0, 0, 0.462), 0.124, 0.160)], S(36), 'suit_trim', 'torso', p=2.3)
-    pillbox(sh, (0, -0.127, 0.443), (0.022, 0.026, 0.008), S(16), 'metal', 'torso', axis_dir=(0, -1, 0), front=(0, 0, 1))
-    # chest panel, lights, buttons
-    pillbox(sh, (0, -0.126, 0.602), (0.036, 0.047, 0.010), S(16), 'suit_dark', 'torso', axis_dir=(0, -1, 0), front=(0, 0, 1), p=5.0)
-    pillbox(sh, (0, -0.1345, 0.618), (0.013, 0.030, 0.003), S(12), 'light_cyan', 'torso', axis_dir=(0, -1, 0), front=(0, 0, 1))
-    for i, (mat, dx) in enumerate((('suit_accent', -0.025), ('light_green', 0.0), ('light_red', 0.025))):
-        ellipsoid(sh, (dx, -0.1345, 0.584), (0.0085, 0.0045, 0.0085), S(12), R(5), mat, 'torso')
-    # patches: mission patch (left chest) and a flag decal on the left sleeve
-    disc(sh, (0.088, -0.113, 0.642), (0.35, -0.93, 0), 0.024, 0.006, S(20), 'suit_trim', 'torso')
-    disc(sh, (0.088, -0.1165, 0.642), (0.35, -0.93, 0), 0.015, 0.006, S(20), 'suit_accent', 'torso')
-    # hoses from the chest connectors round the ribs to the backpack
+    collar = out.d('collar', 1)
+    stations_loft(collar, [((0, 0, 0.722), 0.098, 0.104), ((0, 0, 0.738), 0.098, 0.104), ((0, 0, 0.752), 0.080, 0.086),
+                           ((0, 0, 0.764), 0.064, 0.066), ((0, 0, 0.792), 0.063, 0.065)], S(32), 'suit_trim', 'torso',
+                  p=2.0, cap_start=False,
+                  cap_end=False)
+    belt = out.d('belt', 1)
+    stations_loft(belt, [((0, 0, 0.425), 0.128, 0.165), ((0, 0, 0.462), 0.124, 0.160)], S(36), 'suit_trim', 'torso',
+                  p=2.3)
+    pillbox(belt, (0, -0.127, 0.443), (0.022, 0.026, 0.008), S(16), 'metal', 'torso', axis_dir=(0, -1, 0),
+            front=(0, 0, 1))
+    panel = out.d('chest_panel', 1)
+    pillbox(panel, (0, -0.126, 0.602), (0.036, 0.047, 0.010), S(16), 'suit_dark', 'torso', axis_dir=(0, -1, 0),
+            front=(0, 0, 1), p=5.0)
+    pillbox(panel, (0, -0.1345, 0.618), (0.013, 0.030, 0.003), S(12), 'light_cyan', 'torso', axis_dir=(0, -1, 0),
+            front=(0, 0, 1))
+    for mat, dx in (('suit_accent', -0.025), ('light_green', 0.0), ('light_red', 0.025)):
+        ellipsoid(panel, (dx, -0.1345, 0.584), (0.0085, 0.0045, 0.0085), S(12), R(5), mat, 'torso')
+    patches = out.d('patches')
+    ny = suit_y(0.088, 0.642)
+    disc(patches, (0.088, ny - 0.002, 0.642), (0.35, -0.93, 0), 0.024, 0.006, S(20), 'suit_trim', 'torso')
+    disc(patches, (0.088, ny - 0.005, 0.642), (0.35, -0.93, 0), 0.015, 0.006, S(20), 'suit_accent', 'torso')
+    for i, mat in enumerate(('suit_trim', 'suit_main', 'suit_accent')):
+        pz = 0.642 + 0.009 * (1 - i)
+        pillbox(patches, (-0.088, suit_y(-0.088, pz) - 0.003, pz), (0.0045, 0.022, 0.0045), S(8), mat, 'torso',
+                axis_dir=(0, -1, 0), front=(0, 0, 1), p=3.0)
+    zip_ = out.d('zip')
+    path_tube(zip_, [(0.0, suit_y(0, z) - 0.002, z) for z in np.linspace(0.73, 0.47, 6)], 0.0045, S(8), 'metal', 'torso')
+    pillbox(zip_, (0, suit_y(0, 0.715) - 0.006, 0.705), (0.010, 0.0055, 0.003), S(8), 'metal', 'torso',
+            axis_dir=(0, -1, 0), front=(0, 0, 1))
+    pockets = out.d('pockets')
+    for s in (1, -1):
+        px, pz = 0.105 * s, 0.53
+        pillbox(pockets, (px, suit_y(px, pz) - 0.001, pz), (0.032, 0.036, 0.006), S(12), 'suit_main', 'torso',
+                axis_dir=(0, -1, 0), front=(0, 0, 1), p=4.0)
+        pillbox(pockets, (px, suit_y(px, pz + 0.022) - 0.005, pz + 0.022), (0.006, 0.034, 0.003), S(8), 'suit_trim',
+                'torso', axis_dir=(0, -1, 0), front=(0, 0, 1), p=3.0)
+    hoses = out.d('hoses')
     for s in (1, -1):
         conn = (0.052 * s, -0.133, 0.566)
-        capsule(sh, (conn[0], conn[1] + 0.016, conn[2]), (conn[0], conn[1] - 0.008, conn[2]), 0.0165, 0.0165, S(12), R(2), 'metal', 'torso', cap0=False, front=(0, 0, 1))
-        path = []
-        for th in np.linspace(0.55, 2.55, 11):
-            path.append((s * 0.176 * math.sin(th), -0.135 * math.cos(th) - 0.002, 0.57 - 0.03 * math.sin(th * 0.5)))
-        path_tube(sh, [(conn[0], conn[1], conn[2])] + path[1:], 0.0115, S(10), 'suit_dark', 'torso')
-    # sleeves, cuffs, gloves
+        capsule(hoses, (conn[0], conn[1] + 0.016, conn[2]), (conn[0], conn[1] - 0.008, conn[2]), 0.0165, 0.0165,
+                S(12), R(2), 'metal', 'torso', cap0=False, front=(0, 0, 1))
+        path = [(s * 0.176 * math.sin(th), -0.135 * math.cos(th) - 0.002, 0.57 - 0.03 * math.sin(th * 0.5))
+                for th in np.linspace(0.55, 2.55, 11)]
+        path_tube(hoses, [conn] + path[1:], 0.0115, S(10), 'suit_dark', 'torso')
+    cuffs = out.d('cuffs', 1)
+    pads = out.d('elbow_pads')
+    fingers = out.d('fingers')
     for s in (1, -1):
         side = 'l' if s == 1 else 'r'
         n = 6 if s == 1 else 10
-        sh_p, el, wr = P[f'j{n + 1:02d}_upper_arm_{side}'][0], P[f'j{n + 2:02d}_forearm_{side}'][0], P[f'j{n + 3:02d}_hand_{side}'][0]
+        sh_p, el, wr = (P[f'j{n + 1:02d}_upper_arm_{side}'][0], P[f'j{n + 2:02d}_forearm_{side}'][0],
+                        P[f'j{n + 3:02d}_hand_{side}'][0])
         d = arm_dir(s)
         capsule(sh, sh_p, el, 0.067, 0.061, S(24), R(6), 'suit_main', 'arms')
         capsule(sh, el, wr - d * 0.008, 0.061, 0.054, S(24), R(4), 'suit_main', 'arms', cap0=False, cap1=False)
-        capsule(sh, wr - d * 0.032, wr + d * 0.010, 0.0615, 0.0615, S(24), R(2), 'suit_trim', 'arms', cap0=False, cap1=False, mid=1)
-        # glove: chunky palm and five fingers
-        ellipsoid(sh, wr + d * 0.042, (0.030, 0.043, 0.054), S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
+        capsule(cuffs, wr - d * 0.032, wr + d * 0.010, 0.0615, 0.0615, S(24), R(2), 'suit_trim', 'arms',
+                cap0=False, cap1=False, mid=1)
+        # elbow pad on the back of the elbow: rounded pad, raised rim, centre seam
+        epos = np.array([el[0] + 0.004 * s, 0.062, el[2]])
+        pillbox(pads, epos, (0.034, 0.030, 0.0085), S(12), 'suit_dark', 'arms', axis_dir=(0, 1, 0), front=(0, 0, 1), p=4.0)
+        rim = [epos + np.array([0.030 * math.cos(a), 0.0078, 0.034 * math.sin(a)]) for a in np.linspace(0, 2 * math.pi, 13)]
+        path_tube(pads, rim, 0.0032, S(6), 'suit_trim', 'arms', cap=False)
+        path_tube(pads, [epos + (-0.026, 0.0095, 0), epos + (0.026, 0.0095, 0)], 0.0022, S(6), 'metal', 'arms')
+        ellipsoid(sh, wr + d * 0.032, (0.030, 0.043, 0.036), S(20), R(12), 'suit_main', 'hands', axes=frame_z(d))
         base = 44 if side == 'l' else 54
         for i, fname in enumerate(('thumb', 'index', 'middle', 'ring', 'pinky')):
             a1, a2 = P[f'j{base + 2 * i:02d}_{fname}_1_{side}'], P[f'j{base + 2 * i + 1:02d}_{fname}_2_{side}']
-            r = 0.0145 if fname == 'thumb' else 0.0135
-            capsule(sh, a1[0], a1[1], r, r * 0.95, S(10), R(3), 'suit_main', 'hands', mid=1)
-            capsule(sh, a2[0], a2[1], r * 0.95, r * 0.85, S(10), R(3), 'suit_main', 'hands', mid=1)
-    return sh
+            r = 0.0078 if fname == 'thumb' else 0.0070
+            root = a1[0] - d * 0.014
+            tip = a1[1] if b.level == 3 else a2[1]  # two phalanges per finger at lodH, one tapered capsule at lod0
+            capsule(fingers, root, tip, r, r * (0.95 if b.level == 3 else 0.80), S(10), R(3), 'suit_main', 'hands', mid=1)
+            if b.level == 3:
+                capsule(fingers, a2[0], a2[1], r * 0.95, r * 0.80, S(10), R(3), 'suit_main', 'hands', mid=1)
+    return out
 
 
 def build_suit_bottom(b):
-    sh = Shape()
+    out = Parts('bottom_01_cosmonaut_suit', b.band)
+    sh = out.main
     P = rigspec.joint_positions()
     S, R = b.seg, b.rings
-    st = suit_profile_stations(0.338, 0.46, 0.012, R(6))
+    st = [torso_at(max(float(z), 0.3451), 0.014) for z in np.linspace(0.300, 0.47, R(7))]
+    st[0] = ((0, 0, 0.300), st[0][1] * 0.9, st[0][2] * 0.9)
     stations_loft(sh, st, S(36), 'suit_main', 'hips', cap_start=True, cap_end=False)
+    hems = out.d('hems', 1)
+    pads = out.d('knee_pads')
+    pockets = out.d('pockets')
     for s in (1, -1):
         side = 'l' if s == 1 else 'r'
         n = 14 if s == 1 else 18
-        hip, knee, ankle = P[f'j{n:02d}_thigh_{side}'][0], P[f'j{n + 1:02d}_shin_{side}'][0], P[f'j{n + 2:02d}_foot_{side}'][0]
+        hip, knee = P[f'j{n:02d}_thigh_{side}'][0], P[f'j{n + 1:02d}_shin_{side}'][0]
         capsule(sh, hip, knee, 0.072, 0.064, S(24), R(6), 'suit_main', 'legs')
         hem = np.array([knee[0], 0.0, 0.145])
         capsule(sh, knee, hem, 0.064, 0.061, S(24), R(4), 'suit_main', 'legs', cap0=False, cap1=False)
-        capsule(sh, hem + (0, 0, 0.012), hem - (0, 0, 0.018), 0.0665, 0.0665, S(24), R(2), 'suit_trim', 'legs', cap0=False, cap1=False, mid=1)
-        ellipsoid(sh, (knee[0], -0.050, knee[2]), (0.046, 0.020, 0.052), S(16), R(8), 'suit_dark', 'legs')
-        pillbox(sh, (s * 0.1555, -0.01, 0.285), (0.042, 0.012, 0.0085), S(12), 'suit_trim', 'legs', axis_dir=(s, 0, 0), front=(0, 0, 1))
-    return sh
+        capsule(hems, hem + (0, 0, 0.012), hem - (0, 0, 0.018), 0.0665, 0.0665, S(24), R(2), 'suit_trim', 'legs',
+                cap0=False, cap1=False, mid=1)
+        kp = np.array([knee[0], -0.0625, knee[2] + 0.006])
+        pillbox(pads, kp, (0.050, 0.042, 0.0105), S(20), 'suit_dark', 'legs', axis_dir=(0, -1, 0), front=(0, 0, 1), p=4.0)
+        rim = [kp + np.array([0.040 * math.cos(a), -0.0102, 0.046 * math.sin(a)]) for a in np.linspace(0, 2 * math.pi, 17)]
+        path_tube(pads, rim, 0.0038, S(8), 'suit_trim', 'legs', cap=False)
+        path_tube(pads, [kp + (-0.036, -0.0122, 0), kp + (0.036, -0.0122, 0)], 0.0026, S(6), 'metal', 'legs')
+        pillbox(pockets, (s * 0.1555, -0.01, 0.285), (0.042, 0.012, 0.0085), S(12), 'suit_trim', 'legs',
+                axis_dir=(s, 0, 0), front=(0, 0, 1))
+        pillbox(pockets, (s * 0.1600, -0.01, 0.300), (0.036, 0.0055, 0.0035), S(8), 'suit_main', 'legs',
+                axis_dir=(s, 0, 0), front=(0, 0, 1), p=3.0)
+    return out
 
 
 def build_boots(b):
-    sh = Shape()
+    out = Parts('shoes_01_cosmonaut_boots', b.band)
+    sh = out.main
     S, R = b.seg, b.rings
+    soles, treads, buckles = out.d('soles', 1), out.d('treads'), out.d('buckles')
     for s in (1, -1):
         x = (rigspec.LEG_X + 0.005) * s
         capsule(sh, (x, 0, 0.165), (x, 0, 0.070), 0.0615, 0.062, S(24), R(2), 'boot_main', 'boot', cap0=False, cap1=False, mid=1)
@@ -333,94 +396,168 @@ def build_boots(b):
         sole = [((x, 0.104, 0.014), 0, 0), ((x, 0.097, 0.014), 0.049, 0.014), ((x, 0.055, 0.014), 0.067, 0.014),
                 ((x, -0.02, 0.014), 0.072, 0.014), ((x, -0.09, 0.014), 0.074, 0.014),
                 ((x, -0.15, 0.014), 0.066, 0.014), ((x, -0.205, 0.014), 0.040, 0.014), ((x, -0.218, 0.014), 0, 0)]
-        stations_loft(sh, sole, S(28), 'rubber', 'boot', front=(1, 0, 0), p=3.0)
+        stations_loft(soles, sole, S(28), 'rubber', 'boot', front=(1, 0, 0), p=3.0)
         mid = [((x, 0.098, 0.032), 0, 0), ((x, 0.092, 0.032), 0.050, 0.005), ((x, 0.055, 0.032), 0.0685, 0.005),
                ((x, -0.02, 0.032), 0.0735, 0.005), ((x, -0.09, 0.032), 0.0755, 0.005),
                ((x, -0.15, 0.032), 0.0675, 0.005), ((x, -0.205, 0.032), 0.041, 0.005), ((x, -0.214, 0.032), 0, 0)]
-        stations_loft(sh, mid, S(28), 'boot_trim', 'boot', front=(1, 0, 0), p=3.0)
-        pillbox(sh, (x, -0.075, 0.094), (0.032, 0.062, 0.008), S(12), 'metal', 'boot', axis_dir=(0, 0, 1), front=(0, -1, 0), p=3.0)
-    return sh
+        stations_loft(soles, mid, S(28), 'boot_trim', 'boot', front=(1, 0, 0), p=3.0)
+        for i in range(6):
+            ty = 0.075 - i * 0.05
+            pillbox(treads, (x, ty, 0.004), (0.058 - 0.004 * abs(i - 2), 0.012, 0.0045), S(8), 'rubber', 'boot',
+                    axis_dir=(0, 0, 1), front=(1, 0, 0), p=3.0)
+        pillbox(buckles, (x, -0.075, 0.094), (0.032, 0.062, 0.008), S(12), 'metal', 'boot', axis_dir=(0, 0, 1),
+                front=(0, -1, 0), p=3.0)
+        pillbox(buckles, (x, -0.001, 0.178), (0.028, 0.012, 0.012), S(12), 'metal', 'boot', axis_dir=(0, -1, 0),
+                front=(0, 0, 1), p=3.0)
+    return out
+
+
+# ---- dome -------------------------------------------------------------------------------------
+
+def dome_radius(z):
+    """Outer radius of the dome glass at height z (for the hair clearance)."""
+    dz = (np.asarray(z) - DOME_C) / DOME_RZ
+    return DOME_RXY * np.sqrt(np.clip(1.0 - dz * dz, 0.0, 1.0))
 
 
 def build_dome(b):
-    sh = Shape()
+    out = Parts('headwear_01_cosmonaut_dome', b.band)
+    sh = out.main
+    seg, rings = b.pick(64, 40, 16, 8), b.pick(20, 10, 5, 3)
+    phi0 = math.degrees(math.asin((DOME_BASE_Z - DOME_C) / DOME_RZ))
+    ellipsoid(sh, (0, 0, DOME_C), (DOME_RXY, DOME_RXY, DOME_RZ), seg, rings, 'glass', 'rigid_head', phi=(phi0, 90.0))
+    rim = out.d('rim', 0)
+    rs = b.pick(64, 40, 16, 8)
+    stations_loft(rim, [((0, 0, RIM_Z0), RIM_R - 0.004, RIM_R - 0.004), ((0, 0, RIM_Z0 + 0.004), RIM_R, RIM_R),
+                        ((0, 0, RIM_Z1 - 0.004), RIM_R, RIM_R), ((0, 0, RIM_Z1), RIM_R - 0.004, RIM_R - 0.004)],
+                  rs, 'suit_trim', 'rigid_head', cap_start=False, cap_end=False)
+    for z in (RIM_Z0 - 0.003, RIM_Z1 + 0.003):
+        stations_loft(rim, [((0, 0, z - 0.004), RIM_R - 0.003, RIM_R - 0.003), ((0, 0, z + 0.004), RIM_R + 0.003, RIM_R + 0.003)],
+                      rs, 'metal', 'rigid_head', cap_start=False, cap_end=False)
     S, R = b.seg, b.rings
-    prof = [(0.775, 0.150), (0.82, 0.160), (0.87, 0.178), (0.93, 0.200), (1.00, 0.214), (1.08, 0.212),
-            (1.15, 0.192), (1.21, 0.150), (1.245, 0.090), (1.262, 0.0)]
-    zs = np.linspace(0.775, 1.262, R(14))
-    rad = np.interp(zs, [p[0] for p in prof], [p[1] for p in prof])
-    rad = [float(r) if i < len(zs) - 1 else 0.0 for i, r in enumerate(rad)]
-    # smooth the dome profile with a cosine round-off at the crown
-    st = [((0, 0, float(z)), r, r) for z, r in zip(zs, rad)]
-    stations_loft(sh, st, S(44), 'glass', 'rigid_head', cap_start=False)
-    # rim band: the text region of the SLEEPING band (55 mm tall), flanked by metal rings
-    stations_loft(sh, [((0, 0, 0.735), 0.164, 0.164), ((0, 0, 0.792), 0.168, 0.168)], S(44), 'suit_trim', 'rigid_head')
-    for z, r in ((0.733, 0.172), (0.797, 0.172)):
-        stations_loft(sh, [((0, 0, z - 0.006), r - 0.004, r - 0.004), ((0, 0, z + 0.006), r, r)], S(44), 'metal', 'rigid_head')
-    # two side lamps on the ring
+    lamps = out.d('lamps')
     for s in (1, -1):
-        ellipsoid(sh, (0.17 * s, -0.02, 0.765), (0.014, 0.02, 0.014), S(10), R(5), 'light_cyan', 'rigid_head')
-    return sh
+        ellipsoid(lamps, (0.183 * s, -0.03, 0.797), (0.012, 0.018, 0.012), S(10), R(5), 'light_cyan', 'rigid_head')
+    conns = out.d('connectors')
+    for s in (1, -1):
+        capsule(conns, (0.085 * s, -0.166, 0.797), (0.105 * s, -0.196, 0.797), 0.014, 0.014, S(12), R(3), 'metal',
+                'rigid_head', front=(0, 0, 1), mid=1)
+    return out
 
+
+# ---- backpack ---------------------------------------------------------------------------------
 
 def build_backpack(b):
-    sh = Shape()
+    out = Parts('back_01_cosmonaut_backpack', b.band)
+    sh = out.main
     S, R = b.seg, b.rings
     pillbox(sh, (0, 0.178, 0.565), (0.058, 0.110, 0.140), S(24), 'pack_main', 'pack', p=4.0, axis_dir=(0, 0, 1),
             front=(0, 1, 0), round_scale=(0.80, 0.95))
     pillbox(sh, (0, 0.126, 0.565), (0.050, 0.095, 0.010), S(20), 'pack_trim', 'pack', p=4.0, axis_dir=(0, 1, 0),
             front=(0, 0, 1))
+    valves, straps, antenna = out.d('valves', 1), out.d('straps'), out.d('antenna')
     for s in (1, -1):
-        capsule(sh, (0.072 * s, 0.262, 0.44), (0.072 * s, 0.262, 0.64), 0.036, 0.036, S(20), R(4), 'pack_trim', 'pack', mid=2, front=(0, 1, 0))
-        capsule(sh, (0.072 * s, 0.262, 0.66), (0.072 * s, 0.262, 0.690), 0.013, 0.013, S(12), R(3), 'boot_trim', 'pack', mid=1, front=(0, 1, 0))
-        ellipsoid(sh, (0.072 * s, 0.262, 0.698), (0.024, 0.006, 0.024), S(16), R(4), 'pack_accent', 'pack')
-        # shoulder straps from the pack over the shoulders to the chest
+        capsule(sh, (0.072 * s, 0.262, 0.44), (0.072 * s, 0.262, 0.64), 0.036, 0.036, S(20), R(4), 'pack_trim', 'pack',
+                mid=2, front=(0, 1, 0))
+        capsule(valves, (0.072 * s, 0.262, 0.66), (0.072 * s, 0.262, 0.690), 0.013, 0.013, S(12), R(3), 'boot_trim',
+                'pack', mid=1, front=(0, 1, 0))
+        ellipsoid(valves, (0.072 * s, 0.262, 0.698), (0.024, 0.006, 0.024), S(16), R(4), 'pack_accent', 'pack')
         strap = [(0.105 * s, 0.10, 0.680), (0.107 * s, 0.07, 0.740), (0.106 * s, 0.0, 0.757), (0.105 * s, -0.06, 0.738),
                  (0.105 * s, -0.112, 0.690), (0.105 * s, -0.128, 0.640)]
-        path_tube(sh, strap, 0.016, S(10), 'pack_trim', 'pack', flat=0.32, front=(1, 0, 0))
-        pillbox(sh, (0.105 * s, -0.130, 0.636), (0.018, 0.014, 0.0055), S(10), 'metal', 'pack', axis_dir=(0, -1, 0), front=(0, 0, 1), p=3.0)
-    # antenna with a tip light
-    path_tube(sh, [(0.0, 0.215, 0.705), (0.0, 0.215, 0.80), (0.0, 0.215, 0.93)], 0.0055, S(8), 'metal', 'antenna')
-    ellipsoid(sh, (0.0, 0.215, 0.945), (0.014, 0.014, 0.014), S(12), R(6), 'light_red', 'antenna')
-    return sh
+        path_tube(straps, strap, 0.016, S(10), 'pack_trim', 'pack', flat=0.32, front=(1, 0, 0))
+        pillbox(straps, (0.105 * s, -0.130, 0.636), (0.018, 0.014, 0.0055), S(10), 'metal', 'pack', axis_dir=(0, -1, 0),
+                front=(0, 0, 1), p=3.0)
+    # short antenna on the top corner of the pack, well below and behind the dome silhouette
+    path_tube(antenna, [(0.105, 0.225, 0.700), (0.105, 0.225, 0.745), (0.105, 0.225, 0.790)], 0.0075, S(8), 'metal',
+              'antenna')
+    ellipsoid(antenna, (0.105, 0.225, 0.800), (0.016, 0.016, 0.016), S(12), R(6), 'light_red', 'antenna')
+    return out
 
 
-def build_hair(b):
-    sh = Shape()
+# ---- hair -------------------------------------------------------------------------------------
+
+def hair_cut(front):
+    """Lowest kept height (in head radii) for a direction: `front` is +1 at the face, -1 at the nape."""
+    return float(np.interp(front, [-1.0, -0.5, 0.0, 0.6, 1.0], [-0.72, -0.40, -0.10, 0.34, 0.60]))
+
+
+def hair_point(i):
+    """Low-discrepancy direction on the upper hair cap (unit vector)."""
+    ang = i * 2.399963
+    h = 0.15 + 0.80 * ((i * 0.618034) % 1.0)
+    ct = math.sqrt(max(1 - h * h, 0.0))
+    return np.array([ct * math.cos(ang), ct * math.sin(ang), h])
+
+
+def clamp_to_dome(shape):
+    pts = shape.points().copy()
+    r = np.hypot(pts[:, 0], pts[:, 1])
+    limit = dome_radius(pts[:, 2]) - HAIR_DOME_CLEAR
+    scale = np.where(r > limit, limit / np.maximum(r, 1e-9), 1.0)
+    pts[:, 0] *= scale
+    pts[:, 1] *= scale
+    shape.set_points(pts)
+
+
+def build_hair_cap(out, b, cropped):
+    sh = out.main
     S, R = b.seg, b.rings
-    rng = np.random.default_rng(3)
     t = Shape()
-    ellipsoid(t, HEAD_C + (0, 0.006, 0.014), (0.192, 0.185, 0.208), S(40), R(26), 'hair', 'hair')
+    k = 0.985 if cropped else 1.0
+    ellipsoid(t, HAIR_C, HAIR_R * k, max(8, S(40)), max(3, R(24)), 'hair', 'hair')
     t.set_points(head_deform(t.points()))
     local = (t.points() - HEAD_C) / HEAD_R
     keep = []
     for f in t.faces:
         c = np.mean([local[i] for i in f], axis=0)
-        front = max(0.0, -c[1])
-        back = max(0.0, c[1])
-        cut = 0.10 + 0.52 * front ** 1.3 - 0.45 * back
-        keep.append(c[2] > cut)
-    keep_idx = [i for i, k in enumerate(keep) if k]
-    t.faces = [t.faces[i] for i in keep_idx]
-    t.mats = [t.mats[i] for i in keep_idx]
-    t.tags = [t.tags[i] for i in keep_idx]
+        front = -c[1] / max(math.hypot(c[0], c[1]), 1e-6)
+        keep.append(c[2] > hair_cut(front))
+    t.keep_faces(keep)
     sh.merge(t)
-    # short tufts for a soft, toy-like silhouette
-    for i in range(14):
-        ang = 2 * math.pi * i / 14 + rng.uniform(-0.1, 0.1)
-        ring = 0.105 + 0.02 * rng.uniform()
-        pos = HEAD_C + (0.165 * math.cos(ang) * 0.92, 0.160 * math.sin(ang) * 0.92 + 0.01, 0.135 + 0.045 * rng.uniform())
-        if math.sin(ang) < -0.55:
-            continue
-        ellipsoid(sh, pos, (0.040, 0.040, 0.030 + 0.008 * rng.uniform()), S(12), R(6), 'hair', 'hair')
-    for i in range(5):
-        pos = HEAD_C + (rng.uniform(-0.08, 0.08), rng.uniform(-0.09, 0.07), 0.188 + 0.01 * rng.uniform())
-        ellipsoid(sh, pos, (0.045, 0.045, 0.03), S(12), R(6), 'hair', 'hair')
-    # a short fringe over the forehead
-    for i in range(5):
-        x = (i - 2) * 0.050
-        ellipsoid(sh, (x, -0.150 + 0.012 * abs(i - 2), 1.105 - 0.004 * abs(i - 2)), (0.032, 0.026, 0.028), S(12), R(6), 'hair', 'hair')
-    return sh
+    n_locks = b.pick(10, 6, 3, 0) if cropped else b.pick(26, 12, 5, 0)
+    for i in range(n_locks):
+        d = hair_point(i)
+        pos = HAIR_C + d * HAIR_R
+        normal = shapes.unit(d / HAIR_R)
+        down = shapes.unit(np.array([0.0, 0.0, -1.0]) - normal * (-normal[2]))
+        side = shapes.unit(np.cross(normal, down))
+        ellipsoid(sh, pos + normal * 0.004, (0.022, 0.0085, 0.034), S(10), R(5), 'hair', 'hair',
+                  axes=np.array([side, normal, down]))
+    if not cropped:
+        for i in range(5):
+            x = (i - 2) * 0.050
+            ellipsoid(sh, (x, -0.150 + 0.012 * abs(i - 2), 1.105 - 0.004 * abs(i - 2)), (0.032, 0.026, 0.028), S(12),
+                      R(6), 'hair', 'hair')
+
+
+def hair_cards(target, b, n, length, width, seed, reach):
+    rng = np.random.default_rng(seed)
+    seg_v = 3 if b.level >= 2 else 1
+    for i in range(n):
+        d = hair_point(i + 3 * n + seed)
+        pos = HAIR_C + d * HAIR_R * 1.02
+        normal = shapes.unit(d / HAIR_R)
+        down = shapes.unit(np.array([0.0, 0.0, -1.0]) - normal * (-normal[2]))
+        tip = pos + (normal * reach + down * (1 - reach)) * length * (0.8 + 0.4 * rng.random())
+        card(target, pos, tip, width, 0.006 * (1 if i % 2 else -1), seg_v, 'hair_card', 'hair',
+             ('card', (width, length * 1.2)))
+
+
+def build_hair(b):
+    out = Parts('hair_03_short', b.band)
+    build_hair_cap(out, b, cropped=False)
+    hair_cards(out.d('cards', 0), b, b.pick(44, 20, 6, 2), 0.075, 0.040, 1, 0.45)
+    hair_cards(out.d('flyaways'), b, b.pick(18, 8, 0, 0), 0.085, 0.014, 2, 0.95)
+    for shape in [out.main, *out.det.values()]:
+        clamp_to_dome(shape)
+    return out
+
+
+def build_hair_cropped(b):
+    out = Parts('hair_03_short_cropped', b.band)
+    build_hair_cap(out, b, cropped=True)
+    clamp_to_dome(out.main)
+    return out
 
 
 BUILDERS = {
@@ -431,10 +568,141 @@ BUILDERS = {
     'headwear_01_cosmonaut_dome': build_dome,
     'back_01_cosmonaut_backpack': build_backpack,
     'hair_03_short': build_hair,
+    'hair_03_short_cropped': build_hair_cropped,
 }
 
 
-# ---- skinning and scene assembly ---------------------------------------------------------------
+def build_parts(band, nodes=NODES):
+    b = Builder(band)
+    parts = {}
+    for node in nodes:
+        out = BUILDERS[node](b)
+        if LEVEL[band] >= 2:
+            for name in DETAILS[node]:
+                assert name in out.det and out.det[name].faces, f'{node}__{name} is empty at {band}'
+        parts[node] = out
+    return parts
+
+
+# ---- atlas: layout, maps, materials ------------------------------------------------------------
+
+class Assets:
+    def __init__(self, layout, paths, materials_json):
+        self.layout, self.paths, self.materials_json = layout, paths, materials_json
+        self.mats = {}
+
+
+_ASSETS = None
+
+
+def key_of(node):
+    return lambda label: f'{node}|{label}'
+
+
+def face_features(base, layout, parts):
+    """Paint the face (eyes, brows, mouth, cheeks, nose) into the head island, so lod1 and lod2 show it."""
+    body = parts['body']
+    label = body.marks['head']
+    key = f'body|{label}'
+    pts = body.main.points()
+    vuv = {}
+    for f, uv, lab in zip(body.main.faces, body.main.uvs, body.main.labels):
+        if lab == label:
+            for vi, c in zip(f, uv):
+                vuv.setdefault(vi, c)
+    idx = np.array(sorted(vuv))
+    front = idx[pts[idx][:, 1] < -0.05]
+    size = atlas.PAGES['atlas']
+    dens = atlas.DENSITY['atlas']
+
+    def dot(x, z, r, colour, alpha=1.0):
+        target = np.array([x, head_surface_y(x, z), z])
+        i = front[np.argmin(np.linalg.norm(pts[front] - target, axis=1))]
+        u, v = layout.map_uv(key, vuv[i])
+        atlas.paint_dot(base, u * size, (1.0 - v) * size, r * dens, colour, alpha)
+
+    for s in (1, -1):
+        x = 0.075 * s
+        dot(x, 0.975, 0.0185, atlas.rgb(atlas.CLASSES['iris'][0]))
+        dot(x, 0.975, 0.0095, atlas.rgb(atlas.CLASSES['pupil'][0]))
+        dot(x + 0.006, 0.982, 0.0045, atlas.rgb('#ffffff'))
+        dot(x, 1.046, 0.014, atlas.rgb(atlas.CLASSES['hair'][0]), 0.9)
+        dot(x + 0.026 * s, 0.925, 0.022, atlas.rgb('#e58f7f'), 0.35)
+    for i in range(7):
+        xm = (i - 3) * 0.0115
+        dot(xm, 0.905 + 0.016 * (xm / 0.0345) ** 2, 0.0045, atlas.rgb(atlas.CLASSES['lip'][0]))
+    dot(0.0, 0.945, 0.012, atlas.rgb('#d49b78'), 0.5)
+
+
+def prepare(out_dir):
+    """Build lodH, pack every island, paint the three pages and write them; cached for the process."""
+    global _ASSETS
+    if _ASSETS is not None:
+        return _ASSETS
+    parts = build_parts('lodH')
+    islands = {}
+    for node, out in parts.items():
+        for shape in [out.main, *out.det.values()]:
+            for label, isl in shape.islands.items():
+                islands[f'{node}|{label}'] = isl
+    layout = atlas.Layout.pack(islands)
+    pages = {
+        'atlas': atlas.paint_atlas(layout, islands, post=lambda base: face_features(base, layout, parts)),
+        'hair': atlas.paint_hair(layout, islands),
+        'glass': atlas.paint_glass(layout, islands),
+    }
+    materials_json = atlas.write_maps(out_dir, pages)
+    paths = {page: {slot: Path(out_dir) / rel for slot, rel in materials_json['materials'][PAGE_MATERIAL[page]].items()
+                    if slot != 'tinted'} for page in pages}
+    _ASSETS = Assets(layout, paths, materials_json)
+    return _ASSETS
+
+
+def make_real_materials(assets):
+    """The three materials of the pack, fed by the painted pages (the optimiser binds the same PNGs)."""
+    if assets.mats:
+        return assets.mats
+
+    def image(path, srgb):
+        im = bpy.data.images.load(str(path))
+        im.colorspace_settings.name = 'sRGB' if srgb else 'Non-Color'
+        return im
+
+    for page, name in PAGE_MATERIAL.items():
+        m = bpy.data.materials.new(name)
+        m.use_nodes = True
+        nt = m.node_tree
+        bsdf = nt.nodes['Principled BSDF']
+        files = assets.paths[page]
+        base = nt.nodes.new('ShaderNodeTexImage')
+        base.image = image(files['baseColor'], True)
+        nt.links.new(base.outputs['Color'], bsdf.inputs['Base Color'])
+        nrm = nt.nodes.new('ShaderNodeTexImage')
+        nrm.image = image(files['normal'], False)
+        nmap = nt.nodes.new('ShaderNodeNormalMap')
+        nt.links.new(nrm.outputs['Color'], nmap.inputs['Color'])
+        nt.links.new(nmap.outputs['Normal'], bsdf.inputs['Normal'])
+        orm = nt.nodes.new('ShaderNodeTexImage')
+        orm.image = image(files['orm'], False)
+        sep = nt.nodes.new('ShaderNodeSeparateColor')
+        nt.links.new(orm.outputs['Color'], sep.inputs['Color'])
+        nt.links.new(sep.outputs['Green'], bsdf.inputs['Roughness'])
+        nt.links.new(sep.outputs['Blue'], bsdf.inputs['Metallic'])
+        if page == 'hair':
+            rnd = nt.nodes.new('ShaderNodeMath')
+            rnd.operation = 'ROUND'
+            nt.links.new(base.outputs['Alpha'], rnd.inputs[0])
+            nt.links.new(rnd.outputs['Value'], bsdf.inputs['Alpha'])
+            m.use_backface_culling = False
+        elif page == 'glass':
+            nt.links.new(base.outputs['Alpha'], bsdf.inputs['Alpha'])
+            m.blend_method = 'BLEND'
+            m.use_backface_culling = False
+        assets.mats[page] = m
+    return assets.mats
+
+
+# ---- objects ------------------------------------------------------------------------------------
 
 def skin_shape(shape, band):
     """Weights per vertex by tag; joints a band drops hand their weight to the remap target."""
@@ -456,9 +724,16 @@ def skin_shape(shape, band):
     return [rigspec.apply_remap(w, remap) for w in weights]
 
 
-def make_object(name, shape, band, arm_obj, mats, parent, joint_names):
-    mesh_mats = [mats[n] for n in sorted(set(shape.mats))]
-    mesh = shapes.to_blender(bpy, name, shape, mesh_mats)
+def make_object(name, shape, node, band, arm_obj, assets, parent, joint_names, region_slots):
+    mats = make_real_materials(assets)
+    if region_slots:
+        material_list = [mats['atlas']] * len(REGIONS)  # seven slots, one material: one glTF primitive per region
+        slots = [REGIONS.index(t) for t in shape.tags]
+    else:
+        used = [p for p in ('atlas', 'hair', 'glass') if p in {atlas.page_of(m) for m in shape.mats}]
+        material_list = [mats[p] for p in used]
+        slots = [used.index(atlas.page_of(m)) for m in shape.mats]
+    mesh = shapes.to_blender(bpy, name, shape, material_list, slots, assets.layout.corner_uvs(shape, key_of(node)))
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
     for j in joint_names:
@@ -480,24 +755,31 @@ def empty(name, parent=None):
     return obj
 
 
-def build_character(bands=('lodH', 'lod0'), mats=None, suffix='', location=(0, 0, 0), nodes=NODES):
+def build_character(bands=('lodH', 'lod0'), assets=None, suffix='', location=(0, 0, 0), nodes=NODES, maps_dir=None):
     """Create armature, Parts and every node in every band. Returns (armature, {band: [objects]}, stats)."""
     rigspec.check_spec()
-    mats = mats or make_materials()
+    assets = assets or prepare(maps_dir)
     arm = rigspec.build_armature(bpy, 'Armature' + suffix)
     arm.location = location
-    parts = empty('Parts' + suffix)
-    parts.location = location
+    parts_root = empty('Parts' + suffix)
+    parts_root.location = location
     joint_names = rigspec.joint_names()
     objects = {band: [] for band in bands}
     stats = {}
-    for node in nodes:
-        holder = empty(node + suffix, parts)
-        for band in bands:
-            shape = BUILDERS[node](Builder(band))
-            obj = make_object(f'{node}_{band}{suffix}', shape, band, arm, mats, holder, joint_names)
-            objects[band].append(obj)
-            stats[(node, band)] = (shape.triangles(), len(shape.points()))
+    holders = {node: empty(node + suffix, parts_root) for node in nodes}
+    for band in bands:
+        built = build_parts(band, nodes)
+        for node in nodes:
+            out = built[node]
+            objects[band].append(make_object(f'{node}_{band}{suffix}', out.main, node, band, arm, assets,
+                                             holders[node], joint_names, region_slots=(node == 'body')))
+            stats[(node, '', band)] = out.main.triangles()
+            if LEVEL[band] >= 2:
+                for name in DETAILS[node]:
+                    det = out.det[name]
+                    objects[band].append(make_object(f'{node}__{name}_{band}{suffix}', det, node, band, arm, assets,
+                                                     holders[node], joint_names, region_slots=False))
+                    stats[(node, name, band)] = det.triangles()
     return arm, objects, stats
 
 
@@ -507,14 +789,18 @@ def main():
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     scene.reset_scene()
-    arm, objects, stats = build_character()
-    for node in NODES:
-        pts = BUILDERS[node](Builder('lodH')).points()
-        print('BOUNDS', node, np.round(pts.min(axis=0), 3).tolist(), np.round(pts.max(axis=0), 3).tolist())
-    for band in ('lodH', 'lod0'):
-        total = sum(t for (node, b2), (t, _v) in stats.items() if b2 == band)
+    assets = prepare(out_dir)
+    arm, objects, stats = build_character(ALL_BANDS, assets)
+    for band in ALL_BANDS:
+        total = sum(t for (node, _d, b2), t in stats.items() if b2 == band and node != 'hair_03_short_cropped')
         print(f'TRIANGLES {band} {total}')
+    for (node, d, band), t in sorted(stats.items()):
+        print('NODE_TRIANGLES', band, node, d or '-', t)
+    for page, (rows, area) in assets.layout.fill.items():
+        size = atlas.PAGES[page]
+        print(f'ATLAS {page} {size}px rows_used={rows} fill={area / (size * size):.3f} density={atlas.DENSITY[page]}')
     export.export_glb(out_dir / 'cosmonaut.glb')
+    (out_dir / 'cosmonaut.materials.json').write_text(json.dumps(assets.materials_json, indent=2, sort_keys=True) + '\n')
     print('COSMONAUT_OK', out_dir / 'cosmonaut.glb')
 
 
