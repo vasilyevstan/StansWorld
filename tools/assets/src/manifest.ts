@@ -1,6 +1,6 @@
 import type { DensityMeasurement } from './density';
 import { diskReader, listFiles } from './files';
-import { type PackCheck, TEXTURE_NAME } from './format';
+import type { PackCheck } from './format';
 import { sha256Hex } from './maps';
 import { MAP_SLOTS, type MapSlot } from './materials';
 
@@ -83,13 +83,9 @@ const sha = (value: unknown, where: string): string =>
     ? value
     : fail(where, 'must be a SHA-256 in lower-case hex');
 
-/** A path relative to the asset root: no leading slash, no "." or ".." segment, no backslash. */
+/** A path relative to the asset root: no empty, "." or ".." segment (so no leading slash) and no backslash. */
 function relativePath(value: string, where: string): string {
-  if (
-    value.startsWith('/') ||
-    value.includes('\\') ||
-    value.split('/').some((s) => s === '' || s === '.' || s === '..')
-  ) {
+  if (value.includes('\\') || value.split('/').some((s) => s === '' || s === '.' || s === '..')) {
     fail(where, `"${value}" is not a plain relative path`);
   }
   return value;
@@ -325,7 +321,7 @@ export async function verifyFiles(root: string, manifest: Manifest): Promise<str
       findings.push(`texture ${file} has an entry but is not in the manifest files`);
       continue;
     }
-    if (!TEXTURE_NAME.test(file) || file !== `tex/${listed.sha256.slice(0, 16)}.ktx2`) {
+    if (file !== `tex/${listed.sha256.slice(0, 16)}.ktx2`) {
       findings.push(`texture ${file} is not named after its content hash`);
     }
     if (texture.sha256 !== listed.sha256 || texture.bytes !== listed.bytes) {

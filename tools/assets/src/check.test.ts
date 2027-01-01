@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type PackChecks, checkRuntimeAssets } from './check';
 import { type BuildRecord, MANIFEST_NAME, parseManifest, serialiseManifest } from './manifest';
+import { sha256Hex } from './maps';
 import {
   type TestPack,
   commitPack,
@@ -196,25 +197,37 @@ describe('assets:check on a runtime folder', () => {
         expect(findings).toContainEqual(expect.stringMatching(pattern));
     });
 
-    it('notices a manifest entry that lists a file the pack does not use, and the reverse', async () => {
+    it('notices a manifest entry that lists a file the pack does not use', async () => {
+      const pack = await built();
+      const extra = new TextEncoder().encode('extra');
+      await writeFile(path.join(root, 'characters/extra.bin'), extra);
+      const manifest = parseManifest(await readFile(path.join(root, MANIFEST_NAME), 'utf8'));
+      manifest.files['characters/extra.bin'] = { bytes: extra.length, sha256: sha256Hex(extra) };
+      manifest.packs[pack.gltf].files.push('characters/extra.bin');
+      await writeFile(path.join(root, MANIFEST_NAME), serialiseManifest(manifest));
+      expect((await run()).findings).toEqual([
+        `${pack.gltf}: its manifest entry lists characters/extra.bin, which the pack does not use`,
+      ]);
+    });
+
+    it('notices a pack that uses a file its manifest entry does not list', async () => {
       const pack = await built();
       const manifest = parseManifest(await readFile(path.join(root, MANIFEST_NAME), 'utf8'));
       const entry = manifest.packs[pack.gltf];
-      const dropped = entry.files.find((file) => file === pack.textures.orm)!;
-      entry.files = entry.files.filter((file) => file !== dropped);
-      manifest.files['characters/extra.bin'] = manifest.files[dropped];
-      entry.files.push('characters/extra.bin');
+      entry.files = entry.files.filter((file) => file !== pack.textures.orm);
       await writeFile(path.join(root, MANIFEST_NAME), serialiseManifest(manifest));
-      const { findings } = await run();
-      expect(findings).toContainEqual(
-        expect.stringMatching(
-          /its manifest entry lists characters\/extra\.bin, which the pack does not use/,
-        ),
+      expect((await run()).findings).toContainEqual(
+        `${pack.gltf}: uses ${pack.textures.orm}, which its manifest entry does not list`,
       );
-      expect(findings).toContainEqual(
-        expect.stringMatching(
-          /uses tex\/[0-9a-f]{16}\.ktx2, which its manifest entry does not list/,
-        ),
+    });
+
+    it('notices a texture the manifest has no entry for', async () => {
+      const pack = await built();
+      const manifest = parseManifest(await readFile(path.join(root, MANIFEST_NAME), 'utf8'));
+      delete manifest.textures[pack.textures.orm];
+      await writeFile(path.join(root, MANIFEST_NAME), serialiseManifest(manifest));
+      expect((await run()).findings).toContainEqual(
+        `${pack.gltf}: texture ${pack.textures.orm} has no entry in the manifest`,
       );
     });
   });
