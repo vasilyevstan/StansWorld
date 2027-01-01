@@ -114,12 +114,17 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   anything is queued); a call made while a flush runs goes to a single FIFO queue and runs after it,
   so transitions never nest. The chain cap (`MAX_CHAINED_OPERATIONS`, 1,000) is checked before an
   operation, never between it and its flush. A terminal session leaves every registry in the flush
-  step that delivers its last output; after `shutdown()` all registries are empty. The queue is
-  never cleared with a live job in it: a dropped job goes through `disposeQueue()`, so a dropped
-  connect becomes a terminal session whose sink is closed once. While it runs, a connect made by a
-  close callback returns a dead handle at once (terminal, nothing queued); if the settle bound
-  (100 passes) leaves such a session pending, the next operation's flush closes it. `frame()` ignores
-  any session the room does not track. Listener hooks (the fixed list `onAttach`, `onMove`,
+  step that delivers its last output; after `shutdown()` all registries are empty, except a dead handle that the 100-pass settle bound
+  left pending, which the next operation's flush closes. The queue is never cleared with a live job
+  in it: at the cap the rest goes through ONE `disposeQueue()` pass (each dropped connect becomes a
+  terminal session whose sink is closed once) and nothing joins the queue while it runs. A connect
+  made by a close callback during disposal returns a dead handle at once (terminal, no clock
+  sample); any other call made then (`handleFrame`, `advance`, `handleDisconnected`, `forget`,
+  `shutdown`) is validated but dropped with the rest of the chain, and the outermost call still
+  throws `RoomError('reentry_limit')`. `deliverAll` isolates encoder faults per session: the first
+  is rethrown after the drain, later ones are logged; the first programming error wins over the
+  operation's own error and the cap, and `draining` always resets. A handle this room did not issue
+  is ignored without a clock sample. Listener hooks (the fixed list `onAttach`, `onMove`,
   `onSleep`, `onProfile`, `onForget`) and the logger are wrapped: an observer error is logged
   (`describeError`, the one safe printer used for every message the room builds: a value that cannot be printed gets a fixed text) and swallowed and never
   skips a flush; an error of the outermost operation itself, including a store write error, still

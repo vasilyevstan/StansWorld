@@ -195,10 +195,15 @@ limits, the session rules or whether a name or look is acceptable; the server do
   executed operation is always flushed, and at the cap the rest is dropped and the outermost call
   throws `RoomError('reentry_limit')`. The dropped jobs are disposed (`disposeQueue`), never just
   cleared: a dropped connect is terminal, its sink closed once (it sent nothing), removed from the
-  registry, so its handle wakes nothing. While the queue is disposed, a connect made by a close
-  callback returns a dead handle of the same kind and queues nothing, so a chain of
-  connect-in-close cannot produce a live unregistered session; `frame()` also ignores a session the
-  room does not track. The cap bounds executed work, not the queue length: what one callback queues
+  registry, so its handle wakes nothing. Disposal is one pass and nothing joins the queue while it runs: a connect made by a close
+  callback returns a dead handle (terminal, no clock sample, queues nothing); handleFrame, advance,
+  handleDisconnected, forget and shutdown called then are validated but dropped with the rest of the
+  chain. A dead handle still pending after the settle bound (100 passes) is closed by the next
+  operation's flush. `deliverAll` isolates an encoder fault per session: the first programming
+  error is rethrown (it wins over the operation's own error and the cap), later ones are logged,
+  and the drain always resets. A handle this room did not issue takes no clock sample and is
+  ignored. Malformed input gets no decoder reply, but a due idle transition still emits
+  BYE(asleep). The cap bounds executed work, not the queue length: what one callback queues
   is that callback's own business.
 - **Observers cannot affect the room.** `log` and every listener hook (`onAttach`, `onSleep`,
   `onMove`, `onProfile`, `onForget`) are wrapped once: an error in a hook is logged and swallowed,
