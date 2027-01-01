@@ -151,6 +151,27 @@ describe('ENTER', () => {
 });
 
 describe('LEAVE(0) and the hysteresis', () => {
+  it('a takeover starts a fresh AOI: a peer kept only by hysteresis is not announced to the new socket until it is within 2 cells', () => {
+    const a = player(1, centre(8, 8).x, centre(8, 8).z);
+    join(a);
+    const b = player(2, centre(10, 8).x, centre(10, 8).z);
+    join(b);
+    b.moveTo(centre(11, 8).x, centre(11, 8).z);
+    a.take();
+    b.take();
+    const fresh = new RecordingSink();
+    const session = new Session(host, fresh, playerBytes(2), playerKey(playerBytes(2)));
+    session.state = 'active';
+    b.character.session = session;
+    presence.attach(b.character, session, 'takeover');
+    session.deliver();
+    expect(fresh.all).toEqual([]);
+    b.moveTo(centre(10, 8).x, centre(10, 8).z);
+    session.deliver();
+    expect(fresh.all.map((m) => m.type)).toEqual(['ENTER']);
+    expect(a.take()).toEqual([]);
+  });
+
   it('leaves only beyond 3 cells, enters again within 2', () => {
     const a = player(1, centre(8, 8).x, centre(8, 8).z);
     join(a);

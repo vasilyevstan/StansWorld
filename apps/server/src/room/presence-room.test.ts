@@ -238,3 +238,106 @@ describe('observers cannot change what is sent', () => {
     expect(enters.map((m) => (m as { revision: number }).revision)).toEqual([1, 2]);
   });
 });
+
+describe('review round 1', () => {
+  const setup = () => {
+    const a = fx.character(1, 'Ann', 150, 300);
+    const b = fx.character(2, 'Bob', 153, 300);
+    const watching = fx.join(1, a.id);
+    const mover = fx.join(2, b.id);
+    return { b, watching, mover };
+  };
+
+  it('a repeated MOVE is an accepted MOVE: it postpones idle', () => {
+    const { watching, mover } = setup();
+    tick(1_000);
+    mover.session.receive(moveTo(153.25, 300, 0, 1));
+    tick(300);
+    mover.session.receive(moveTo(153.25, 300, 0, 1));
+    watching.sink.clear();
+    tick(200);
+    expect(watching.sink.all).toEqual([]);
+    tick(299);
+    expect(watching.sink.all).toEqual([]);
+    tick(1);
+    expect(watching.sink.all).toEqual([
+      expect.objectContaining({
+        type: 'UPDATE',
+        movers: [expect.objectContaining({ slot: 1, state: 0 })],
+      }),
+    ]);
+  });
+
+  it('a repeated MOVE after idle shows the motion again, without counting as activity', () => {
+    const { b, watching, mover } = setup();
+    tick(1_000);
+    mover.session.receive(moveTo(153.25, 300, 0, 1));
+    tick(500);
+    watching.sink.clear();
+    const before = fx.room.awakeById.get(b.id)!.lastActivityMono;
+    tick(200);
+    mover.session.receive(moveTo(153.25, 300, 0, 1));
+    tick(100);
+    expect(watching.sink.all).toEqual([
+      expect.objectContaining({
+        type: 'UPDATE',
+        movers: [expect.objectContaining({ slot: 1, state: 1 })],
+      }),
+    ]);
+    expect(fx.room.awakeById.get(b.id)!.lastActivityMono).toBe(before);
+  });
+
+  it('a discarded repeat is not an accepted MOVE: idle still arrives on time', () => {
+    const { watching, mover } = setup();
+    tick(1_000);
+    mover.session.receive(moveTo(153.25, 300, 0, 1));
+    tick(300);
+    mover.session.receive(moveTo(900, 900, 0, 1));
+    watching.sink.clear();
+    tick(200);
+    expect(watching.sink.all.filter((m) => m.type === 'UPDATE')).toHaveLength(1);
+  });
+
+  it('a throwing presence seam never escapes a MOVE', () => {
+    const { mover } = setup();
+    const presence = (fx.room as unknown as { presence: { moved(): void } }).presence;
+    presence.moved = () => {
+      throw new Error('presence broke');
+    };
+    tick(1_000);
+    expect(() => mover.session.receive(moveTo(153.25, 300, 0, 1))).not.toThrow();
+    tick(200);
+    expect(() => mover.session.receive(moveTo(153.25, 300, 0, 1))).not.toThrow();
+    expectQuiet(fx.room);
+  });
+
+  it('a fault in the room sleep hook is logged before presence has queued its SLEEP', () => {
+    const seen: boolean[] = [];
+    let viewer: { pending: boolean } | undefined;
+    const f = makeFixture({
+      room: {
+        log: (m) => {
+          if (m.includes('onSleep failed') && viewer) seen.push(viewer.pending);
+        },
+      },
+    });
+    try {
+      const a = f.character(1, 'Ann', 150, 300);
+      const b = f.character(2, 'Bob', 153, 300);
+      const first = f.join(1, a.id);
+      const second = f.join(2, b.id);
+      first.session.deliver();
+      viewer = first.session;
+      const real = f.store.getCharacter.bind(f.store);
+      f.store.getCharacter = (id: number) => {
+        if (id === b.id) throw new Error('lookup failed');
+        return real(id);
+      };
+      second.session.receive(frame({ type: 'SLEEP' }));
+      expect(seen).toEqual([false]);
+      expect(first.sink.all.filter((m) => m.type === 'SLEEP')).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  });
+});
