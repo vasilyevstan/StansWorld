@@ -4,6 +4,7 @@ export interface GltfNode {
   children?: number[];
   mesh?: number;
   skin?: number;
+  matrix?: number[];
   translation?: number[];
   rotation?: number[];
   scale?: number[];
@@ -90,14 +91,17 @@ export function triangleCount(json: GltfJson, meshIndex: number): number {
   return triangles;
 }
 
-const IDENTITY_TRS = { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] } as const;
+const IDENTITY_MATRIX = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
+/** A node that leaves its children where they are, whichever way the file spells it (matrix or T, R, S). */
 export function isIdentityTransform(node: GltfNode, tolerance = 1e-5): boolean {
-  return (['translation', 'rotation', 'scale'] as const).every((key) => {
-    const value = node[key];
-    return (
-      !value ||
-      value.every((component, i) => Math.abs(component - IDENTITY_TRS[key][i]) <= tolerance)
-    );
-  });
+  const near = (value: readonly number[] | undefined, identity: readonly number[]) =>
+    !value || value.every((component, i) => Math.abs(component - identity[i]) <= tolerance);
+  return (
+    near(node.matrix, IDENTITY_MATRIX) &&
+    near(node.translation, [0, 0, 0]) &&
+    // A quaternion and its negative are the same rotation.
+    (near(node.rotation, [0, 0, 0, 1]) || near(node.rotation, [0, 0, 0, -1])) &&
+    near(node.scale, [1, 1, 1])
+  );
 }

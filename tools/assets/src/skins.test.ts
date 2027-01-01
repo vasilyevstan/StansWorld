@@ -72,6 +72,14 @@ describe('remapSkins', () => {
     expect(twin.getSkin()).toBe(lodNode(doc, 'lod0').getSkin());
   });
 
+  it('refuses a mesh that two LOD bands share: its joint indices cannot satisfy both skins', () => {
+    const doc = rigDocument();
+    lodNode(doc, 'lod1').setMesh(lodNode(doc, 'lod0').getMesh());
+    expect(remapSkins(doc, testContract)).toEqual([
+      '"body_lod1" shares its joint data with "body_lod0" of another LOD band; each band needs its own mesh',
+    ]);
+  });
+
   it('reports weight on a joint that the band does not keep', () => {
     const doc = rigDocument({
       vertices: {

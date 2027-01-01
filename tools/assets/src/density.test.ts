@@ -22,6 +22,8 @@ interface QuadOptions {
   corners?: number[];
   /** Write the six corners of the two triangles out instead of indexing four vertices. */
   unindexed?: boolean;
+  /** Needs `unindexed`: the second triangle's texture is mirrored, so its UV winding is reversed. */
+  mirrorSecond?: boolean;
 }
 
 function quad(doc: Document, options: QuadOptions = {}): Node {
@@ -47,6 +49,7 @@ function quad(doc: Document, options: QuadOptions = {}): Node {
   if (options.unindexed) {
     positions = indices.flatMap((i) => positions.slice(i * 3, i * 3 + 3));
     uvs = indices.flatMap((i) => uvs.slice(i * 2, i * 2 + 2));
+    if (options.mirrorSecond) uvs.splice(8, 4, uvs[10], uvs[11], uvs[8], uvs[9]);
   }
   const primitive = doc
     .createPrimitive()
@@ -106,6 +109,12 @@ describe('G9 measureDensity', () => {
   it('measures a primitive without indices', () => {
     const doc = new Document();
     quad(doc, { unindexed: true });
+    expect(measureDensity(doc, sizes)[0]).toMatchObject({ pxPerMetre: 1024, triangles: 2 });
+  });
+
+  it('adds the UV area of a mirrored triangle instead of subtracting it', () => {
+    const doc = new Document();
+    quad(doc, { unindexed: true, mirrorSecond: true });
     expect(measureDensity(doc, sizes)[0]).toMatchObject({ pxPerMetre: 1024, triangles: 2 });
   });
 

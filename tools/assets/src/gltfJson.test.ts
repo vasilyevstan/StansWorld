@@ -122,4 +122,36 @@ describe('isIdentityTransform', () => {
     expect(isIdentityTransform({ translation: [0.05, 0, 0] }, 0.1)).toBe(true);
     expect(isIdentityTransform({ translation: [0.05, 0, 0] }, 0.01)).toBe(false);
   });
+
+  describe('a matrix', () => {
+    const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const with16 = (index: number, value: number) =>
+      identity.map((entry, i) => (i === index ? value : entry));
+
+    it('passes when it is the identity', () => {
+      expect(isIdentityTransform({ matrix: identity })).toBe(true);
+    });
+
+    it.each([
+      ['a translation in x', 12, 0.5],
+      ['a translation in y', 13, -0.5],
+      ['a translation in z', 14, 0.001],
+      ['a scale', 0, 2],
+      ['a shear', 4, 0.3],
+      ['a w that is not 1', 15, 2],
+    ])('fails with %s', (_name, index, value) => {
+      expect(isIdentityTransform({ matrix: with16(index, value) })).toBe(false);
+    });
+
+    it('needs the other properties to be the identity as well', () => {
+      expect(isIdentityTransform({ matrix: identity, translation: [0, 1, 0] })).toBe(false);
+    });
+  });
+
+  it('treats a rotation and its negative as the same rotation, and no other length as the identity', () => {
+    expect(isIdentityTransform({ rotation: [0, 0, 0, -1] })).toBe(true);
+    expect(isIdentityTransform({ rotation: [0, 0, 0, -0.5] })).toBe(false);
+    expect(isIdentityTransform({ rotation: [0, 0, 1, 0] })).toBe(false);
+    expect(isIdentityTransform({ rotation: [0, 0.1, 0, -1] })).toBe(false);
+  });
 });

@@ -19,7 +19,12 @@ export function characterJson(
   const partIndices = parts.map((part) => {
     const children = bands.map((band) => {
       accessors.push({ count: (part.triangles?.[band] ?? defaultTriangles) * 3 });
-      meshes.push({ primitives: [{ attributes: { POSITION: accessors.length - 1 } }] });
+      const accessor = accessors.length - 1;
+      meshes.push({
+        primitives: [
+          { attributes: { POSITION: accessor, JOINTS_0: accessor, WEIGHTS_0: accessor } },
+        ],
+      });
       return add({ name: lodNodeName(part.node, band), mesh: meshes.length - 1, skin: 0 });
     });
     return add({ name: part.node, children });

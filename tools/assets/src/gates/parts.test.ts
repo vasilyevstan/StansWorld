@@ -55,6 +55,15 @@ describe('G3 catalog and node match', () => {
     expect(checkParts(json, config)).toEqual(['node name "hair_03_short" is used 2 times']);
   });
 
+  it('fails on a duplicate anywhere in the file, not only among the catalog nodes', () => {
+    const json = build();
+    json.nodes!.push({ name: 'body_lod0' }, { name: 'stray' }, { name: 'stray' });
+    expect(checkParts(json, config)).toEqual([
+      'node name "body_lod0" is used 2 times',
+      'node name "stray" is used 2 times',
+    ]);
+  });
+
   it('fails on a hidden LOD child and on a moved catalog node', () => {
     const json = build();
     find(json, 'top_01_cosmonaut_suit_lod0').scale = [0, 0, 0];

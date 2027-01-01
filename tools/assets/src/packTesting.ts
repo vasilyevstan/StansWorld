@@ -210,6 +210,7 @@ export async function makeCheckablePack(
       { name: 'body_lod0', mesh: 0, skin: 0 },
     ],
     skins: [{ joints: [1] }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, JOINTS_0: 0, WEIGHTS_0: 0 } }] }],
     accessors: [{ count: 300 }],
   });
   await savePack(pack);

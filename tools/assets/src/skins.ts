@@ -14,7 +14,8 @@ export function remapSkins(doc: Document, contract: RigContract): string[] {
   if (exported.length === 0) return [];
   if (exported.length > 1) return [`expected one exported skin, found ${exported.length}`];
   const bandSkins = new Map<LodBand, Skin>();
-  const rewritten = new Set<Accessor>();
+  // A joint accessor is rewritten once, for the band of the first node that uses it.
+  const rewritten = new Map<Accessor, { band: LodBand; node: string }>();
 
   const skinForBand = (band: LodBand, source: Skin): Skin | null => {
     const existing = bandSkins.get(band);
@@ -69,8 +70,16 @@ export function remapSkins(doc: Document, contract: RigContract): string[] {
         findings.add(`"${node.getName()}" is skinned but a primitive has no JOINTS_0 or WEIGHTS_0`);
         continue;
       }
-      if (rewritten.has(joints)) continue;
-      rewritten.add(joints);
+      const earlier = rewritten.get(joints);
+      if (earlier) {
+        if (earlier.band !== band) {
+          findings.add(
+            `"${node.getName()}" shares its joint data with "${earlier.node}" of another LOD band; each band needs its own mesh`,
+          );
+        }
+        continue;
+      }
+      rewritten.set(joints, { band, node: node.getName() });
       const array = joints.getArray()!;
       for (let vertex = 0; vertex < joints.getCount(); vertex++) {
         weightAccessor.getElement(vertex, weights);

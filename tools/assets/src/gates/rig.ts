@@ -60,8 +60,9 @@ export function rigFromDocument(doc: Document, lods: RigContract['lods'] = {}): 
 
 /**
  * G5 on glTF JSON (build time and committed files): the joints exist once with the contract's
- * hierarchy, every skinned mesh uses exactly its band's joints in contract order, and every
- * animation track is aimed at a rig joint.
+ * hierarchy, every LOD mesh is skinned with exactly its band's joints in contract order and at
+ * most four influences, no mesh is shared between bands, and every animation track is aimed at a
+ * rig joint.
  */
 export function checkRigStructure(json: GltfJson, contract: RigContract): string[] {
   const findings = new Set<string>();
@@ -84,9 +85,15 @@ export function checkRigStructure(json: GltfJson, contract: RigContract): string
     }
   }
 
+  const meshUsers = new Map<number, { name: string; band: LodBand }[]>();
   nodesOf(json).forEach((node) => {
-    if (node.skin === undefined) return;
-    const band = bandOfNode(node.name ?? '');
+    const name = node.name ?? '';
+    const band = bandOfNode(name);
+    if (node.skin === undefined) {
+      if (band && node.mesh !== undefined)
+        findings.add(`"${name}" holds a LOD mesh but is not skinned`);
+      return;
+    }
     if (!band) {
       findings.add(`skinned node "${node.name}" is not a LOD node`);
       return;
@@ -97,7 +104,23 @@ export function checkRigStructure(json: GltfJson, contract: RigContract): string
         `"${node.name}": skin joints differ from the ${band} joints of the rig contract`,
       );
     }
+    if (node.mesh === undefined) return;
+    meshUsers.set(node.mesh, [...(meshUsers.get(node.mesh) ?? []), { name, band }]);
+    for (const primitive of json.meshes?.[node.mesh]?.primitives ?? []) {
+      const attributes = Object.keys(primitive.attributes);
+      if (!attributes.includes('JOINTS_0') || !attributes.includes('WEIGHTS_0')) {
+        findings.add(`"${name}" is skinned but a primitive has no JOINTS_0 or WEIGHTS_0`);
+      }
+      if (attributes.some((attribute) => /^(JOINTS|WEIGHTS)_[1-9]/.test(attribute))) {
+        findings.add(`"${name}" has more than four influences per vertex`);
+      }
+    }
   });
+  // Joint indices are rewritten per band, so two bands cannot share the data that holds them.
+  for (const users of meshUsers.values()) {
+    const other = users.find((user) => user.band !== users[0].band);
+    if (other) findings.add(`"${users[0].name}" and "${other.name}" share a mesh across LOD bands`);
+  }
 
   for (const [index, animation] of (json.animations ?? []).entries()) {
     for (const channel of animation.channels) {

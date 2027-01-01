@@ -98,6 +98,54 @@ describe('G5 rig structure (glTF JSON)', () => {
     ]);
   });
 
+  it('fails on a LOD mesh that is not skinned', async () => {
+    const doc = rigDocument();
+    remapSkins(doc, testContract);
+    node(doc, 'body_lod1').setSkin(null);
+    expect(checkRigStructure(await toJson(doc), testContract)).toEqual([
+      '"body_lod1" holds a LOD mesh but is not skinned',
+    ]);
+  });
+
+  it('fails on a skinned primitive that lacks joints or weights', async () => {
+    const doc = rigDocument();
+    remapSkins(doc, testContract);
+    primitiveOf(doc, 'body_lod0').setAttribute('WEIGHTS_0', null);
+    primitiveOf(doc, 'body_lod2').setAttribute('JOINTS_0', null);
+    expect(checkRigStructure(await toJson(doc), testContract)).toEqual([
+      '"body_lod0" is skinned but a primitive has no JOINTS_0 or WEIGHTS_0',
+      '"body_lod2" is skinned but a primitive has no JOINTS_0 or WEIGHTS_0',
+    ]);
+  });
+
+  it.each(['JOINTS_1', 'WEIGHTS_1', 'JOINTS_2'])(
+    'fails on a primitive with a %s attribute: more than four influences per vertex',
+    async (attribute) => {
+      const doc = rigDocument();
+      remapSkins(doc, testContract);
+      const primitive = primitiveOf(doc, 'body_lod1');
+      primitive.setAttribute(attribute, primitive.getAttribute('JOINTS_0'));
+      expect(checkRigStructure(await toJson(doc), testContract)).toEqual([
+        '"body_lod1" has more than four influences per vertex',
+      ]);
+    },
+  );
+
+  it('fails when two LOD bands share one mesh, and allows two nodes of one band to share it', async () => {
+    const doc = rigDocument();
+    remapSkins(doc, testContract);
+    doc
+      .createNode('belt_lod0')
+      .setMesh(node(doc, 'body_lod0').getMesh())
+      .setSkin(node(doc, 'body_lod0').getSkin());
+    expect(checkRigStructure(await toJson(doc), testContract)).toEqual([]);
+
+    node(doc, 'body_lod1').setMesh(node(doc, 'body_lod0').getMesh());
+    expect(checkRigStructure(await toJson(doc), testContract)).toEqual([
+      '"body_lod0" and "body_lod1" share a mesh across LOD bands',
+    ]);
+  });
+
   it('fails on a track aimed at a node that is not a rig joint', async () => {
     const doc = rigDocument();
     remapSkins(doc, testContract);
