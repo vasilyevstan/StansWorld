@@ -87,8 +87,6 @@ export function compose(options: ComposeOptions): Composed {
   // sockets, then the HTTP server, and the store last. A second call returns the first one's result.
   let stopping: Promise<void> | undefined;
   const shutdown = async (): Promise<void> => {
-    purge.stop();
-    net.stop();
     let first: unknown;
     let failed = false;
     const attempt = async (step: () => unknown): Promise<void> => {
@@ -102,6 +100,8 @@ export function compose(options: ComposeOptions): Composed {
       }
     };
     // Whatever fails, every later step still runs and the first error is the one reported.
+    await attempt(() => purge.stop());
+    await attempt(() => net.stop());
     await attempt(() => room.shutdown());
     await attempt(() => net.closeAll());
     await attempt(() => server.closeAllConnections());

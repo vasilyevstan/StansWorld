@@ -307,9 +307,13 @@ export async function handleApi(
     if (error instanceof HttpError) {
       sendJson(res, error.status, { error: error.code, ...error.extra }, error.headers);
     } else {
-      deps.log(
-        `api error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
-      );
+      try {
+        deps.log(
+          `api error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+        );
+      } catch {
+        // a throwing logger must not change the answer
+      }
       sendJson(res, 500, { error: 'internal' });
     }
     return true;

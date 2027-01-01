@@ -62,6 +62,14 @@ export function createApp(deps?: AppDeps): Server {
       if (!api || !(await handleApi(req, res, path, api))) {
         sendJson(res, 404, { error: 'not_found' });
       }
-    })();
+    })().catch(() => {
+      // Whatever failed, the request must end: answer 500 if nothing was sent, else cut it.
+      try {
+        if (res.headersSent) res.destroy();
+        else sendJson(res, 500, { error: 'internal' });
+      } catch {
+        res.destroy();
+      }
+    });
   });
 }

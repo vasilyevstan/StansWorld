@@ -55,9 +55,20 @@ export interface Net {
 }
 
 export function attachNet(options: NetOptions): Net {
-  const { server, room, store, clock, log = () => undefined } = options;
+  const { server, room, store, clock } = options;
+  // Logging is best-effort: a throwing logger never changes what the net layer does.
+  const log = (message: string): void => {
+    try {
+      options.log?.(message);
+    } catch {
+      // nothing more can be done
+    }
+  };
   const origins = normaliseOrigins(options.allowedOrigins);
   const wss = new WebSocketServer({ noServer: true, maxPayload: CLIENT_FRAME_MAX_BYTES });
+  // Requests whose 101 is about to be (or has been) written; ws emits 'headers' just before it.
+  const committed = new WeakSet<IncomingMessage>();
+  wss.on('headers', (_headers, req) => committed.add(req));
   const sockets = new Set<Entry>();
   let stopped = false;
 
@@ -179,7 +190,6 @@ export function attachNet(options: NetOptions): Net {
     // Node drops the http server's socket error listener on upgrade, and ws adds its own only
     // after a 101: without this a reset on any refused upgrade is an unhandled 'error' event.
     socket.on('error', () => socket.destroy());
-    let upgraded = false;
     try {
       if (stopped) return refuse(socket, 503, 'Service Unavailable');
       let path: string;
@@ -200,14 +210,11 @@ export function attachNet(options: NetOptions): Net {
         return refuse(socket, 500, 'Internal Server Error');
       }
       if (!playerId || !known) return refuse(socket, 401, 'Unauthorized');
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        upgraded = true;
-        accept(ws, playerId);
-      });
+      wss.handleUpgrade(req, socket, head, (ws) => accept(ws, playerId));
     } catch (error) {
       log(`net: upgrade failed: ${error instanceof Error ? error.message : String(error)}`);
-      // Never write HTTP into an upgraded socket.
-      if (upgraded) socket.destroy();
+      // Never write HTTP once the 101 may be on the wire.
+      if (committed.has(req)) socket.destroy();
       else refuse(socket, 500, 'Internal Server Error');
     }
   });
