@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { WorldError } from './errors';
 import { Nav } from './formats';
 import { MoveValidator, type MoveDecision } from './movement';
-import { groundY, isWalkable, navAt, type World } from './sample';
+import { createTestWorld } from './fixture';
+import { groundY, isWalkable, loadWorld, navAt, type World } from './sample';
 import { BLOCKER_UNDER_DECK, fixtureWorld, NARROW_DECK, worldWith, YAWED_DECK } from './testkit';
 
 // Pinned to the documented values, not imported, so a changed constant fails a test.
@@ -62,13 +63,23 @@ describe('honest play is never corrected (false-positive controls)', () => {
     expect(decisions.every((d) => d.kind === 'accept')).toBe(true);
   });
 
-  it('running at 5 m/s, wading at 1.5 m/s, and switching between them', () => {
+  it('running at 5 m/s and wading at 1.5 m/s', () => {
     const v = validator(20, 20);
     const a = travel(v, [20, 20], [120, 20], 5, Motion.run, 0);
     expect(a.decisions.every((d) => d.kind === 'accept')).toBe(true);
     const w = validator(50, 478);
     const b = travel(w, [50, 478], [50, 484], 1.5, Motion.wade, 0);
     expect(b.decisions.every((d) => d.kind === 'accept')).toBe(true);
+  });
+
+  it('one validator through run, wade and run refills by each reported class', () => {
+    const v = validator(50, 60);
+    expect(move(v, 50.5, 60, Motion.run, 100)).toEqual({ kind: 'accept' });
+    expect(v.bucket).toBeCloseTo(0.5 + 0.6 - 0.5, 9);
+    expect(move(v, 50.625, 60, Motion.wade, 200)).toEqual({ kind: 'accept' });
+    expect(v.bucket).toBeCloseTo(0.6 + 0.18 - 0.125, 9);
+    expect(move(v, 51.125, 60, Motion.run, 300)).toEqual({ kind: 'accept' });
+    expect(v.bucket).toBeCloseTo(0.655 + 0.6 - 0.5, 9);
   });
 
   it('a running jump and a fall at run speed', () => {
@@ -179,9 +190,30 @@ describe('cheating is corrected', () => {
     expect(v.authority.z).toBe(q(484));
   });
 
-  it('a position inside a blocked cell is refused even when standing still after a resync', () => {
+  it('a position inside a blocked cell is corrected with reason blocked', () => {
     const v = validator(50, 50);
-    expect(move(v, 202, 250, Motion.walk, 100)).toMatchObject({ kind: 'correct' });
+    expect(move(v, 202, 250, Motion.walk, 100)).toMatchObject({
+      kind: 'correct',
+      reason: 'blocked',
+    });
+  });
+
+  // Nav cell row 25, column 25 covers x 50 to 52 and z 50 to 52.
+  function cornerWorld(blockCell: boolean): World {
+    const t = createTestWorld('a');
+    if (blockCell) t.nav[25 * 512 + 25] = Nav.blocked;
+    return loadWorld(t);
+  }
+
+  it('a 1 m path sample that clips one blocked cell corner is corrected (2 m sampling would miss it)', () => {
+    for (const blocked of [true, false]) {
+      const v = new MoveValidator(cornerWorld(blocked), { x: q(49.5), z: q(51), heading: 0 }, 0);
+      fill(v, 0);
+      // Samples: 1 m (50.207, 51.707) is inside the cell; 2 m (50.91, 52.41) and the end are not.
+      const d = move(v, 51.25, 52.75, Motion.run, 10_000);
+      if (blocked) expect(d).toMatchObject({ kind: 'correct', reason: 'blocked' });
+      else expect(d).toEqual({ kind: 'accept' });
+    }
   });
 });
 
@@ -206,9 +238,28 @@ describe('resynchronisation and the 5 s kick', () => {
 
   it('the next in-range MOVE resynchronises even if the client stands still', () => {
     const { v, t } = desynced();
+    const bucket = v.bucket;
     expect(move(v, 50, 50, Motion.idle, t + 100)).toEqual({ kind: 'accept' });
     expect(v.desynchronised).toBe(false);
-    expect(move(v, 50.5, 50, Motion.walk, t + 200)).toEqual({ kind: 'accept' });
+    expect(v.bucket).toBe(bucket);
+    expect(move(v, 50, 50, Motion.idle, t + 200)).toEqual({ kind: 'accept' });
+    expect(v.bucket).toBe(bucket);
+    expect(v.authority).toEqual({ x: q(50), z: q(50), heading: 7 });
+    expect(move(v, 50.5, 50, Motion.walk, t + 300)).toEqual({ kind: 'accept' });
+  });
+
+  it('discards a resync MOVE whose end point is in a blocked cell and stays desynchronised', () => {
+    const v = validator(199.5, 250);
+    fill(v, 0);
+    expect(move(v, 299.5, 250, Motion.run, 10_000).kind).toBe('correct');
+    const bucket = v.bucket;
+    // 0.75 m from the authority: in range and affordable, but x 200.25 lies in the wall.
+    expect(isWalkable(world, 200.25, 250)).toBe(false);
+    expect(move(v, 200.25, 250, Motion.run, 10_100)).toEqual({ kind: 'discard' });
+    expect(v.authority).toEqual({ x: q(199.5), z: q(250), heading: 0 });
+    expect(v.desynchronised).toBe(true);
+    expect(v.bucket).toBe(bucket);
+    expect(move(v, 199.5, 250, Motion.run, 10_200)).toEqual({ kind: 'accept' });
   });
 
   it('discards a resync MOVE that the bucket cannot pay for, and leaves every state untouched', () => {
@@ -282,7 +333,7 @@ describe('resynchronisation and the 5 s kick', () => {
     expect(move(v, 50, 50, Motion.idle, 10 * 60_000)).toEqual({ kind: 'accept' });
   });
 
-  it('a second CORRECT restarts nothing: the 5 s run from the first one', () => {
+  it('a new CORRECT after a resync starts a fresh 5 s from that CORRECT', () => {
     const { v, t } = desynced();
     expect(move(v, 50, 50, Motion.walk, t + 4000)).toEqual({ kind: 'accept' });
     expect(move(v, 150, 50, Motion.run, t + 4100).kind).toBe('correct');
