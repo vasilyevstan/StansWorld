@@ -62,8 +62,8 @@ function run(seed: number): string | undefined {
     }
   };
 
-  const connect = (): Conn => {
-    const player = 1 + Math.floor(rng() * PLAYERS);
+  const connect = (forPlayer?: number): Conn => {
+    const player = forPlayer ?? 1 + Math.floor(rng() * PLAYERS);
     const conn = { player, closed: false, byeSeen: false } as Conn;
     const sink: Sink = {
       send: (bytes) => {
@@ -71,11 +71,11 @@ function run(seed: number): string | undefined {
         const messages: ServerMessage[] = decodeServerFrame(bytes);
         if (conn.byeSeen) fail('a message followed a BYE');
         if (messages.some((m) => m.type === 'BYE')) conn.byeSeen = true;
-        reenter();
+        reenter(conn);
       },
       close: () => {
         conn.closed = true;
-        reenter();
+        reenter(conn);
       },
     };
     conn.session = f.room.connect(playerBytes(player), sink);
@@ -121,16 +121,21 @@ function run(seed: number): string | undefined {
     } else if (roll < 0.985 && step > STEPS - 20) safe('shutdown', () => f.room.shutdown());
   };
 
-  function reenter(): void {
+  // Called from inside a sink: most often the same player joins another of their characters.
+  function reenter(owner: Conn): void {
     if (depth >= 3 || rng() > 0.2) return;
     depth++;
     try {
       const conn = pick(conns);
       const kind = rng();
-      if (kind < 0.3) safe('reentrant HELLO', () => conn.session.receive(hello(pick(ids))));
-      else if (kind < 0.5)
+      if (kind < 0.35) {
+        const own = [ids[2 * owner.player - 2], ids[2 * owner.player - 1]];
+        const fresh = connect(owner.player);
+        safe('reentrant own HELLO', () => fresh.session.receive(hello(pick(own))));
+      } else if (kind < 0.45) safe('reentrant HELLO', () => conn.session.receive(hello(pick(ids))));
+      else if (kind < 0.55)
         safe('reentrant SLEEP', () => conn.session.receive(frame({ type: 'SLEEP' })));
-      else if (kind < 0.65) safe('reentrant disconnect', () => conn.session.disconnected());
+      else if (kind < 0.7) safe('reentrant disconnect', () => conn.session.disconnected());
       else if (kind < 0.8) {
         const fresh = connect();
         safe('reentrant connect+HELLO', () => fresh.session.receive(hello(pick(ids))));
