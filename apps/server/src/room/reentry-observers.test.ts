@@ -228,6 +228,22 @@ describe('F21 observers cannot interrupt a transition or a flush', () => {
   });
 });
 
+describe('an error of the outermost operation (not an observer) reaches its caller', () => {
+  it('a failing save on SLEEP is thrown by receive', () => {
+    build();
+    const c = fx.character(1, 'Ann');
+    const { session } = fx.join(1, c.id);
+    const db = new DatabaseSync(fx.tmp.file('stansworld.sqlite'));
+    db.exec(
+      `CREATE TRIGGER no_sleep BEFORE UPDATE OF state ON characters WHEN NEW.id = ${c.id} AND NEW.state = 0
+       BEGIN SELECT RAISE(ABORT, 'disk says no'); END`,
+    );
+    expect(() => session.receive(SLEEP)).toThrow('disk says no');
+    db.exec('DROP TRIGGER no_sleep');
+    db.close();
+  });
+});
+
 describe('S1 the live idle deadline saturates at MONO_MAX', () => {
   it('a character active at MONO_MAX - 1 sleeps when the clock reaches MONO_MAX', () => {
     build();
