@@ -85,6 +85,20 @@ describe('moving upstream gate', () => {
     expect(w.up.byType.ACTIVE).toBe(1);
   });
 
+  it('the bot walks at 2.5 m/s: 25 m of path in 10 s, 0.25 m per MOVE', async () => {
+    const s = await movers(1);
+    const bot = s.bots[0];
+    let path = 0;
+    let last = bot.z;
+    for (let i = 0; i < 100; i++) {
+      await s.step();
+      path += Math.abs(bot.z - last);
+      last = bot.z;
+    }
+    expect(path).toBeGreaterThan(24.9);
+    expect(path).toBeLessThan(25.1);
+  });
+
   it('NEGATIVE: a bot that sends nothing fails the moving gate', async () => {
     sim = await Sim.start({ bots: 1, walk: true, bot: () => ({ sender: false }) });
     await sim.connectAll();

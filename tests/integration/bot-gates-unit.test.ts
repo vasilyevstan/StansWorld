@@ -86,6 +86,15 @@ describe('idleFailures', () => {
     expect(failures).toContain('unexpected MOVE up');
     expect(failures).toContain('unexpected UPDATE down');
   });
+  it('only a frame of nothing but PONG counts as the keep-alive answer', () => {
+    const m = new Meter();
+    m.down({ t: T0, bytes: 13, types: ['PONG'], movers: [], ticks: [] });
+    m.down({ t: T0 + 1, bytes: 40, types: ['PONG', 'UPDATE'], movers: [3], ticks: [1] });
+    const w = m.tally(T0, T0 + 1000);
+    expect(w.down.bytes).toBe(53);
+    expect(w.down.keepAliveBytes).toBe(13);
+    expect(sleeperFailures(w, 3)).toEqual(['40 B beyond the keep-alive']);
+  });
   it('the steady rates are 0.533 up and 0.217 down, the bytes of the wire', () => {
     const m = idleMeter();
     m.up(T0 + 90_000, 7, 'HEARTBEAT');
