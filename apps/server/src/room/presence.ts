@@ -109,12 +109,21 @@ export class Presence {
 
   tick(): void {
     const stamp = Math.floor(this.options.wall() / TICK_MS) % 256;
+    // What a subject shows is the same for every viewer: work it out once per tick, not once per
+    // viewer and subject.
+    const shownNow = new Map<number, Shown | undefined>();
+    const shownOfId = (subject: number): Shown | undefined => {
+      if (shownNow.has(subject)) return shownNow.get(subject);
+      const entry = this.tracked.get(subject);
+      const shown = entry ? this.shownOf(entry) : undefined;
+      shownNow.set(subject, shown);
+      return shown;
+    };
     for (const viewer of this.viewing.values()) {
       const movers: Mover[] = [];
       for (const [subject, shown] of viewer.known) {
-        const entry = this.tracked.get(subject);
-        if (!entry) continue;
-        const now = this.shownOf(entry);
+        const now = shownOfId(subject);
+        if (!now) continue;
         if (same(shown, now)) continue;
         viewer.known.set(subject, now);
         movers.push({ slot: now.slot, x: now.x, z: now.z, heading: now.heading, state: now.state });

@@ -9,6 +9,7 @@ export default defineConfig(
       '**/dist/**',
       '**/node_modules/**',
       '.npm-cache/**',
+      '.tools/**',
       'coverage/**',
       'playwright-report/**',
       'test-results/**',

@@ -292,6 +292,36 @@ No DOM, Three.js or `tools/`; every dependency is injected (`ports.ts`).
 | `prediction.ts`    | local movement on `@stansworld/world`                                  |
 | `constants.ts`     | timings                                                                |
 
+## The bot harness (`tools/bots`, M2a-3d)
+
+A bot is a real `ws` client that speaks `packages/protocol`: HELLO, MOVE at 10 Hz while walking
+(2.5 m/s, inside one AOI cell, never corrected), ACTIVE or HEARTBEAT every 20 s, PING every 60 s,
+PROFILE_REQ for what it draws, SLEEP when its tab is hidden and HELLO or RESUME to come back. Its
+cadence is literal (100 ms, 20 s, 60 s): a server that ticks faster cannot change what a client
+does. `BotWorld` applies the rule "a WELCOME starts a session: clear every cell, player and
+profile known and rebuild from the resend" (the M2b client reuses it). `Meter` stamps every frame
+with the injected clock and counts bytes (WebSocket framing included) and records per type, per
+mover and the UPDATE tick stamp. Faults are set on the bot: delay, hold and burst, silent loss,
+reader stall, tab visibility, drop.
+
+`tests/integration/bot-sim.ts` drives bots against the composed server on an ephemeral port and a
+temporary SQLite file. One `step()` is one server tick and is fenced both ways, so a run does not
+depend on machine speed: the clock advances and the bots send; the step waits until the server has
+read every frame they wrote; the server ticks; it then waits until every (unstalled) bot has read
+every byte the server wrote to its socket. `tools/bots/gates.ts` holds the gates of plan section 6
+as pure functions returning their violations: the figures are literals copied from the plan, a
+rate is two-sided (within 15 % and at or below the budget) and records are counted, not only bytes.
+Every gate has a negative control that must fail it: bots that send nothing, a 20 Hz build, a codec
+that under-counts, a viewer whose UPDATEs are suppressed, a 6 ms tick in the timed process and a
+child that fires no tick are end to end (`bot-gates`, `bot-tick20`, `bot-remote`); the band and
+percentile boundaries are pure-function controls (`bot-gates-unit`), and `tickgate-split` pins the
+script split and the CI workflow. The tick-time gate alone runs the server in a child process
+(`bot-remote-child.ts`, driven over IPC by `bot-remote.ts` with the same fences) so bot CPU and
+garbage are outside the measured tick, and it runs alone as its own vitest invocation
+(`npm run test:tickgate`, after `test:integration`, which excludes it): the gate measures on an
+otherwise idle machine because parallel vitest workers running other integration files inflated its
+first attempt. The measured figures are in `docs/PROTOCOL.md`.
+
 ## Toolchain
 
 TypeScript is pinned to 6.0.3 because typescript-eslint 8.79 refuses TypeScript 7. Vite 8, Vitest

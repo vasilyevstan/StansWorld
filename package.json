@@ -7,7 +7,8 @@
   "type": "module",
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "tools/*"
   ],
   "engines": {
     "node": ">=24.13"
@@ -19,10 +20,16 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "vitest run packages apps",
-    "test:integration": "vitest run tests/integration",
+    "test": "vitest run packages apps tools",
+    "test:integration": "vitest run tests/integration --exclude tests/integration/bot-tick-time.test.ts",
+    "test:tickgate": "vitest run tests/integration/bot-tick-time.test.ts",
     "test:e2e": "playwright test",
-    "check": "npm run lint && npm run format:check && npm run build && npm test && npm run test:integration"
+    "assets:setup": "tsx tools/assets/src/cli.ts setup-ktx",
+    "assets:build": "tsx tools/assets/src/cli.ts build",
+    "assets:check": "tsx tools/assets/src/cli.ts check",
+    "assets:verify": "tsx tools/assets/src/cli.ts verify",
+    "assets:rig-baseline": "tsx tools/assets/src/cli.ts rig-baseline",
+    "check": "npm run lint && npm run format:check && npm run build && npm test && npm run test:integration && npm run test:tickgate && npm run assets:check"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
