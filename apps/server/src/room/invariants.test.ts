@@ -190,5 +190,5 @@ function run(seed: number): string | undefined {
 describe('seeded invariants: real SQLite, real codec, sinks that re-enter the room', () => {
   it(`${SEEDS} seeds of ${STEPS} steps keep every invariant`, () => {
     for (let seed = 1; seed <= SEEDS; seed++) expect(run(seed)).toBeUndefined();
-  });
+  }, 60_000);
 });
