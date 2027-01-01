@@ -202,8 +202,7 @@ limits, the session rules or whether a name or look is acceptable; the server do
   is that callback's own business.
 - **Observers cannot affect the room.** `log` and every listener hook (`onAttach`, `onSleep`,
   `onMove`, `onProfile`, `onForget`) are wrapped once: an error in a hook is logged and swallowed,
-  a logger that throws is dropped silently, a thrown value that cannot be printed is logged with a
-  fixed text, and every executed operation is flushed in a `finally` (defence in depth). An error of
+  a logger that throws is dropped silently, a value that cannot be printed gets a fixed text (one safe printer covers every message the room builds), and every executed operation is flushed in a `finally` (defence in depth). An error of
   the outermost operation itself (for example a failed SLEEP write) still reaches its caller; a
   queued operation's error is logged.
 - **Edit limits** (HTTP and room) use the monotonic clock, so a wall-only step refills nothing.

@@ -121,7 +121,7 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   (100 passes) leaves such a session pending, the next operation's flush closes it. `frame()` ignores
   any session the room does not track. Listener hooks (the fixed list `onAttach`, `onMove`,
   `onSleep`, `onProfile`, `onForget`) and the logger are wrapped: an observer error is logged
-  (`describeError`: a thrown value that cannot be printed gets a fixed text) and swallowed and never
+  (`describeError`, the one safe printer used for every message the room builds: a value that cannot be printed gets a fixed text) and swallowed and never
   skips a flush; an error of the outermost operation itself, including a store write error, still
   reaches its caller. A due deadline is applied before a frame is decoded.
   3b attaches in `RoomListener`, which runs before delivery.

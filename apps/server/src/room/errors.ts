@@ -13,6 +13,16 @@ export class RoomError extends Error {
   }
 }
 
+// A thrown or passed value can be anything, including an object that cannot be turned into text.
+// Every message the room builds goes through this, so building a message can never throw.
+export function describeError(error: unknown): string {
+  try {
+    return String(error);
+  } catch {
+    return 'an error that cannot be printed';
+  }
+}
+
 // A clock reading no clock may produce (NaN, infinite, negative, fractional wall time, beyond u48).
 // Thrown by connect, receive and advance before anything was changed, so the room works again once
 // the clock recovers.

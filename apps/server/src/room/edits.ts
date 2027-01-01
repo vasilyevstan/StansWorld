@@ -3,6 +3,7 @@ import { ByeReason, RejectReason, type ClientMessage } from '@stansworld/protoco
 import type { CharacterRow } from '../store';
 import type { AwakeCharacter } from './awake';
 import type { RoomCore } from './core';
+import { describeError } from './errors';
 import type { Session } from './session';
 
 type Of<T extends ClientMessage['type']> = Extract<ClientMessage, { type: T }>;
@@ -30,7 +31,7 @@ function commit(
   } catch (error) {
     // The transaction rolled back: the row is unchanged. The client is told and leaves; the
     // character keeps its grace period.
-    core.log(`room: saving an edit of character ${character.id} failed: ${String(error)}`);
+    core.log(`room: saving an edit of character ${character.id} failed: ${describeError(error)}`);
     core.bye(session, ByeReason.unavailable);
     return false;
   }

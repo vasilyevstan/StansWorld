@@ -10,7 +10,7 @@ import { isGone } from '../api/view';
 import { CharacterState, type CharacterRow } from '../store';
 import type { AwakeCharacter } from './awake';
 import type { RoomCore } from './core';
-import { RoomError } from './errors';
+import { describeError, RoomError } from './errors';
 import type { Session } from './session';
 
 type JoinKind = 'hello' | 'resume';
@@ -160,7 +160,7 @@ function wake(
       },
     });
   } catch (error) {
-    core.log(`room: the wake of character ${row.id} was rolled back: ${String(error)}`);
+    core.log(`room: the wake of character ${row.id} was rolled back: ${describeError(error)}`);
     core.bye(session, ByeReason.unavailable);
     return;
   }

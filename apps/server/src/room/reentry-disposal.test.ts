@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ByeReason } from '@stansworld/protocol';
 import { CharacterState } from '../store';
-import { RoomError } from './errors';
+import { ClockError, RoomError } from './errors';
 import { frame, hello, makeFixture, moveTo, type Fixture, type FixtureOptions } from './kit';
 
 const SLEEP = frame({ type: 'SLEEP' });
@@ -403,4 +404,48 @@ describe('reentering observers', () => {
       if (name === 'onProfile') expect(fx.store.getCharacter(c.id)!.name).toBe('Anna');
     });
   }
+});
+
+describe('R5b every message the room builds survives an unprintable value', () => {
+  const PRINT_FAILED = 'an error that cannot be printed';
+
+  it('a wake whose store write throws one is BYE(unavailable) and the log says so', () => {
+    const lines: string[] = [];
+    build({ room: { log: (m) => lines.push(m) } });
+    const c = fx.character(1, 'Ann');
+    fx.store.wakeAtomic = () => {
+      throw unprintable();
+    };
+    const { session, sink } = fx.join(1, c.id);
+    expect(sink.messages.at(-1)).toEqual({ type: 'BYE', reason: ByeReason.unavailable });
+    expect(sink.closed).toBe(1);
+    expect(lines.some((l) => l.includes('was rolled back') && l.includes(PRINT_FAILED))).toBe(true);
+    expect(session.state).toBe('closed');
+    expect(fx.room.awakeCount).toBe(0);
+  });
+
+  it('an edit whose store write throws one is BYE(unavailable) and the character keeps its grace', () => {
+    const lines: string[] = [];
+    build({ room: { log: (m) => lines.push(m) } });
+    const c = fx.character(1, 'Ann');
+    const { session, sink } = fx.join(1, c.id);
+    fx.store.updateCharacter = () => {
+      throw unprintable();
+    };
+    session.receive(frame({ type: 'RENAME', name: 'Anna' }));
+    expect(sink.messages.at(-1)).toEqual({ type: 'BYE', reason: ByeReason.unavailable });
+    expect(lines.some((l) => l.includes('saving an edit') && l.includes(PRINT_FAILED))).toBe(true);
+    expect(fx.room.awakeCount).toBe(1);
+    expect(fx.store.getCharacter(c.id)!.state).toBe(CharacterState.awake);
+  });
+
+  it('advance with an unprintable argument is a ClockError', () => {
+    build();
+    expect(() => fx.room.advance(unprintable() as number)).toThrow(ClockError);
+  });
+
+  it('forget with an unprintable id is a RangeError', () => {
+    build();
+    expect(() => fx.room.forget([unprintable() as number])).toThrow(RangeError);
+  });
 });

@@ -15,7 +15,7 @@ import type { Spawn, Store } from '../store';
 import type { AwakeCharacter, RoomListener } from './awake';
 import { resolveRoomConfig, MAX_CHAINED_OPERATIONS, type RoomConfig } from './config';
 import type { RoomCore } from './core';
-import { ClockError, RoomError } from './errors';
+import { ClockError, describeError, RoomError } from './errors';
 import { appearance, rename } from './edits';
 import { join } from './join';
 import { move, ping, profileRequest } from './play';
@@ -49,15 +49,6 @@ export interface RoomOptions {
 const MONO_MAX = Number.MAX_SAFE_INTEGER;
 const MAX_FORGET_ID = 268435455;
 const MAX_SETTLE_PASSES = 100;
-
-// A thrown value can be anything, including an object that cannot be turned into text.
-function describeError(error: unknown): string {
-  try {
-    return String(error);
-  } catch {
-    return 'an error that cannot be printed';
-  }
-}
 
 // The one clock reading an operation works with, taken once when the public call is made: wall
 // time (an integer below 2^48) for everything persisted or sent, monotonic time (finite, at most
@@ -477,7 +468,9 @@ export class Room implements RoomCore, SessionHost {
   // earlier one is treated as no time passing.
   advance(nowMs: number): void {
     if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs < 0 || nowMs > MONO_MAX) {
-      throw new ClockError(`advance needs a finite time from 0 to 2^53, got ${String(nowMs)}`);
+      throw new ClockError(
+        `advance needs a finite time from 0 to 2^53, got ${describeError(nowMs)}`,
+      );
     }
     const at = this.ingress(nowMs);
     this.submit(at, () => {
@@ -521,7 +514,7 @@ export class Room implements RoomCore, SessionHost {
     for (const id of ids) {
       if (!Number.isInteger(id) || id < 1 || id > MAX_FORGET_ID) {
         throw new RangeError(
-          `character id ${String(id)} is not an integer from 1 to ${MAX_FORGET_ID}`,
+          `character id ${describeError(id)} is not an integer from 1 to ${MAX_FORGET_ID}`,
         );
       }
     }
