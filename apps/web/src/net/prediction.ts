@@ -1,0 +1,96 @@
+import { Motion } from '@stansworld/protocol';
+import { MOTION_SPEED_MPS, Nav, groundY, isWalkable, navAt, type World } from '@stansworld/world';
+
+export interface MoveIntent {
+  // Desired direction on the ground plane; it need not be normalised.
+  dirX: number;
+  dirZ: number;
+  run: boolean;
+  jump: boolean;
+}
+
+export const JUMP_DURATION_S = 0.6;
+
+// Heading byte of a direction: a full turn is 256 steps, 0 looks along +z, 64 along +x.
+export function headingByte(dirX: number, dirZ: number): number {
+  const turn = Math.atan2(dirX, dirZ) / (2 * Math.PI);
+  return ((Math.round(turn * 256) % 256) + 256) % 256;
+}
+
+// The player's own prediction, built from the functions the server validates with: the walkable
+// test, the ground height and the reference speeds of each motion. It never outruns the speed of
+// its motion state, so an honest player is never corrected.
+export class LocalPlayer {
+  x = 0;
+  z = 0;
+  heading = 0;
+  state: number = Motion.idle;
+  private jumpLeftS = 0;
+  private jumpSpeed = 0;
+
+  constructor(private readonly world: World) {}
+
+  get y(): number {
+    return groundY(this.world, this.x, this.z);
+  }
+
+  reset(x: number, z: number, heading: number): void {
+    this.x = x;
+    this.z = z;
+    this.heading = heading;
+    this.state = Motion.idle;
+    this.jumpLeftS = 0;
+    this.jumpSpeed = 0;
+  }
+
+  step(dtSec: number, intent: MoveIntent): void {
+    if (!(dtSec > 0)) return;
+    const len = Math.hypot(intent.dirX, intent.dirZ);
+    const moving = len > 1e-6;
+    if (moving) this.heading = headingByte(intent.dirX, intent.dirZ);
+
+    if (this.jumpLeftS > 0) {
+      this.jumpLeftS = Math.max(0, this.jumpLeftS - dtSec);
+      this.advance(
+        moving ? intent.dirX / len : 0,
+        moving ? intent.dirZ / len : 0,
+        this.jumpSpeed,
+        dtSec,
+      );
+      this.state = this.jumpLeftS > 0 ? Motion.jump : this.groundState(moving, intent.run);
+      return;
+    }
+
+    const wading = navAt(this.world.nav, this.x, this.z) === Nav.wade;
+    if (intent.jump && !wading) {
+      this.jumpLeftS = JUMP_DURATION_S;
+      this.jumpSpeed = moving ? MOTION_SPEED_MPS[intent.run ? Motion.run : Motion.walk] : 0;
+      this.state = Motion.jump;
+      return;
+    }
+    const state = this.groundState(moving, intent.run);
+    if (moving) this.advance(intent.dirX / len, intent.dirZ / len, MOTION_SPEED_MPS[state], dtSec);
+    this.state = this.groundState(moving, intent.run);
+  }
+
+  private groundState(moving: boolean, run: boolean): number {
+    if (!moving) return Motion.idle;
+    if (navAt(this.world.nav, this.x, this.z) === Nav.wade) return Motion.wade;
+    return run ? Motion.run : Motion.walk;
+  }
+
+  // Moves in the direction, sliding along an obstacle on one axis when the straight move is
+  // blocked; stays put when neither is walkable.
+  private advance(ux: number, uz: number, speed: number, dtSec: number): void {
+    const dx = ux * speed * dtSec;
+    const dz = uz * speed * dtSec;
+    if (isWalkable(this.world, this.x + dx, this.z + dz)) {
+      this.x += dx;
+      this.z += dz;
+    } else if (dx !== 0 && isWalkable(this.world, this.x + dx, this.z)) {
+      this.x += dx;
+    } else if (dz !== 0 && isWalkable(this.world, this.x, this.z + dz)) {
+      this.z += dz;
+    }
+  }
+}

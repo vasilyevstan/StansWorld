@@ -258,6 +258,34 @@ limits, the session rules or whether a name or look is acceptable; the server do
   gets position updates as the latest position per slot after the drain, lifecycle records first;
   past 256 KiB pending it is terminated.
 
+## Client rules (M2b-1a, `apps/web/src/net`)
+
+- **States.** title, loading, world, asleep (asleep, restart, kicked), disconnected, busy, full,
+  outdated (version, protocol, world). BYE: asleep goes to Asleep (to Title after "back to title",
+  which sends SLEEP); busy, full; restart and kicked go to Asleep; version goes to outdated; unavailable
+  goes to Title.
+- **HELLO and RESUME.** HELLO starts, wakes and takes over. RESUME is sent only automatically, after a
+  socket error or close while awake and only inside the 15 s grace, retried every 1 s; never to wake a
+  sleeper. A RESUME answered by BYE(asleep, busy, unavailable) ends in the state the BYE names.
+- **Clear at WELCOME.** The client drops every cell and player it knew and rebuilds from the resend;
+  the profile cache stays.
+- **Profiles.** PROFILE_REQ only for the nearest 40 sleepers and the awake players in range, at most
+  48 ids per request, 4 requests per second, none duplicated while in flight.
+- **Clock.** Server time from WELCOME and PONG, PING every 60 s, minimum-RTT sample wins (one slow
+  sample does not move it). The PONG carries the server's tick flush, so the offset has an error of up
+  to about 50 ms. Remote players are drawn 120 ms in the past by the u8 UPDATE tick unwrapped against
+  the synchronised 100 ms ticks, extrapolated at most 300 ms, snapped above 2 m.
+- **Keep-alive.** Every 20 s ACTIVE if real input happened (key, mouse button, wheel, touch, look),
+  else HEARTBEAT. A hidden tab for 60 s sends SLEEP.
+- **Movement.** MOVE at most 10 Hz, only on change, quantised, state bits 3 to 7 zero, no y; after
+  CORRECT the client applies it, discards pending MOVEs and sends one for the corrected position.
+  Heading byte = atan2(dx, dz) / 2pi * 256 (0 is +z, 64 is +x).
+- **World pack.** A WELCOME `worldHash` different from the loaded world's sends no MOVE, calls
+  `reload()` and HELLOs again; a second mismatch in a row ends in outdated(world).
+- **Strict decoding.** A frame that does not decode, an unknown or reserved opcode or reason, a text
+  frame, a second WELCOME or a world message before WELCOME closes the socket (1002) and ends in
+  outdated(protocol); nothing throws out of the socket callback.
+
 ## Targets for M2
 
 These are budgets to be measured in M2a-3b to 3d. None is measured by the room PR (3a). The net
