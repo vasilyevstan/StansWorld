@@ -146,3 +146,24 @@ describe('a socket that fails while awake', () => {
     expect(rig.states.map((s) => s.kind)).toContain('disconnected');
   });
 });
+
+describe('CORRECT from a server that moves the client far', () => {
+  it('sets the local position and heading at once and answers with a MOVE for them', async () => {
+    script = (socket) =>
+      socket.send(
+        encodeServerFrame([WELCOME, { type: 'CORRECT', x: 7_000, z: 19_500, heading: 77 }]),
+      );
+    const rig = sim.rig('', { url });
+    rig.client.enter(7);
+    await waitFor(() => rig.events.some((e) => e.type === 'correct'), 'the correction');
+    expect(rig.client.player.x).toBeCloseTo(7_000 / 64, 5);
+    expect(rig.client.player.z).toBeCloseTo(19_500 / 64, 5);
+    expect(rig.client.player.heading).toBe(77);
+    await waitFor(() => rig.count('MOVE') === 1, 'the MOVE');
+    expect(rig.io.sentLog.find((m) => m.type === 'MOVE')).toMatchObject({
+      x: 7_000,
+      z: 19_500,
+      heading: 77,
+    });
+  });
+});
