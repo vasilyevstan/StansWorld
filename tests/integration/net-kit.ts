@@ -240,6 +240,8 @@ export interface RigOptions {
   variant?: TestWorldVariant;
   // What `reload()` fetches; it counts the calls. Default: the same pack.
   reloadTo?: TestWorldVariant;
+  // Replaces `reload()` altogether (it still counts the calls): a deferred or failing fetch.
+  reload?: () => LoadedWorld | Promise<LoadedWorld>;
   // Local clock offset from 0 (default: a different one per rig).
   base?: number;
   delay?: () => number;
@@ -379,6 +381,7 @@ export class Sim {
       world: pack(variant).loaded,
       reload: () => {
         rig.reloads++;
+        if (options.reload) return options.reload();
         return pack(options.reloadTo ?? variant).loaded;
       },
     });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
 import { Sim, pack, waitTurns, type Rig } from './net-kit';
 import { startWs, type WsFixture } from './ws-harness';
@@ -74,6 +75,106 @@ describe('the RESUME grace ends at 15 s, whatever order the runtime dispatches i
 });
 
 describe('a listener that moves the session on inside an announcement', () => {
+  it.each([
+    [15_000, 0, 'title'],
+    [14_999, 2, 'disconnected'],
+  ] as const)(
+    'the clock reaches %i ms after the drop inside the Disconnected announcement',
+    async (jump, armed, kind) => {
+      const { rig } = await inWorld();
+      rig.blockConnect = true;
+      let dropAt = -1;
+      rig.client.subscribe((event) => {
+        if (event.type === 'state' && event.state.kind === 'disconnected') {
+          dropAt = rig.timers.now;
+          rig.timers.setNow(dropAt + jump);
+        }
+      });
+      rig.sockets[0].ws.terminate();
+      await waitTurns(() => dropAt >= 0, 'Disconnected');
+      expect(rig.client.state.kind).toBe(kind);
+      // at the cutoff nothing is opened or armed; one ms before it one RESUME attempt is open and
+      // the grace is armed for the 1 ms that is left (and the retry)
+      expect(rig.connectAt).toHaveLength(1 + (jump === 15_000 ? 0 : 1));
+      expect(rig.timers.pending).toBe(armed);
+      rig.timers.advanceBy(1);
+      expect(rig.client.state).toEqual({ kind: 'title', cause: 'grace_over' });
+      expect(rig.timers.pending).toBe(0);
+      expect(rig.connectAt).toHaveLength(1 + (jump === 15_000 ? 0 : 1));
+    },
+  );
+
+  it('a World listener that goes back to title: one SLEEP, no welcome, nothing armed', async () => {
+    const p = await fx.player('Ada');
+    const rig = sim.rig(p.client.cookie);
+    let armed = -1;
+    rig.client.subscribe((event) => {
+      if (event.type !== 'state' || event.state.kind !== 'world') return;
+      rig.client.backToTitle();
+      // the rest of the WELCOME handling has run when this microtask does
+      queueMicrotask(() => {
+        armed = rig.timers.pending;
+      });
+    });
+    rig.client.enter(p.ids[0]);
+    await sim.until(() => rig.client.state.kind === 'title', 'Title');
+    expect(armed).toBe(0);
+    expect(rig.client.state).toEqual({ kind: 'title', cause: 'back' });
+    expect(rig.count('SLEEP')).toBe(1);
+    expect(rig.events.some((e) => e.type === 'welcome')).toBe(false);
+    expect(rig.timers.pending).toBe(0);
+  });
+
+  it('a World listener that disposes: nothing armed, nothing sent, no welcome', async () => {
+    const p = await fx.player('Ada');
+    const rig = sim.rig(p.client.cookie);
+    let armed = -1;
+    rig.client.subscribe((event) => {
+      if (event.type !== 'state' || event.state.kind !== 'world') return;
+      rig.client.dispose();
+      queueMicrotask(() => {
+        armed = rig.timers.pending;
+      });
+    });
+    rig.client.enter(p.ids[0]);
+    await waitTurns(() => armed >= 0, 'the end of the WELCOME handling');
+    expect(armed).toBe(0);
+    expect(rig.events.some((e) => e.type === 'welcome')).toBe(false);
+    expect(rig.io.sentLog.map((m) => m.type)).toEqual(['HELLO']);
+  });
+
+  it('a RESUME attempt that hangs is closed with 1000 when the next one opens', async () => {
+    const { rig } = await inWorld();
+    rig.io.holdOpen = true;
+    rig.sockets[0].ws.terminate();
+    await waitTurns(() => rig.client.state.kind === 'disconnected', 'Disconnected');
+    expect(rig.sockets).toHaveLength(2);
+    rig.timers.advanceBy(1_000);
+    expect(rig.sockets).toHaveLength(3);
+    expect(rig.sockets[1].closeCodes).toEqual([1000]);
+    expect(rig.sockets[2].closeCodes).toEqual([]);
+  });
+
+  it('a reload() that fails after Back to title leaves Title alone', async () => {
+    await boot({ world: pack('b').files });
+    const p = await fx.player('Ada');
+    let fail: (error: Error) => void = () => undefined;
+    const rig = sim.rig(p.client.cookie, {
+      variant: 'a',
+      reload: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    });
+    rig.client.enter(p.ids[0]);
+    await sim.until(() => rig.reloads === 1, 'the reload to be asked for');
+    rig.client.backToTitle();
+    fail(new Error('offline'));
+    for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(rig.client.state).toEqual({ kind: 'title', cause: 'back' });
+    expect(rig.states.some((s) => s.kind === 'outdated')).toBe(false);
+  });
+
   it('Back to title inside the Disconnected announcement: no socket, no timer, no later event', async () => {
     const { rig } = await inWorld();
     rig.client.subscribe((event) => {
@@ -195,6 +296,29 @@ describe('input from before a session does not count as activity in it', () => {
 });
 
 describe('a long frame does not tunnel through the wall', () => {
+  it('one 1.5 s run past the wall corner is never corrected (the chord from the last MOVE is walkable)', async () => {
+    const p = await fx.player('Ada');
+    const db = new DatabaseSync(fx.tmp.file('stansworld.sqlite'));
+    try {
+      db.exec(`UPDATE characters SET x = 199.5, z = 101.125 WHERE id = ${p.ids[0]}`);
+    } finally {
+      db.close();
+    }
+    const rig = sim.rig(p.client.cookie);
+    await sim.enter(rig, p.ids[0]);
+    expect(rig.client.player.x).toBeCloseTo(199.5, 1);
+    expect(rig.client.player.z).toBeCloseTo(101.125, 1);
+    const rad = (350 * Math.PI) / 180;
+    rig.client.frame(1_500, { dirX: Math.cos(rad), dirZ: Math.sin(rad), run: true, jump: false });
+    rig.hook = (dt) => {
+      rig.client.frame(dt, STILL);
+    };
+    await sim.advance(3_000, 50);
+    expect(rig.count('MOVE')).toBeGreaterThan(0);
+    expect(rig.events.filter((e) => e.type === 'correct')).toEqual([]);
+    expect(rig.client.state.kind).toBe('world');
+  });
+
   it('1.5 s of running at the wall stops at it, and the server never corrects', async () => {
     const { rig } = await inWorld();
     rig.hook = (dt) => {

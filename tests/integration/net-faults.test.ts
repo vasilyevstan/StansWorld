@@ -326,6 +326,32 @@ describe('the clock and the draw delay over the wire', () => {
 });
 
 describe('PROFILE_REQ over the wire', () => {
+  it('awake players are asked for up to 192 m and not beyond, with the nearest sleeper', async () => {
+    script = (socket) => socket.send(encodeServerFrame([WELCOME, cellOf([sleeperAt(2, 101)])]));
+    const rig = sim.rig('', { url });
+    await joined(rig);
+    const enter = (slot: number, id: number, x: number) =>
+      ({
+        type: 'ENTER',
+        slot,
+        id,
+        x,
+        z: 19_200,
+        heading: 0,
+        state: 0,
+        revision: 1,
+      }) as const;
+    // the local player stands at x 6,400; 192 m is 12,288 steps
+    push(enter(1, 3, 6_400 + 12_288), enter(2, 4, 6_400 + 12_289));
+    await waitFor(
+      () => rig.client.view.players.size === 2 && rig.client.view.sleepers().length === 1,
+      'the peers and the sleeper',
+    );
+    rig.client.frame(16, STILL);
+    const asked = requests(rig).flatMap((m) => (m.type === 'PROFILE_REQ' ? m.ids : []));
+    expect(asked.sort((a, b) => a - b)).toEqual([2, 3]);
+  });
+
   it('asks only for the 40 nearest of 45 sleepers, in one request', async () => {
     script = (socket) => {
       const sleepers = Array.from({ length: 45 }, (_, i) => sleeperAt(i + 1, 100 + 0.5 * i));

@@ -12,6 +12,7 @@ import {
   type World,
 } from '@stansworld/world';
 import { JUMP_DURATION_S, LocalPlayer, headingByte, type MoveIntent } from './prediction';
+import { MoveSender } from './mover';
 
 const world: World = loadWorld(createTestWorld('a'));
 const go = (dirX: number, dirZ: number, run = false, jump = false): MoveIntent => ({
@@ -202,22 +203,97 @@ describe('LocalPlayer over a long frame', () => {
 });
 
 describe('LocalPlayer against the server validator past a wall corner', () => {
-  // A wall at x 200 to 204: steps of 1 m end where the server accepts, steps of 2 m or more cut
-  // the corner and end where its path check refuses.
-  it.each([
-    ['350 degrees', 194, 101.25, 350, 1.5],
-    ['340 degrees', 194, 102.5, 340, 1.5],
-  ] as const)('%s: the frame end is accepted by MoveValidator', (_name, x, z, deg, dt) => {
+  // The MOVEs the client would send for one run of frames, each judged by the server's own
+  // MoveValidator from the previous sent pose after the elapsed time. Returns the first refusal.
+  function refusal(
+    w: World,
+    x: number,
+    z: number,
+    deg: number,
+    frames: number[],
+    run: boolean,
+  ): string | undefined {
     const rad = (deg * Math.PI) / 180;
+    const p = new LocalPlayer(w);
+    p.reset(x, z, 0);
+    const v = new MoveValidator(w, { x: quantise(x), z: quantise(z), heading: 0 }, 0);
+    const sender = new MoveSender();
+    sender.reset({ x: quantise(x), z: quantise(z), heading: 0 });
+    let t = 0;
+    for (const dt of frames) {
+      t += dt;
+      p.step(dt / 1000, go(Math.cos(rad), Math.sin(rad), run));
+      const move = sender.next({ x: p.x, z: p.z, heading: p.heading, state: p.state }, t);
+      if (!move) continue;
+      const decision = v.move(move, t);
+      if (decision.kind !== 'accept') {
+        const reason = decision.kind === 'correct' ? `(${decision.reason})` : '';
+        return `${decision.kind}${reason} at (${p.x.toFixed(3)}, ${p.z.toFixed(3)})`;
+      }
+      p.anchorAt(move.x, move.z);
+    }
+    return undefined;
+  }
+
+  // Exactly the cases the review found, world A's wall being x 200 to 204, z 100 to 400.
+  it.each([
+    ['2 m steps: 350 degrees from the west of the corner', 194, 101.25, 350],
+    ['2 m steps: 340 degrees', 194, 102.5, 340],
+    ['sliding down the west face and around the corner', 199.5, 101.125, 350],
+  ] as const)('%s: one 1.5 s frame is accepted by MoveValidator', (_name, x, z, deg) => {
+    expect(refusal(world, x, z, deg, [1_500], true)).toBeUndefined();
     const p = new LocalPlayer(world);
     p.reset(x, z, 0);
-    p.step(dt, go(Math.cos(rad), Math.sin(rad), true));
-    expect(p.x).toBeLessThan(200.5);
-    const v = new MoveValidator(world, { x: quantise(x), z: quantise(z), heading: 0 }, 0);
-    const decision = v.move(
-      { x: quantise(p.x), z: quantise(p.z), heading: p.heading, state: p.state },
-      dt * 1000,
-    );
-    expect(decision).toEqual({ kind: 'accept' });
+    p.anchorAt(quantise(x), quantise(z));
+    p.step(1.5, go(Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180), true));
+    expect(isWalkable(world, p.x, p.z)).toBe(true);
+  });
+
+  const corners = [
+    ['A', loadWorld(createTestWorld('a')), 200, 100],
+    ['B', loadWorld(createTestWorld('b')), 407, 130],
+  ] as const;
+
+  it.each(corners)(
+    'world %s: a grid of starts and directions around the wall corner is never refused',
+    (_name, w, cx, cz) => {
+      const failures: string[] = [];
+      let cases = 0;
+      const scenarios: [number[], boolean][] = [
+        [[400], true],
+        [[1_500], true],
+        [[1_500], false],
+        [[1_500, ...Array<number>(10).fill(50)], true],
+      ];
+      for (let x = cx - 4; x < cx; x += 0.5) {
+        for (let z = cz - 4; z <= cz + 4; z += 0.5) {
+          for (let deg = 0; deg < 360; deg += 10) {
+            for (const [frames, run] of scenarios) {
+              cases++;
+              const refused = refusal(w, x, z, deg, frames, run);
+              if (refused && failures.length < 5) {
+                failures.push(`(${x}, ${z}) ${deg} deg ${frames[0]} ms ${run}: ${refused}`);
+              }
+            }
+          }
+        }
+      }
+      expect(cases).toBeGreaterThan(19_000);
+      expect(failures).toEqual([]);
+    },
+  );
+
+  it('a straight 5 m run in the open ends at the same point with and without the chord rule', () => {
+    const plain = new LocalPlayer(world);
+    plain.reset(100, 100, 0);
+    const anchored = new LocalPlayer(world);
+    anchored.reset(100, 100, 0);
+    anchored.anchorAt(quantise(100), quantise(100));
+    for (const p of [plain, anchored]) {
+      for (let i = 0; i < 60; i++) p.step(1 / 60, go(0, 1, true));
+    }
+    expect(anchored.x).toBe(plain.x);
+    expect(anchored.z).toBe(plain.z);
+    expect(plain.z).toBeCloseTo(105, 9);
   });
 });

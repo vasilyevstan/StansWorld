@@ -355,9 +355,16 @@ describe('the world pack check', () => {
     const p = await fx.player('Ada');
     const rig = sim.rig(p.client.cookie, { variant: 'a', reloadTo: 'a' });
     rig.client.enter(p.ids[0]);
-    await sim.until(() => rig.client.state.kind === 'outdated', 'outdated');
+    const welcomes = () => rig.io.receivedLog.filter((m) => m.type === 'WELCOME').length;
+    await sim.until(() => welcomes() === 2, 'the second WELCOME');
+    await sim.settle();
+    // asserted at the second WELCOME: without the guard the session is loading again, and the
+    // wait for the end state would run into the test timeout instead of failing here
     expect(rig.client.state).toEqual({ kind: 'outdated', cause: 'world' });
     expect(rig.reloads).toBe(1);
     expect(rig.count('MOVE')).toBe(0);
+    rig.client.backToTitle();
+    expect(rig.client.state).toEqual({ kind: 'title', cause: 'back' });
+    expect(rig.timers.pending).toBe(0);
   });
 });

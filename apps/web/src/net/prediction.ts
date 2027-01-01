@@ -37,8 +37,14 @@ export class LocalPlayer {
   state: number = Motion.idle;
   private jumpLeftS = 0;
   private jumpSpeed = 0;
+  // The last pose sent to the server (quantised steps); undefined until the session hands it over.
+  anchor: { x: number; z: number } | undefined;
 
   constructor(private readonly world: World) {}
+
+  anchorAt(x: number, z: number): void {
+    this.anchor = { x, z };
+  }
 
   get y(): number {
     return groundY(this.world, this.x, this.z);
