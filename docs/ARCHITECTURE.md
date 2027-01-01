@@ -165,7 +165,8 @@ timers: it calls `advance` every tick and `disconnected()` after 45 s of silence
   woke, deleted) or at the CELL_DROP of the cell that lists it, never because the sleeper moved. The
   last records sent per cell (id, x, z, heading, revision) are the snapshot: a replacement CELL
   reserves first every snapshot record whose sleeper is expired and not yet forgotten, using the
-  current row where the sleeper still stands in that cell and the record as last sent where it moved
+  current row where the sleeper still stands in that cell and is encodable, and the record as last
+  sent where it moved or its row can no longer be encoded (it was encodable when sent)
   (stale for at most the rest of the purge interval). Those entries take their slots first (ranking
   never evicts them), the free slots go to the rest (own, then id) and what does not fit counts as
   overflow. The purge clears the sleeper from every snapshot and queues one FORGET per session.

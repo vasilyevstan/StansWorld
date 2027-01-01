@@ -211,12 +211,14 @@ export class Interest {
     const known = new Set(records.map((r) => r.id));
     const expired = (entry: IndexedSleeper) =>
       isExpired(wall, entry.lastActiveAt, this.options.ttlMs);
-    // The client knows an expired sleeper until the purge forgets it, wherever it now stands: a
-    // record for one that moved to another cell is kept as it was last sent.
+    // The client knows an expired sleeper until the purge forgets it, wherever it now stands and
+    // whatever its row has become: the record as last sent (it was encodable then) is kept whenever
+    // the current row is in another cell or can no longer be encoded.
     const stale: IndexedSleeper[] = [];
     for (const record of records) {
       const entry = this.index.get(record.id);
-      if (!entry || entry.cell === cell || !expired(entry)) continue;
+      if (!entry || !expired(entry)) continue;
+      if (entry.cell === cell && this.encodable(entry)) continue;
       stale.push({ ...entry, ...record, cell });
     }
     return this.index.list(
