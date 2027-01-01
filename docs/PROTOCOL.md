@@ -160,7 +160,7 @@ limits, the session rules or whether a name or look is acceptable; the server do
   (ENTER, or a CELL listing it); unknown, unseen, deleted and expired ids get no reply. A row the
   wire cannot carry (an id or revision above 268,435,455) is skipped, logged once, never thrown.
 - **PROFILE push.** An accepted edit that changes the revision sends PROFILE to the editor (first)
-  and to every client that currently sees the character (ENTER, in viewer id order); a listed
+  and to every client that currently sees the character (ENTER); a listed
   sleeper whose revision changes is pushed once to each client that lists it. Nothing is sent for a
   creation, a deletion, an unchanged value or an unencodable row (the edit is still saved).
 - **Size gates.** Join with 300 sleepers in range, 31 players and 71 profiles: 9,592 B calculated,

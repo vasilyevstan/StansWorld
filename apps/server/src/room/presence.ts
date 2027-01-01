@@ -52,11 +52,10 @@ export class Presence {
     return this.viewing.get(viewerId)?.known.has(id) ?? false;
   }
 
-  // The sessions whose clients currently see the awake player, in viewer id order.
+  // The sessions whose clients currently see the awake player.
   viewersOf(id: number): Session[] {
     const sessions: Session[] = [];
-    for (const viewerId of [...this.viewing.keys()].sort((a, b) => a - b)) {
-      const viewer = this.viewing.get(viewerId)!;
+    for (const viewer of this.viewing.values()) {
       if (viewer.known.has(id)) sessions.push(viewer.session);
     }
     return sessions;

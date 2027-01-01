@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ServerMessage } from '@stansworld/protocol';
 import { INACTIVE_TTL_MS } from '../expiry';
+import { Presence } from './presence';
 import {
   expectQuiet,
   frame,
@@ -185,6 +186,32 @@ describe('PROFILE pushed when a name or look changes', () => {
     expectQuiet(fx.room);
   });
 
+  it('pushes nothing when a listed sleeper only moves (its revision is unchanged)', () => {
+    const me = fx.character(1, 'Ann', 150, 300);
+    const bob = fx.character(2, 'Bob', 160, 300);
+    fx.room.refreshSleeper(bob.id);
+    const watcher = fx.join(1, me.id);
+    watcher.sink.clear();
+    sql(`UPDATE characters SET x = 170 WHERE id = ${bob.id}`);
+    fx.room.refreshSleeper(bob.id);
+    expect(profiles(watcher.sink)).toEqual([]);
+  });
+
+  it('pushes nothing for an expired sleeper that is edited while still listed', () => {
+    const me = fx.character(1, 'Ann', 150, 300);
+    const bob = fx.character(2, 'Bob', 160, 300);
+    sql(
+      `UPDATE characters SET last_active_at = ${fx.clock.now() - INACTIVE_TTL_MS + 1000} WHERE id = ${bob.id}`,
+    );
+    fx.room.refreshSleeper(bob.id);
+    const watcher = fx.join(1, me.id);
+    fx.clock.advance(1000);
+    watcher.sink.clear();
+    fx.store.updateCharacter(bob.id, { name: 'Bobby' });
+    fx.room.refreshSleeper(bob.id);
+    expect(profiles(watcher.sink)).toEqual([]);
+  });
+
   it('pushes nothing for a sleeper that was created or deleted', () => {
     const me = fx.character(1, 'Ann', 150, 300);
     const watcher = fx.join(1, me.id);
@@ -196,6 +223,11 @@ describe('PROFILE pushed when a name or look changes', () => {
 });
 
 describe('a row the wire cannot carry', () => {
+  it('Presence.knows is false for a viewer it never attached', () => {
+    const presence = new Presence({ store: fx.store, mono: () => 0, wall: () => 0 });
+    expect(presence.knows(9, 1)).toBe(false);
+  });
+
   it('is skipped and logged once in a PROFILE_REQ; the valid ids of the request are answered', () => {
     const me = fx.character(1, 'Ann', 150, 300);
     const big = fx.character(1, 'Big', 151, 300);
