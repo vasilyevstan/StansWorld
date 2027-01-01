@@ -357,14 +357,15 @@ describe('F5: re-entry from CELL and FORGET callbacks', () => {
 
   it('a listener that calls refreshSleeper from onForget runs after the forget finished', () => {
     const seen: string[] = [];
-    let f2: Fixture | undefined;
+    const holder: { f2?: Fixture } = {};
     const listener = {
       onForget(ids: readonly number[]) {
         seen.push(`forget:${ids.join(',')}`);
-        if (ids[0] === 77) f2!.room.refreshSleeper(1);
+        if (ids[0] === 77) holder.f2!.room.refreshSleeper(1);
       },
     };
-    f2 = makeFixture({ room: { listener } });
+    const f2 = makeFixture({ room: { listener } });
+    holder.f2 = f2;
     try {
       f2.room.forget([77]);
       seen.push('returned');
