@@ -241,6 +241,7 @@ export function checkGltfShape(json: unknown): string[] {
   });
   skins.forEach((skin, index) => {
     const where = `skin ${index}`;
+    if (skin.joints === undefined) findings.push(`${where}: joints is missing`);
     list(where, 'joints', skin.joints, nodes.length, 'joint');
     reference(where, 'inverse bind matrices accessor', skin.inverseBindMatrices, accessors.length);
   });

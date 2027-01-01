@@ -3,13 +3,13 @@ import path from 'node:path';
 import {
   type Document,
   type JSONDocument,
-  NodeIO,
+  type NodeIO,
   PropertyType,
   type Texture,
 } from '@gltf-transform/core';
-import { ALL_EXTENSIONS, KHRTextureBasisu } from '@gltf-transform/extensions';
+import { KHRTextureBasisu } from '@gltf-transform/extensions';
 import { meshopt, prune } from '@gltf-transform/functions';
-import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer';
+import { MeshoptEncoder } from 'meshoptimizer';
 import { type PackChecks, checkPackStructure } from './check';
 import {
   type DensityMeasurement,
@@ -21,6 +21,7 @@ import {
 import { readInside } from './files';
 import { checkRigData } from './gates/rig';
 import { type GltfJson, findNodes, nodesOf, triangleCount } from './gltfJson';
+import { createIO } from './loader';
 import type { BuildRecord } from './manifest';
 import {
   type MapStats,
@@ -41,13 +42,6 @@ import {
 } from './materials';
 import { remapSkins } from './skins';
 import { StansworldTintMask } from './tintMask';
-
-export async function createIO(): Promise<NodeIO> {
-  await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready]);
-  return new NodeIO()
-    .registerExtensions([...ALL_EXTENSIONS, StansworldTintMask])
-    .registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder });
-}
 
 export interface OptimiseOptions {
   /** Folder Blender wrote into: `<stem>.glb`, `<stem>.materials.json` and the PNG maps. */

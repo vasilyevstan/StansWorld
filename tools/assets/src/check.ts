@@ -16,7 +16,7 @@ import {
   parseManifest,
   verifyFiles,
 } from './manifest';
-import { checkRuntimeFolder } from './release';
+import { inspectRuntimeFolder, judgeRuntimeFolder } from './release';
 import { checkDuplicateAtlases, checkSizes } from './size';
 
 /** What the gates that read a pack's glTF JSON need to know about its target. */
@@ -129,15 +129,15 @@ async function checkPack(
 }
 
 /**
- * Everything `npm run assets:check` verifies on the committed runtime assets: the hash chain, G1,
- * G11, the JSON-level character gates and the build's recorded G8 and G9 measurements.
+ * What `npm run assets:check` verifies inside the runtime folder: the hash chain, G1, G11, the
+ * JSON-level character gates and the build's recorded G8 and G9 measurements. `generation` is false
+ * when there is no manifest to judge (an empty folder, or files without one) or it is not valid
+ * JSON: nothing in the folder is then a generation that could stand in for a parked one.
  */
-export async function checkRuntimeAssets(
+async function checkRuntimeContents(
   root: string,
   checksFor: (target: string) => Promise<PackChecks | undefined>,
-): Promise<{ findings: string[]; note?: string }> {
-  const folder = await checkRuntimeFolder(root);
-  if (!folder.usable) return { findings: folder.findings };
+): Promise<{ findings: string[]; note?: string; generation: boolean }> {
   const read = diskReader(root);
   const manifestBytes = await read(MANIFEST_NAME);
   if (!manifestBytes) {
@@ -145,28 +145,25 @@ export async function checkRuntimeAssets(
     // A link is something, even when it is all there is: a tree of links is not an empty tree.
     const others = [...files.filter((file) => file !== MANIFEST_NAME), ...odd].sort();
     if (others.length === 0) {
-      return folder.findings.length > 0
-        ? { findings: folder.findings }
-        : { findings: [], note: 'no runtime assets committed' };
+      return { findings: [], note: 'no runtime assets committed', generation: false };
     }
     const shown = others.slice(0, 5).join(', ');
     return {
       findings: [
-        ...folder.findings,
         `runtime assets exist without a ${MANIFEST_NAME}: ${shown}${others.length > 5 ? ', ...' : ''}`,
       ],
+      generation: false,
     };
   }
   let manifest: Manifest;
   try {
     manifest = parseManifest(new TextDecoder().decode(manifestBytes));
   } catch (error) {
-    if (error instanceof ManifestError) return { findings: [...folder.findings, error.message] };
+    if (error instanceof ManifestError) return { findings: [error.message], generation: false };
     throw error;
   }
 
   const findings = [
-    ...folder.findings,
     ...(await verifyFiles(root, manifest)),
     ...checkSizes(manifest),
     ...checkDuplicateAtlases(manifest),
@@ -174,5 +171,25 @@ export async function checkRuntimeAssets(
   for (const [gltfPath, pack] of Object.entries(manifest.packs)) {
     findings.push(...(await checkPack(gltfPath, pack, manifest, read, checksFor)));
   }
-  return { findings };
+  return { findings, generation: true };
+}
+
+/**
+ * Everything `npm run assets:check` verifies on the committed runtime assets, and what an unfinished
+ * promotion left around them. A generation parked next to the runtime folder is only called
+ * deletable when the folder passes every check; a link or a file in the folder's place is reported
+ * alone, without reading through it.
+ */
+export async function checkRuntimeAssets(
+  root: string,
+  checksFor: (target: string) => Promise<PackChecks | undefined>,
+): Promise<{ findings: string[]; note?: string }> {
+  const folder = await inspectRuntimeFolder(root);
+  if (folder.blocked !== null) return { findings: judgeRuntimeFolder(folder, false) };
+  const contents = await checkRuntimeContents(root, checksFor);
+  const valid = contents.generation && contents.findings.length === 0;
+  const findings = [...judgeRuntimeFolder(folder, valid), ...contents.findings];
+  return findings.length === 0 && contents.note !== undefined
+    ? { findings, note: contents.note }
+    : { findings };
 }

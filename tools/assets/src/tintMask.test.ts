@@ -1,6 +1,6 @@
 import { Document, type JSONDocument } from '@gltf-transform/core';
 import { describe, expect, it } from 'vitest';
-import { createIO } from './optimise';
+import { createIO } from './loader';
 import { syntheticKtx2 } from './packTesting';
 import { png } from './stageTesting';
 import { STANSWORLD_TINT_MASK, StansworldTintMask, type TintMask } from './tintMask';

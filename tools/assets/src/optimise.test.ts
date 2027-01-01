@@ -17,12 +17,12 @@ import { type PackChecks, checkPackStructure, checkRuntimeAssets } from './check
 import { diskReader } from './files';
 import { checkRuntimePack } from './format';
 import type { GltfJson } from './gltfJson';
+import { createIO } from './loader';
 import { type RgbaImage, decodePng, imageSha256, sha256Hex } from './maps';
 import { type MapSlot, MaterialsError } from './materials';
 import {
   type OptimiseOptions,
   compareTriangles,
-  createIO,
   optimise,
   verifyCompression,
   vertexTotal,

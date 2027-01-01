@@ -195,6 +195,21 @@ describe('assets:check on a runtime folder', () => {
         },
         /no checks are defined for target "unknown"/,
       ],
+      [
+        'G11: a glTF that its loader cannot read',
+        (pack) => {
+          Object.assign(pack.json, { cameras: [{}] });
+        },
+        /characters\/test\.gltf: the glTF loader cannot read this pack \(.+\)/,
+      ],
+      [
+        'G11: a glTF that its loader cannot read, so no later gate is run on it (its target has no checks)',
+        (pack, record) => {
+          Object.assign(pack.json, { cameras: [{}] });
+          record.target = 'unknown';
+        },
+        /characters\/test\.gltf: the glTF loader cannot read this pack \(.+\)/,
+      ],
     ])('notices %s', async (_name, damage, expected) => {
       await built(damage);
       const { findings } = await run();

@@ -5,9 +5,9 @@ import type { NodeIO } from '@gltf-transform/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkRuntimeAssets } from './check';
 import { checkGltfShape } from './gltfShape';
+import { createIO } from './loader';
 import { MANIFEST_NAME, parseManifest, serialiseManifest } from './manifest';
 import { sha256Hex } from './maps';
-import { createIO } from './optimise';
 import {
   type TestPack,
   commitPack,

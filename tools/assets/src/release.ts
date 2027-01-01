@@ -33,8 +33,19 @@ const reason = (error: unknown) => (error instanceof Error ? error.message : Str
  * (`alias/`, `alias/.`), so a root is resolved before it is judged or used: what is checked is then
  * what is written, and a message names the path that was checked. Only the root itself is
  * normalised; the folders above it may be links.
+ * A `..` is refused instead of resolved: after a link the file system reads `link/..` as the parent
+ * of the folder the link points to, and the path library as the parent of the link, so the two
+ * would check one folder and write another.
  */
-const plain = (root: string) => path.resolve(root);
+function plain(root: string): string {
+  if (root.split(path.sep).includes('..')) {
+    throw new ReleaseError(
+      `${root} has a ".." in it: spell the folder without it, because the file system and the ` +
+        'path library read it differently after a link',
+    );
+  }
+  return path.resolve(root);
+}
 
 /** The first few names of a list, for a message. */
 const shown = (names: readonly string[]) =>
@@ -95,7 +106,7 @@ async function readLive(root: string): Promise<{ manifest: Manifest; sha256: str
 
 /** The manifest in a runtime folder; an empty one when the folder has none yet. */
 export async function readManifest(root: string): Promise<Manifest> {
-  return (await readLive(root)).manifest;
+  return (await readLive(plain(root))).manifest;
 }
 
 /** Generations that a promotion which did not finish left next to the runtime folder, in name order. */
@@ -114,39 +125,69 @@ export async function findLeftovers(runtime: string): Promise<string[]> {
     .sort();
 }
 
-/**
- * What is wrong around a runtime folder before its contents are looked at: a link or a file where
- * the folder should be (`usable` is false then) and generations an unfinished promotion left next to it.
- * With the folder missing, one parked generation is the one to rename back; with several, only one
- * can go back and which one is for the operator to decide, so they are reported together.
- */
-export async function checkRuntimeFolder(
-  runtime: string,
-): Promise<{ findings: string[]; usable: boolean }> {
+/** What stands at and around a runtime folder, before its contents are looked at. */
+export interface RuntimeFolder {
+  name: string;
+  /** Why nothing can be read there: a link or a file stands where the folder should be. Null otherwise. */
+  blocked: string | null;
+  /** A real folder is there. */
+  present: boolean;
+  /** `<name>.next-*`: the new generation a promotion was staging, in name order. */
+  staged: string[];
+  /** `<name>.previous-*`: the generation a promotion took and did not finish removing, in name order. */
+  parked: string[];
+}
+
+/** Look at the runtime folder and its neighbours. Nothing inside the folder is read, and a link is not followed. */
+export async function inspectRuntimeFolder(runtime: string): Promise<RuntimeFolder> {
   const folder = plain(runtime);
   const name = path.basename(folder);
   const stat = await lstatOrNull(folder);
-  if (stat && !stat.isDirectory()) return { findings: [notAFolder(name, stat)], usable: false };
   const leftovers = await findLeftovers(folder);
-  const parked = stat ? [] : leftovers.filter((entry) => entry.startsWith(`${name}${PREVIOUS}`));
-  const findings = leftovers.flatMap((entry) => {
-    if (!parked.includes(entry)) {
-      return [`${entry} is left over from a promotion that did not finish: delete it`];
+  return {
+    name,
+    blocked: stat && !stat.isDirectory() ? notAFolder(name, stat) : null,
+    present: stat?.isDirectory() === true,
+    staged: leftovers.filter((entry) => entry.startsWith(`${name}${NEXT}`)),
+    parked: leftovers.filter((entry) => entry.startsWith(`${name}${PREVIOUS}`)),
+  };
+}
+
+/**
+ * What to do about what an unfinished promotion left around a runtime folder, once it is known
+ * whether the generation in the folder passes every check (`valid`).
+ * A staged folder is never worth keeping: it was a copy being verified. A parked generation is the
+ * folder's previous contents, and deleting it is only safe once the folder beside it passes: until
+ * then, or with a link, a file or an empty folder in its place, it may be the only good copy.
+ * With the folder missing, one parked generation is the one to rename back; with several, only one
+ * can go back and which one is for the operator to decide, so they are reported together.
+ */
+export function judgeRuntimeFolder(folder: RuntimeFolder, valid: boolean): string[] {
+  const { name, blocked, present, staged, parked } = folder;
+  const findings = blocked === null ? [] : [blocked];
+  const missing = !present && blocked === null;
+  for (const entry of [...staged, ...parked]) {
+    if (staged.includes(entry) || valid) {
+      findings.push(`${entry} is left over from a promotion that did not finish: delete it`);
+    } else if (!missing) {
+      findings.push(
+        `${entry} is left over from a promotion that did not finish, and ${name} does not pass ` +
+          'the checks: keep it until it does, it may be the only good copy',
+      );
+    } else if (parked.length === 1) {
+      findings.push(
+        `${name} is missing and ${entry} holds the generation it replaced: rename ${entry} back to ${name}`,
+      );
     }
-    return parked.length > 1
-      ? []
-      : [
-          `${name} is missing and ${entry} holds the generation it replaced: rename ${entry} back to ${name}`,
-        ];
-  });
-  if (parked.length > 1) {
+  }
+  if (missing && parked.length > 1) {
     findings.push(
       `${name} is missing and ${parked.length} generations are parked next to it (${parked.join(', ')}); ` +
         `only one of them can go back as ${name}: compare their ${MANIFEST_NAME} files, ` +
         'rename the one to keep and delete the rest',
     );
   }
-  return { findings, usable: true };
+  return findings;
 }
 
 async function copyFileInto(from: string, to: string, file: string): Promise<void> {

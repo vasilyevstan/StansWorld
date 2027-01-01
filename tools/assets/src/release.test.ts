@@ -37,9 +37,11 @@ import {
 } from './packTesting';
 import {
   ReleaseError,
+  type RuntimeFolder,
   assembleTree,
-  checkRuntimeFolder,
   findLeftovers,
+  inspectRuntimeFolder,
+  judgeRuntimeFolder,
   promoteTree,
   readManifest,
 } from './release';
@@ -230,7 +232,13 @@ describe('findLeftovers', () => {
   );
 });
 
-describe('checkRuntimeFolder', () => {
+/** What `assets:check` says about a folder and its neighbours when the folder is judged good as soon as a real one is there. */
+async function checkRuntimeFolder(root: string) {
+  const folder = await inspectRuntimeFolder(root);
+  return { findings: judgeRuntimeFolder(folder, folder.present), usable: folder.blocked === null };
+}
+
+describe('the runtime folder and its neighbours', () => {
   it('has nothing to say about a real folder without neighbours, or one that is not there yet', async () => {
     await mkdir(at('assets'));
     expect(await checkRuntimeFolder(at('assets'))).toEqual({ findings: [], usable: true });
@@ -323,6 +331,90 @@ describe('checkRuntimeFolder', () => {
       });
     },
   );
+
+  it('sees what stands there without reading through it: a folder, a link, a file, nothing', async () => {
+    await mkdir(at('real'));
+    await symlink(at('real'), at('link'));
+    await writeFile(at('file'), 'x');
+    await mkdir(at('folder'));
+    await mkdir(at('folder.next-0a1b2c3d'));
+    await mkdir(at('folder.previous-aabbccdd'));
+    expect(await inspectRuntimeFolder(at('folder'))).toEqual({
+      name: 'folder',
+      blocked: null,
+      present: true,
+      staged: ['folder.next-0a1b2c3d'],
+      parked: ['folder.previous-aabbccdd'],
+    });
+    expect(await inspectRuntimeFolder(at('link'))).toEqual({
+      name: 'link',
+      blocked: 'link is a link; the runtime folder must be a real folder',
+      present: false,
+      staged: [],
+      parked: [],
+    });
+    expect(await inspectRuntimeFolder(at('file'))).toEqual({
+      name: 'file',
+      blocked: 'file is not a folder; the runtime folder must be a real folder',
+      present: false,
+      staged: [],
+      parked: [],
+    });
+    expect(await inspectRuntimeFolder(at('nothing'))).toEqual({
+      name: 'nothing',
+      blocked: null,
+      present: false,
+      staged: [],
+      parked: [],
+    });
+  });
+
+  describe('what a leftover is asked to do, by what stands in the place of the folder and whether it passes', () => {
+    const staged = 'assets.next-0a1b2c3d';
+    const parked = 'assets.previous-aabbccdd';
+    const around = (over: Partial<RuntimeFolder>): RuntimeFolder => ({
+      name: 'assets',
+      blocked: null,
+      present: true,
+      staged: [staged],
+      parked: [parked],
+      ...over,
+    });
+    const drop = (entry: string) =>
+      `${entry} is left over from a promotion that did not finish: delete it`;
+    const keep = (entry: string) =>
+      `${entry} is left over from a promotion that did not finish, and assets does not pass the checks: ` +
+      'keep it until it does, it may be the only good copy';
+    const blocked = 'assets is a link; the runtime folder must be a real folder';
+
+    it.each<[string, RuntimeFolder, boolean, string[]]>([
+      ['a folder that passes: both can go', around({}), true, [drop(staged), drop(parked)]],
+      [
+        'a folder that does not pass: the parked one may be the only good copy',
+        around({}),
+        false,
+        [drop(staged), keep(parked)],
+      ],
+      [
+        'a link: reported first, the parked one is kept',
+        around({ present: false, blocked }),
+        false,
+        [blocked, drop(staged), keep(parked)],
+      ],
+      [
+        'a missing folder: the parked one goes back',
+        around({ present: false }),
+        false,
+        [
+          drop(staged),
+          `assets is missing and ${parked} holds the generation it replaced: rename ${parked} back to assets`,
+        ],
+      ],
+      ['nothing around a folder that passes', around({ staged: [], parked: [] }), true, []],
+    ])('%s', (_name, folder, valid, expected) => {
+      expect(judgeRuntimeFolder(folder, valid)).toEqual(expected);
+    });
+  });
 });
 
 describe('a root with ".." in it', () => {

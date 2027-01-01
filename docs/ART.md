@@ -43,7 +43,11 @@ environment or starts anything.
   generation left next to the folder, a missing folder whose previous generation is still there
   (the message names the rename that puts it back; when more than one is parked only one can go
   back, so a single finding lists them and leaves the choice to you), and a folder that is a link
-  or a file.
+  or a file. A `.next-*` folder is always "delete it". A `.previous-*` folder is only called
+  deletable while the runtime folder beside it passes every check: next to a folder that is a link
+  or a file, is empty, has a broken manifest or fails a check, it says "keep it until it does, it
+  may be the only good copy". The neighbours of a folder are listed even when a link or a file
+  stands in its place.
 - `npm run assets:verify [-- <target>]` (Blender, `ktx`, scratch folder) is G7: it builds twice and
   compares every hash, then damages copies of the result four ways (a flipped byte in a buffer, a
   missing texture, a stray file, a stray link to a buffer) and requires the checker to reject each.
@@ -76,12 +80,12 @@ files, lives under the scratch folder.
    compressed pack is read back and must have the vertex total it had before compression and the
    same number of triangles in every named node. Positions, normals and texture coordinates are not
    compared (see the limits at the end).
-4. The files that were written are checked (G11, the shape of the glTF first), and then the whole
-   tree a promotion would leave behind: the runtime folder as it is now plus this pack, described
-   by a manifest of hashes and sizes. The tree is assembled in a new, empty folder (anything else,
-   or a link, is refused). A runtime folder that is a link, or that holds anything but folders and
-   regular files, is refused before anything is written. The build records what it read of the
-   runtime folder: the list of its files and the hash of its manifest.
+4. The files that were written are checked (G11: the shape of the glTF first, the loader last), and
+   then the whole tree a promotion would leave behind: the runtime folder as it is now plus this
+   pack, described by a manifest of hashes and sizes. The tree is assembled in a new, empty folder
+   (anything else, or a link, is refused). A runtime folder that is a link, or that holds anything
+   but folders and regular files, is refused before anything is written. The build records what it
+   read of the runtime folder: the list of its files and the hash of its manifest.
 5. Only a tree that passes everything is promoted. A promotion takes the runtime folder, checks
    what it took against what the build read and swaps the new folder in; it never writes into a
    live file and never deletes anything the build did not read.
@@ -90,7 +94,10 @@ files, lives under the scratch folder.
       missing, is a link or holds anything but regular files. Every root a tool is given (the tree,
       the base, the runtime folder) is first resolved to a plain path, so `assets/`, `assets/.` and
       `assets` are one root, and a link spelled with a trailing slash is refused as the link it is
-      (the file system would follow it silently).
+      (the file system would follow it silently). A root with `..` in it is refused instead of
+      resolved: after a link the file system reads `hop/../local` as a folder next to what `hop`
+      points to and a path library as a folder next to `hop`, so one would be checked and the other
+      written.
    2. The tree is copied as fresh files into `<runtime>.next-<token>` and verified there against
       its manifest, byte for byte, the manifest file included.
    3. A runtime folder that did not exist when the build read it must still not exist, and one that
@@ -174,18 +181,30 @@ Each gate has a negative control in its tests: a deliberately bad input must fai
   `EXT_meshopt_compression`, `pbrMetallicRoughness`, a texture reference, an animation sampler or
   channel and a morph target are objects, `normalized` is true or false, a stated `byteStride` is a
   whole number above zero, and a node's `camera`, a texture's `sampler` and every morph target
-  attribute name an entry that exists. `gltfShape.sweep.test.ts` holds the rule behind all of it:
-  it gives every value of a real pack, and every property of glTF 2.0 that the pack lacks, each of
-  seven wrong values (and deletes each value), and whatever the whole chain lets through must load
-  in the gltf-transform loader with the meshopt decoder. Any finding of this shape check stops every
-  other gate on the file, which would otherwise read damaged data.
+  attribute name an entry that exists, and a skin lists its `joints`. These rules name the kinds of
+  damage known to break a loader, so they cannot be complete, and the last step of the chain is the
+  loader itself (below). `gltfShape.sweep.test.ts` holds the rule behind all of it: it gives every
+  value of a real pack, and every property of glTF 2.0 that the pack lacks, each of seven wrong
+  values (and deletes each value), and whatever the whole chain lets through must load in the
+  gltf-transform loader with the meshopt decoder. Any finding of this shape check stops every other
+  gate on the file, which would otherwise read damaged data.
   Then the data itself is read: the meshopt decoder runs over every compressed view of a stored
   buffer and a view that does not decode is a finding; every mip level of a UASTC texture, plain or
   Zstandard-compressed, must hold the blocks its size needs, and a Zstandard level must inflate to
-  exactly the bytes it declares (inflation is capped at that length). The decoder reads the first
-  frame and stops, so bytes after it are not judged (see the limits).
+  exactly the bytes it declares (inflation is capped at that length). Node's decoder does not
+  reliably judge what follows the first frame, so trailing data is not part of the verdict (see the
+  limits).
   A pack the checker cannot evaluate is itself a finding that names the pack and the error, and
   the other packs are still judged. Basis LZ (ETC1S) payloads are not decoded yet (see the limits).
+  Last, a pack with no other finding must load. It is read by the gltf-transform reader the build
+  reads its own output with (every Khronos extension, the tint mask and the meshopt decoder), given
+  the buffers the gates have just judged under the `uri` the glTF spells them with (the reader
+  never opens an image) and a copy of the JSON, because the reader rewrites what it is given. A
+  pack it cannot read is a finding with the reader's message (for example a required extension it
+  does not know, or a light or variant extension with a null entry) and it stops the gates that
+  read the JSON, as a shape finding does.
+  This is the catch-all behind the shape rules: the sweep fails if the stage leaves the chain or
+  stops seeing what the reader sees.
 - **Manifest** (build, check): a hash, size or file list disagrees with the folder, a file is
   missing, stray or used by no pack, a pack uses a file its entry does not list, or the folder holds
   an entry that is not a regular file (a link).
@@ -224,7 +243,14 @@ in the M1b pull request: a deliberate change to it must make a test fail.
   The boundary is deliberately narrow: the tools trust the run folder they create and the
   repository's Blender scripts, and the folders above a root may be links. A root is resolved to a
   plain path before it is judged, because the file system follows a link that is spelled with a
-  trailing slash or a dot (`alias/`, `alias/.`). It guards against a mistake; it is not a sandbox.
+  trailing slash or a dot (`alias/`, `alias/.`), and a root with `..` in it is refused, because
+  after a link the file system and a path library read it as two different folders. It guards
+  against a mistake; it is not a sandbox.
+- **The loader is the last gate.** The shape rules of G11 list what is known to break a loader; the
+  loader itself answers for what nobody listed. The reader is gltf-transform's (the one the build
+  uses to read its own output), run once per pack and only when nothing else has a finding, so it
+  costs one read of a pack that is already good. It sees the bytes of the buffers the earlier gates
+  judged, not a second read of the files.
 
 ## Evidence (M1b, fixture)
 
@@ -264,11 +290,24 @@ Measured on the development machine with Blender 5.2.3 and KTX-Software 4.4.2:
   what the build read is accepted, whoever put it there, so a second promotion that installed the
   same bytes first cannot be told apart from the original. Nothing is lost by it: what is in place
   is exactly what the build read.
-- **Zstandard data after the first frame is not judged.** G11 decodes a Zstandard level with
-  Node's `zstdDecompressSync`, which stops at the end of the first frame: a second frame, a
-  truncated frame or stray bytes after it (probed on Node 24.13.1) give the same output and pass.
-  The real encoder writes one frame per level; a loader that treats trailing data as an error is
-  judged when the Basis transcoder comes in with M1c.
+- **Zstandard data after the first frame is not reliably judged.** G11 decodes a Zstandard level
+  with Node's `zstdDecompressSync`, and what follows the first frame depends on how large the level
+  is. Probed on Node 24.13.1, with the output limit set to the declared size: in levels that
+  declare under 16,384 bytes a second frame, stray bytes, a zero byte and a truncated second frame
+  were all accepted; from 16,384 bytes up a second frame and bytes that are not a frame were
+  refused, but a second frame cut off inside its first 9 bytes was still accepted. The real
+  encoder writes one frame per level; a reader that treats trailing data as an error is judged
+  when the Basis transcoder comes in with M1c.
+- **The loader that judges a pack is gltf-transform's, not the browser's.** The last gate reads a
+  pack with the reader the build uses. Three.js `GLTFLoader` is another implementation, and a pack
+  that one reads and the other refuses is judged in the client (M1d).
+- **What the sweep does not reach.** It tries the first three entries of each list, the tables and
+  properties it is seeded with (two cameras, a node that looks through one, a material extension
+  with a texture reference) and the seven wrong values; a value nobody seeded is left to the loader
+  stage, which has no such limit. Its oracle is given a fixed set of files under the `uri` spellings
+  of the real pack, so a mutation that respells a `uri` (`./fixture.bin`) makes the oracle throw by
+  itself; those spellings are judged by `format.test.ts`, which hands the loader the files under
+  the spelling the glTF uses.
 - **Basis LZ payloads are not decoded.** G11 reads the header, the level table and the sizes of an
   ETC1S texture, not that its payload transcodes; the Basis transcoder comes with M1c, which also
   judges the real atlases.

@@ -708,6 +708,21 @@ describe('G11 runtime packs', () => {
       expect(result.findings).toEqual([]);
       expect(result.json).toEqual(JSON.parse(await readFile(path.join(root, pack.gltf), 'utf8')));
     });
+
+    it('prints nothing for an optional extension it does not know (the logger is silent)', async () => {
+      const pack = await makePack(root);
+      pack.json.extensionsUsed = [...pack.json.extensionsUsed!, 'VENDOR_not_known_optional'];
+      await savePack(pack);
+      const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
+        vi.spyOn(console, level).mockImplementation(() => undefined),
+      );
+      try {
+        expect((await check(pack)).findings).toEqual([]);
+        for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    });
   });
 
   describe('a buffer file against the length its glTF declares', () => {
@@ -803,7 +818,8 @@ describe('G11 runtime packs', () => {
         (MeshoptDecoder as { ready: Promise<void> }).ready = ready;
         decode.mockRestore();
       }
-      expect(readyWhenDecoding).toEqual([true]);
+      // The gate decodes the one compressed view, and the loader stage decodes it again: both after the wait.
+      expect(readyWhenDecoding).toEqual([true, true]);
     });
 
     it('fails data whose first byte is damaged', async () => {

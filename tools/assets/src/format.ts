@@ -1,6 +1,7 @@
 import { constants as bufferConstants } from 'node:buffer';
 import path from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
+import { type JSONDocument, Logger } from '@gltf-transform/core';
 import {
   KHR_DF_MODEL_ETC1S,
   KHR_DF_MODEL_UASTC,
@@ -15,6 +16,7 @@ import {
 import { MeshoptDecoder } from 'meshoptimizer';
 import type { GltfJson, GltfTextureInfo } from './gltfJson';
 import { checkGltfShape, isEntry } from './gltfShape';
+import { createIO } from './loader';
 import { sha256Hex } from './maps';
 import type { MapSlot } from './materials';
 
@@ -54,7 +56,8 @@ const reason = (error: unknown) => (error instanceof Error ? error.message : Str
 /**
  * G11 on the data of a UASTC file: every level holds the 16-byte blocks its mip needs, stored as
  * they are or in Zstandard data whose first frame decompresses to exactly the length the header
- * declares (Node's decoder stops after that frame, so bytes after it are not judged).
+ * declares. Node's decoder does not reliably judge what follows that frame (see the limits in
+ * docs/ART.md), so bytes after it are not part of the verdict.
  * An empty level is reported where levels are counted, and the payload of a BasisLZ (ETC1S) file
  * is left to the transcoder (M1c).
  */
@@ -193,7 +196,7 @@ export interface PackCheck {
   textures: Map<string, KtxInfo>;
   /** What the pack's materials use each texture file for. */
   uses: Map<string, Set<TextureUse>>;
-  /** The parsed .gltf, or null when it is missing or not JSON. */
+  /** The parsed .gltf, or null when it is missing, not JSON, malformed or unreadable by the loader. */
   json: GltfJson | null;
 }
 
@@ -213,6 +216,30 @@ interface MeshoptView {
   count: number;
   mode: 'ATTRIBUTES' | 'TRIANGLES' | 'INDICES';
   filter?: 'NONE' | 'OCTAHEDRAL' | 'QUATERNION' | 'EXPONENTIAL';
+}
+
+/**
+ * The last question G11 asks of a pack that every other rule has passed: does the reader the build
+ * itself reads packs back with (gltf-transform with the meshopt decoder and the pipeline's
+ * extensions) accept it? The other rules name what is known to break a loader; this one cannot
+ * miss a kind. Returns the reader's message, or null when the pack loads.
+ * The reader rewrites the JSON it is given, so it gets a copy, and it looks files up by the `uri`
+ * exactly as the glTF spells it.
+ */
+async function loaderRejects(
+  json: GltfJson,
+  resources: Record<string, Uint8Array>,
+): Promise<string | null> {
+  try {
+    const io = (await createIO()).setLogger(new Logger(Logger.Verbosity.SILENT));
+    await io.readJSON({
+      json: structuredClone(json) as unknown as JSONDocument['json'],
+      resources: resources as JSONDocument['resources'],
+    });
+    return null;
+  } catch (error) {
+    return reason(error);
+  }
 }
 
 /** G11 on one runtime pack: a .gltf with external buffers and external, content-hashed .ktx2 textures. */
@@ -387,6 +414,22 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
       fail(`${file} is used both as a colour texture and as a data texture`);
     } else if (transfers.size === 1 && !transfers.has(info.transfer)) {
       fail(`${file} is stored as ${info.transfer} but used as ${[...transfers][0]}`);
+    }
+  }
+
+  // Only a pack that nothing else has a finding about is handed to the loader: the buffers it gets
+  // are the bytes the gates above have just judged, and a finding explains why it would fail. The
+  // reader never opens an image while it reads, so the textures are not handed over.
+  if (findings.length === 0) {
+    const resources: Record<string, Uint8Array> = {};
+    for (const [index, buffer] of (json.buffers ?? []).entries()) {
+      const data = stored.get(index);
+      if (buffer.uri !== undefined && data) resources[buffer.uri] = data;
+    }
+    const unreadable = await loaderRejects(json, resources);
+    if (unreadable !== null) {
+      fail(`the glTF loader cannot read this pack (${unreadable})`);
+      json = null;
     }
   }
   return done();
