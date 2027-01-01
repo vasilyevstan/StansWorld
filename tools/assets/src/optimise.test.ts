@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { type Document, NodeIO } from '@gltf-transform/core';
+import { KHRTextureBasisu } from '@gltf-transform/extensions';
 import { PNG } from 'pngjs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type PackChecks, checkPackStructure, checkRuntimeAssets } from './check';
@@ -32,6 +33,13 @@ const checks: PackChecks = {
   density: [{ material: /^mat_/, min: { lod0: 50, lod1: 50, lod2: 50 } }],
 };
 
+/** The checks for a model with a body and a hair part. */
+const twoPartChecks: PackChecks = {
+  ...checks,
+  parts: { required: ['body', 'hair'], bands: BANDS },
+  composition: ['body', 'hair'],
+};
+
 function png(pixel: (x: number, y: number) => [number, number, number]): Uint8Array {
   const image = new PNG({ width: 16, height: 16 });
   for (let y = 0; y < 16; y++) {
@@ -59,7 +67,11 @@ const BODY = {
   tinted: true,
 };
 
-/** A Blender export whose material carries leftover factors that the baked maps replace. */
+/**
+ * A Blender export whose material carries leftover factors that the baked maps replace. A normal
+ * scale or an occlusion strength cannot be left over: it lives on a texture reference, and the
+ * export has no textures.
+ */
 function exportedDocument(): Document {
   const doc = rigDocument({ material: 'mat_body' });
   doc
@@ -67,9 +79,7 @@ function exportedDocument(): Document {
     .listMaterials()[0]
     .setBaseColorFactor([0.2, 0.4, 0.6, 1])
     .setMetallicFactor(0.3)
-    .setRoughnessFactor(0.7)
-    .setOcclusionStrength(0.5)
-    .setNormalScale(0.5);
+    .setRoughnessFactor(0.7);
   return doc;
 }
 
@@ -149,6 +159,30 @@ async function run(
 
 const readJson = async (outDir: string) =>
   JSON.parse(await readFile(path.join(outDir, 'characters/fixture.gltf'), 'utf8')) as GltfJson;
+
+/** The accessors of a pack that no mesh, skin or animation sampler refers to. */
+function unreferencedAccessors(json: GltfJson): number[] {
+  const used = new Set<number>();
+  for (const mesh of json.meshes ?? []) {
+    for (const primitive of mesh.primitives) {
+      for (const index of Object.values(primitive.attributes)) used.add(index);
+      if (primitive.indices !== undefined) used.add(primitive.indices);
+    }
+  }
+  for (const skin of json.skins ?? []) {
+    if (skin.inverseBindMatrices !== undefined) used.add(skin.inverseBindMatrices);
+  }
+  const { animations } = json as unknown as {
+    animations?: { samplers?: { input: number; output: number }[] }[];
+  };
+  for (const animation of animations ?? []) {
+    for (const sampler of animation.samplers ?? []) {
+      used.add(sampler.input);
+      used.add(sampler.output);
+    }
+  }
+  return (json.accessors ?? []).flatMap((_, index) => (used.has(index) ? [] : [index]));
+}
 
 describe('optimise: a good export', () => {
   it('writes a pack that passes every runtime check, and a tree the checker accepts', async () => {
@@ -235,8 +269,6 @@ describe('optimise: a good export', () => {
       baseColorFactor: material.pbrMetallicRoughness.baseColorFactor,
       metallicFactor: material.pbrMetallicRoughness.metallicFactor,
       roughnessFactor: material.pbrMetallicRoughness.roughnessFactor,
-      normalScale: material.normalTexture.scale,
-      occlusionStrength: material.occlusionTexture.strength,
     }).toEqual({});
   });
 
@@ -334,6 +366,38 @@ describe('optimise: a good export', () => {
     for (const image of json.images)
       expect(image.uri).toMatch(/^\.\.\/\.\.\/tex\/[0-9a-f]{16}\.ktx2$/);
   });
+
+  it('leaves no accessor that nothing refers to, although quantising clones the skin that meshes share', async () => {
+    await stage(at('stage'), {
+      doc: rigDocument({ material: 'mat_body', parts: ['body', 'hair'] }),
+    });
+    const { result } = await run(at('stage'), at('out'), { checks: twoPartChecks });
+    expect(result.findings).toEqual([]);
+    expect(unreferencedAccessors(await readJson(at('out')))).toEqual([]);
+  });
+
+  it('keeps a vertex attribute that no material uses, because the gates decide what a pack may carry', async () => {
+    const doc = exportedDocument();
+    const buffer = doc.getRoot().listBuffers()[0];
+    for (const mesh of doc.getRoot().listMeshes()) {
+      for (const primitive of mesh.listPrimitives()) {
+        const unused = doc
+          .createAccessor('uv1')
+          .setType('VEC2')
+          .setArray(new Float32Array(8))
+          .setBuffer(buffer);
+        primitive.setAttribute('TEXCOORD_1', unused);
+      }
+    }
+    await stage(at('stage'), { doc });
+    const { result } = await run(at('stage'), at('out'));
+    expect(result.findings).toEqual([]);
+    const json = await readJson(at('out'));
+    const attributes = ['JOINTS_0', 'NORMAL', 'POSITION', 'TEXCOORD_0', 'TEXCOORD_1', 'WEIGHTS_0'];
+    expect(
+      json.meshes?.flatMap((mesh) => mesh.primitives.map((p) => Object.keys(p.attributes).sort())),
+    ).toEqual([attributes, attributes, attributes]);
+  });
 });
 
 /** The document with a second material on the LOD1 mesh, for tests of shared and unshared maps. */
@@ -392,16 +456,19 @@ describe('optimise: maps and materials', () => {
   it('sorts the density record by node name, then material name, whatever the export order', async () => {
     const doc = rigDocument({ material: 'mat_body', bands: ['lod2', 'lod1', 'lod0'] });
     const mesh = node(doc, 'body_lod0').getMesh();
-    mesh?.addPrimitive(mesh.listPrimitives()[0].clone().setMaterial(doc.createMaterial('mat_a')));
+    for (const name of ['mat_z', 'mat_a']) {
+      mesh?.addPrimitive(mesh.listPrimitives()[0].clone().setMaterial(doc.createMaterial(name)));
+    }
     await stage(at('stage'), {
       doc,
-      materials: { version: 1, materials: { mat_body: BODY, mat_a: BODY } },
+      materials: { version: 1, materials: { mat_body: BODY, mat_a: BODY, mat_z: BODY } },
     });
     const { result } = await run(at('stage'), at('out'));
     expect(result.findings).toEqual([]);
     expect(result.record.density.map((item) => `${item.node} ${item.material}`)).toEqual([
       'body_lod0 mat_a',
       'body_lod0 mat_body',
+      'body_lod0 mat_z',
       'body_lod1 mat_body',
       'body_lod2 mat_body',
     ]);
@@ -700,6 +767,15 @@ describe('optimise: what it refuses', () => {
     await expect(readdir(at('escape'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('a buffer name that leaves the output folder, before anything is written', async () => {
+    await stage(at('a', 'b'));
+    await expect(run(at('a', 'b'), at('out'), { stem: '../../a/b/fixture' })).rejects.toThrow(
+      'path "../a/b/fixture.bin" leaves the stage folder',
+    );
+    await expect(readdir(at('out'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readdir(at('a', 'b'))).not.toContain('fixture.bin');
+  });
+
   it('a model that is not there', async () => {
     await stage(at('stage'));
     await rm(at('stage', 'fixture.glb'));
@@ -797,6 +873,14 @@ describe('verifyCompression', () => {
   async function written() {
     const io = await createIO();
     const doc = exportedDocument();
+    // A KTX2 texture is what makes reading rewrite the JSON it is handed: it adds `source`.
+    doc.createExtension(KHRTextureBasisu).setRequired(true);
+    const texture = doc
+      .createTexture('base')
+      .setImage(syntheticKtx2({ ...SLOT_KTX.baseColor, width: 16, height: 16, salt: 1 }))
+      .setMimeType('image/ktx2')
+      .setURI('tex/0123456789abcdef.ktx2');
+    doc.getRoot().listMaterials()[0].setBaseColorTexture(texture);
     const pack = await io.writeJSON(doc);
     return { io, doc, pack, before: structuredClone(pack.json) as unknown as GltfJson };
   }
@@ -841,6 +925,10 @@ describe('verifyCompression', () => {
   it('leaves the JSON it was given as it was, because reading rewrites what it is handed', async () => {
     const { io, pack } = await written();
     const copy = structuredClone(pack.json);
+    const probe = structuredClone(pack.json);
+    await io.readJSON({ json: probe, resources: pack.resources });
+    expect(probe).not.toEqual(copy);
+
     await verifyCompression(io, pack, copy as unknown as GltfJson, 12);
     expect(pack.json).toEqual(copy);
   });

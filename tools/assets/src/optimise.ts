@@ -215,12 +215,12 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
     if (!spec)
       throw new Error(`material "${material.getName()}" has no entry in ${stem}.materials.json`);
     const texture = (slot: MapSlot) => textures.get(`${slot}:${spec[slot]}`) ?? null;
+    // The baked maps already include the factors of the export. A normal scale or an occlusion
+    // strength would sit on a texture reference, which an export without textures does not have.
     material
       .setBaseColorFactor([1, 1, 1, 1])
       .setMetallicFactor(1)
       .setRoughnessFactor(1)
-      .setOcclusionStrength(1)
-      .setNormalScale(1)
       .setBaseColorTexture(texture('baseColor'))
       .setNormalTexture(texture('normal'))
       .setOcclusionTexture(texture('orm'))
@@ -247,13 +247,9 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
       quantizeTexcoord: options.quantiseTexcoord ?? 14,
     }),
     // Quantising clones each skin per mesh and merges the copies afterwards, which leaves their
-    // bind-matrix accessors behind.
-    prune({
-      propertyTypes: [PropertyType.ACCESSOR],
-      keepAttributes: true,
-      keepIndices: true,
-      keepLeaves: true,
-    }),
+    // bind-matrix accessors behind. Attributes that no material uses stay: the gates decide what a
+    // pack may carry.
+    prune({ propertyTypes: [PropertyType.ACCESSOR], keepAttributes: true }),
   );
   const written = await io.writeJSON(doc);
   findings.push(...(await verifyCompression(io, written, before, verticesBefore)));
