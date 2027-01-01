@@ -12,6 +12,7 @@ export interface SnapshotInput {
   }[];
   sleepers: readonly { id: number; mx: number; mz: number }[];
   profileName(id: number): string | undefined;
+  profiles: readonly { id: number; revision: number; name: string; appearance: Uint8Array }[];
   counters: Counters;
 }
 
@@ -52,8 +53,12 @@ export interface Snapshot {
     motion: number;
   }[];
   sleepers: { id: number; name: string | null; x: number; z: number }[];
+  profiles: { id: number; revision: number; name: string; appearance: string }[];
   counters: Counters;
 }
+
+const toHex = (bytes: Uint8Array): string =>
+  Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
 export function snapshot(input: SnapshotInput): Snapshot {
   const { own } = input;
@@ -77,6 +82,14 @@ export function snapshot(input: SnapshotInput): Snapshot {
       x: s.mx,
       z: s.mz,
     })),
+    profiles: [...input.profiles]
+      .sort((a, b) => a.id - b.id)
+      .map((p) => ({
+        id: p.id,
+        revision: p.revision,
+        name: p.name,
+        appearance: toHex(p.appearance),
+      })),
     counters: { ...input.counters },
   };
 }

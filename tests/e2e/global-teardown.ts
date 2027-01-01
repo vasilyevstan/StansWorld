@@ -1,6 +1,7 @@
-import { rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { removeOwnedE2eDir } from './owned-dir';
 
 export default function globalTeardown(): void {
-  const dir = process.env.SW_E2E_DATA;
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  removeOwnedE2eDir(process.env.SW_E2E_DATA, root, (line) => console.warn(line));
 }

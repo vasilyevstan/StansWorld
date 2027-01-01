@@ -7,12 +7,11 @@ import {
 } from './debug/snapshot';
 import { InputBinding } from './input/binding';
 import { isGameKey } from './input/intent';
+import { wakesOnKey } from './input/wake';
 import { NetClient, type DrawnRemote, type NetEvent, type WebSocketLike } from './net';
 import { createCharacter, fetchMe, type MeView } from './ui/api';
 import { buildScreen, type ScreenModel } from './ui/dom';
-import { clearReloadMark, createReloader, loadFixtureWorld } from './world';
-
-const WAKE_KEYS_IGNORED_ON = new Set(['BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'A']);
+import { clearReloadMark, consumeResume, createReloader, loadFixtureWorld } from './world';
 
 export interface App {
   net: NetClient;
@@ -51,11 +50,20 @@ export function startApp(root: HTMLElement, win: Window & typeof globalThis): Ap
     },
     activity: input.tracker,
     world: loadFixtureWorld(),
-    reload: createReloader(win.sessionStorage, () => win.location.reload()),
+    reload: createReloader(
+      win.sessionStorage,
+      () => win.location.reload(),
+      () => entering,
+    ),
     timings: clientTimings(),
   });
 
   let me: MeView | 'loading' | 'failed' = 'loading';
+  let entering: number | undefined;
+  const enter = (id: number): void => {
+    entering = id;
+    net.enter(id);
+  };
   let fetchedAtMs = 0;
   let createMessage: string | undefined;
   let creating = false;
@@ -72,7 +80,7 @@ export function startApp(root: HTMLElement, win: Window & typeof globalThis): Ap
     };
     root.replaceChildren(
       buildScreen(doc, model, {
-        enter: (id) => net.enter(id),
+        enter,
         create: (name) => void create(name),
         backToTitle: () => net.backToTitle(),
         reload: () => win.location.reload(),
@@ -123,7 +131,7 @@ export function startApp(root: HTMLElement, win: Window & typeof globalThis): Ap
         return;
       }
       if (kind === 'world' && isGameKey(event.code)) event.preventDefault();
-      if (target && WAKE_KEYS_IGNORED_ON.has(target.tagName)) return;
+      if (target && !wakesOnKey(target.tagName, event.code)) return;
       if (kind === 'asleep' || kind === 'busy' || kind === 'full') net.wake();
     },
     true,
@@ -141,7 +149,12 @@ export function startApp(root: HTMLElement, win: Window & typeof globalThis): Ap
   };
   win.requestAnimationFrame(loop);
 
-  void refreshRoster();
+  // After a world-pack reload the player goes straight back into the character they were entering.
+  const resumeId = consumeResume(win.sessionStorage);
+  void refreshRoster().then(() => {
+    if (resumeId === null || net.state.kind !== 'title' || typeof me !== 'object') return;
+    if (me.characters.some((c) => c.id === resumeId)) enter(resumeId);
+  });
   render();
   return { net, counters, remotes: () => remotes };
 }

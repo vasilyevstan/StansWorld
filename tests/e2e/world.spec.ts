@@ -1,7 +1,11 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { decodeServerFrame, encodeServerFrame } from '@stansworld/protocol';
+import { createTestWorld, isWalkable, loadWorld } from '@stansworld/world';
 import type { Snapshot } from '../../apps/web/src/debug/snapshot';
-import { HEADING_TOLERANCE_STEPS, headingGapSteps } from './pose';
+import { HEADING_TOLERANCE_STEPS, headingGapSteps, pickWalk, type Walk } from './pose';
+
+// The fixture world the server runs, to pick where a player can walk.
+const world = loadWorld(createTestWorld('a'));
 
 // The first browser flows (plan 10). Everything waits on the debug API or on the DOM, never on a
 // clock. The server and the client run the shortened timers of ./timers.ts, MAX_AWAKE=2.
@@ -237,25 +241,31 @@ test('two players see each other by name, profile and position, and key-driven m
       });
     }
 
-    // Anna walks along +x (D at yaw 0) and Boris along +z (W): each is seen by the other on both
-    // axes and in heading.
-    const annaStart = await own(a.page);
-    await a.page.keyboard.down('KeyD');
-    await expect.poll(async () => (await own(a.page)).x - annaStart.x, POLL).toBeGreaterThan(2);
-    await a.page.keyboard.up('KeyD');
-    const annaEnd = await own(a.page);
-    expect(Math.abs(annaEnd.z - annaStart.z)).toBeLessThan(TOLERANCE_M);
-    expect(annaEnd.heading).toBe(64);
-    await expectSeenAsMoverIs(b.page, a.page, 'Anna');
-
-    const borisStart = await own(b.page);
-    await b.page.keyboard.down('KeyW');
-    await expect.poll(async () => (await own(b.page)).z - borisStart.z, POLL).toBeGreaterThan(2);
-    await b.page.keyboard.up('KeyW');
-    const borisEnd = await own(b.page);
-    expect(Math.abs(borisEnd.x - borisStart.x)).toBeLessThan(TOLERANCE_M);
-    expect(borisEnd.heading).not.toBe(annaEnd.heading);
-    await expectSeenAsMoverIs(a.page, b.page, 'Boris');
+    // Each player walks 3 m along a direction the world allows from their own start (chosen from
+    // the world, not from the id), and is seen by the other on both axes and in heading.
+    const walkIn = async (mover: Page, observer: Page, name: string, not?: Walk) => {
+      const start = await own(mover);
+      const walk = pickWalk(start, (x, z) => isWalkable(world, x, z), not);
+      await mover.keyboard.down(walk.key);
+      await expect
+        .poll(async () => {
+          const now = await own(mover);
+          return (now.x - start.x) * walk.dx + (now.z - start.z) * walk.dz;
+        }, POLL)
+        .toBeGreaterThan(2);
+      await mover.keyboard.up(walk.key);
+      const end = await own(mover);
+      // the other axis did not move
+      expect(Math.abs((end.x - start.x) * walk.dz + (end.z - start.z) * walk.dx)).toBeLessThan(
+        TOLERANCE_M,
+      );
+      expect(end.heading).toBe(walk.heading);
+      await expectSeenAsMoverIs(observer, mover, name);
+      return walk;
+    };
+    const annaWalk = await walkIn(a.page, b.page, 'Anna');
+    const borisWalk = await walkIn(b.page, a.page, 'Boris', annaWalk);
+    expect(borisWalk.heading).not.toBe(annaWalk.heading);
     // Anna did not move while Boris did.
     await expectSeenAsMoverIs(b.page, a.page, 'Anna');
 

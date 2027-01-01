@@ -1,5 +1,7 @@
 import { defineConfig } from '@playwright/test';
-import { resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { e2eDataDir } from './tests/e2e/owned-dir';
 import { TEST_TIMERS } from './tests/e2e/timers';
 
 // Dedicated ports so the suite never talks to (or reuses) a dev server you left running.
@@ -7,14 +9,18 @@ const serverPort = 3401;
 const webPort = 5401;
 const previewPort = 5402;
 
-// A fresh database per run, in the git-ignored `data/`; the config is read again by every worker,
-// so the first read fixes the path for the rest, and the global teardown removes it.
-process.env.SW_E2E_DATA ??= resolve('data', `e2e-${process.pid}-${Date.now()}`);
+// A fresh database per run, `<repo>/data/e2e-<pid>-<ms>` in the git-ignored `data/`; the config is
+// read again by every worker, so the first read fixes the path for the rest, and the global
+// teardown removes it. An inherited SW_E2E_DATA of any other shape is refused, never removed.
+const repoRoot = fileURLToPath(new URL('.', import.meta.url));
+const dataDir = e2eDataDir(process.env.SW_E2E_DATA, repoRoot, process.pid, Date.now());
+mkdirSync(dataDir, { recursive: true });
+process.env.SW_E2E_DATA = dataDir;
 
 const serverEnv = {
   PORT: String(serverPort),
   WEB_PORT: String(webPort),
-  DATA_DIR: process.env.SW_E2E_DATA,
+  DATA_DIR: dataDir,
   NODE_ENV: 'test',
   // Two players fit; the third gets "World is full".
   MAX_AWAKE: '2',

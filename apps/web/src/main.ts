@@ -21,7 +21,7 @@ setInterval(() => void refresh(), 5000);
 
 if (appEl) {
   const app = startApp(appEl, window);
-  if (import.meta.env.DEV) {
+  if (import.meta.env.DEV && import.meta.env.MODE !== 'production') {
     void import('./debug/install').then((m) => m.installDebug(app, window));
   }
 }

@@ -26,6 +26,7 @@ export function installDebug(app: App, win: Window): void {
         remotes: app.remotes(),
         sleepers: app.net.view.sleepers(),
         profileName: (id) => app.net.view.profiles.get(id)?.name,
+        profiles: app.net.view.profiles.all(),
         counters: app.counters,
       }),
   };
