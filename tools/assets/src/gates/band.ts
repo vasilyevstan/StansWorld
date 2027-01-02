@@ -9,19 +9,9 @@ import type { DecodedMesh, DecodedPack } from '../decodedPack';
 import { evaluatePose, multiply, type Mat4, worldMatrices } from '../poseEvaluator';
 import { type Tri, occludes, rasterise } from './poseEyes';
 import { clipSeconds } from './poseMeasure';
+import { BAND_POSE, copyNormal } from './bandPose';
 
-// The pose the runtime band is judged in: the head joint's bind-to-posed matrix at frame 0 of the
-// `sleep` clip, as numbers (glTF column-major, the pack's axes), read from the pack built at
-// d32d791 by `assets:build cosmonaut`. `assets:verify` derives it again from the real pack.
-export const BAND_POSE = {
-  clip: 'sleep',
-  seconds: 0,
-  joint: SLEEP_BAND_JOINT,
-  bindToPosed: [
-    -0.016941, -0.999848, -0.004223, 0, 0.970156, -0.01746, 0.24185, 0, -0.241887, 0, 0.970304, 0, -0.383539,
-    0.254954, -0.127402, 1,
-  ] as readonly number[],
-};
+export { BAND_POSE, copyNormal };
 
 // A strip is on its rim when it is within this of the rim's largest vertex radius plus the 1 mm standoff.
 export const RIM_AGREEMENT_M = 0.002;
@@ -91,7 +81,12 @@ export function readRim(pack: DecodedPack, spec: BandSpec): RimReading[] {
       }
     });
     if (max > Number.NEGATIVE_INFINITY) {
-      readings.push({ mesh: mesh.name, lod, maxRadiusM: max, gapM: spec.radiusM - STANDOFF_M - max });
+      readings.push({
+        mesh: mesh.name,
+        lod,
+        maxRadiusM: max,
+        gapM: spec.radiusM - STANDOFF_M - max,
+      });
     }
   });
   return readings;
@@ -123,10 +118,12 @@ export function judgeRim(readings: readonly RimReading[], spec: BandSpec): strin
 const headIndex = (pack: DecodedPack): number => {
   const found = pack.nodes.flatMap((node, i) => (node.name === SLEEP_BAND_JOINT ? [i] : []));
   if (found.length !== 1) {
-    throw new Error(`the pack has ${found.length} nodes named ${SLEEP_BAND_JOINT}, expected exactly one`);
+    throw new Error(
+      `the pack has ${found.length} nodes named ${SLEEP_BAND_JOINT}, expected exactly one`,
+    );
   }
   return found[0];
-}
+};
 
 // The inverse of a rigid transform (rotation and translation, scale 1).
 function rigidInverse(m: ArrayLike<number>): Mat4 {
@@ -192,7 +189,10 @@ export function judgeClearance(gapDeg: number): string[] {
   ];
 }
 
-export function judgePoseFixture(committed: readonly number[], derived: ArrayLike<number>): string[] {
+export function judgePoseFixture(
+  committed: readonly number[],
+  derived: ArrayLike<number>,
+): string[] {
   if (committed.length !== 16 || derived.length !== 16) {
     return ['G6 band pose: the committed pose and the pack pose must each be 16 numbers'];
   }
@@ -232,15 +232,6 @@ const cross = (a: Vec, b: Vec): Vec => [
   a[2] * b[0] - a[0] * b[2],
   a[0] * b[1] - a[1] * b[0],
 ];
-
-const rotate = (skin: ArrayLike<number>, x: number, y: number, z: number): Vec =>
-  apply([...Array.from(skin).slice(0, 12), 0, 0, 0, 1], x, y, z);
-
-// The copy's outward normal in the posed frame: the direction of the camera that faces it.
-export function copyNormal(skin: ArrayLike<number>, spec: BandSpec, copy: number): Vec {
-  const centre = (spec.copies[copy].centreDeg * Math.PI) / 180;
-  return unit(rotate(skin, Math.sin(centre), 0, Math.cos(centre)));
-}
 
 // The angle between the copy's outward normal, posed by `skin`, and the direction to the camera.
 export function copyFacingDeg(
@@ -314,7 +305,12 @@ export function visibleFraction(
   const up = cross(dir, right);
   const mid = (spec.yMinM + spec.yMaxM) / 2;
   const centreAngle = (spec.copies[copy].centreDeg * Math.PI) / 180;
-  const centre = apply(skin, spec.radiusM * Math.sin(centreAngle), mid, spec.radiusM * Math.cos(centreAngle));
+  const centre = apply(
+    skin,
+    spec.radiusM * Math.sin(centreAngle),
+    mid,
+    spec.radiusM * Math.cos(centreAngle),
+  );
   const camera = { centre, right, up, dir };
   const count = (tris: readonly Tri[]): number => {
     const { tag } = rasterise(tris, camera, 400, 2);
@@ -339,7 +335,9 @@ function attempt(what: string, check: () => string[]): string[] {
   try {
     return check();
   } catch (error) {
-    return [`G6 band: ${what} could not be judged: ${error instanceof Error ? error.message : String(error)}`];
+    return [
+      `G6 band: ${what} could not be judged: ${error instanceof Error ? error.message : String(error)}`,
+    ];
   }
 }
 
@@ -363,27 +361,41 @@ export function checkBandGates(pack: DecodedPack | undefined): string[] {
   const findings = [...attempt('the headwear specs', () => missingSpecs(pack))];
   findings.push(
     ...attempt('the pose', () =>
-      judgePoseFixture(BAND_POSE.bindToPosed, headSkinMatrix(pack, BAND_POSE.clip, BAND_POSE.seconds)),
+      judgePoseFixture(
+        BAND_POSE.bindToPosed,
+        headSkinMatrix(pack, BAND_POSE.clip, BAND_POSE.seconds),
+      ),
     ),
   );
   findings.push(...attempt('the rim', () => judgeRim(readRim(pack, spec), spec)));
   spec.copies.forEach((_, copy) => {
     findings.push(
-      ...attempt(`copy ${copy} clearance`, () => judgeClearance(hardwareClearanceDeg(pack, spec, copy))),
+      ...attempt(`copy ${copy} clearance`, () =>
+        judgeClearance(hardwareClearanceDeg(pack, spec, copy)),
+      ),
     );
     findings.push(
       ...attempt(`copy ${copy} facing`, () => {
         const length = clipSeconds(pack, BAND_POSE.clip);
-        const toCamera = copyNormal(headSkinMatrix(pack, BAND_POSE.clip, BAND_POSE.seconds), spec, copy);
+        const toCamera = copyNormal(
+          headSkinMatrix(pack, BAND_POSE.clip, BAND_POSE.seconds),
+          spec,
+          copy,
+        );
         const times = [0, 0.25, 0.5, 0.75].map((share) => length * share);
         return judgeFacing(
-          times.map((t) => copyFacingDeg(headSkinMatrix(pack, BAND_POSE.clip, t), spec, copy, toCamera)),
+          times.map((t) =>
+            copyFacingDeg(headSkinMatrix(pack, BAND_POSE.clip, t), spec, copy, toCamera),
+          ),
         );
       }),
     );
     findings.push(
       ...attempt(`copy ${copy} visibility`, () =>
-        judgeVisible(visibleFraction(pack, spec, copy, BAND_POSE.clip, BAND_POSE.seconds), `copy ${copy}`),
+        judgeVisible(
+          visibleFraction(pack, spec, copy, BAND_POSE.clip, BAND_POSE.seconds),
+          `copy ${copy}`,
+        ),
       ),
     );
     // The control, through the same call: a copy on the face side, seen by the camera that faces this one.
@@ -401,7 +413,9 @@ export function checkBandGates(pack: DecodedPack | undefined): string[] {
         );
         return judgeVisible(fraction, 'the face-side control').length > 0
           ? []
-          : [`G6 band: the visibility control (a copy on the face side) was ${fraction.toFixed(2)} visible and did not fail`];
+          : [
+              `G6 band: the visibility control (a copy on the face side) was ${fraction.toFixed(2)} visible and did not fail`,
+            ];
       }),
     );
   });

@@ -39,7 +39,8 @@ function draw(d: Drawing): BandImage {
     for (let x = 0; x < size; x++) {
       const along = y - top;
       const across = x - (size - d.letterPx) / 2 - slant * along;
-      const onStrip = along >= -1 && along < length + 1 && Math.abs(across - d.letterPx / 2) < d.letterPx / 2 + 2;
+      const onStrip =
+        along >= -1 && along < length + 1 && Math.abs(across - d.letterPx / 2) < d.letterPx / 2 + 2;
       const inCell = along >= 0 && along < length && along % d.pitchPx < d.pitchPx - 1;
       const onInk = onStrip && inCell && across >= 0 && across < d.letterPx;
       const at = y * size + x;
@@ -72,7 +73,9 @@ describe('measureBand', () => {
   it('reads the letter height across the text, whichever way the text runs', () => {
     expect(measureBand(draw({ letterPx: 7, pitchPx: 5 })).heightPx).toBeCloseTo(7, 0);
     expect(measureBand(draw({ letterPx: 13, pitchPx: 5 })).heightPx).toBeCloseTo(13, 0);
-    expect(measureBand(draw({ letterPx: 7, pitchPx: 5, slantDeg: 5 })).heightPx).toBeGreaterThan(6.5);
+    expect(measureBand(draw({ letterPx: 7, pitchPx: 5, slantDeg: 5 })).heightPx).toBeGreaterThan(
+      6.5,
+    );
     expect(measureBand(draw({ letterPx: 7, pitchPx: 5, slantDeg: 5 })).heightPx).toBeLessThan(8);
   });
 
@@ -87,7 +90,10 @@ describe('measureBand', () => {
   });
 
   it('finds the direction of the text', () => {
-    expect(Math.abs(measureBand(draw({ letterPx: 7, pitchPx: 5 })).angleDeg % 180)).toBeCloseTo(90, 0);
+    expect(Math.abs(measureBand(draw({ letterPx: 7, pitchPx: 5 })).angleDeg % 180)).toBeCloseTo(
+      90,
+      0,
+    );
   });
 
   it('ignores a stray pixel far from the text', () => {
@@ -119,11 +125,15 @@ describe('judgeBand', () => {
     expect(judgeBand(measure({ heightPx: 5.9 }), limits, 'x').join(' ')).toMatch(/height/);
     expect(judgeBand(measure({ pitchPx: 3.9 }), limits, 'x').join(' ')).toMatch(/pitch|width/);
     expect(judgeBand(measure({ contrast: 2.9 }), limits, 'x').join(' ')).toMatch(/contrast/);
-    expect(judgeBand(measure({ inkPx: 0, heightPx: 0, pitchPx: 0, lengthPx: 0 }), limits, 'x').length).toBeGreaterThan(0);
+    expect(
+      judgeBand(measure({ inkPx: 0, heightPx: 0, pitchPx: 0, lengthPx: 0 }), limits, 'x').length,
+    ).toBeGreaterThan(0);
   });
 
   it('names the view it judged', () => {
-    expect(judgeBand(measure({ heightPx: 1 }), limits, 'scale 0.75 day').join(' ')).toMatch(/scale 0\.75 day/);
+    expect(judgeBand(measure({ heightPx: 1 }), limits, 'scale 0.75 day').join(' ')).toMatch(
+      /scale 0\.75 day/,
+    );
   });
 
   it('uses the named floors', () => {
@@ -133,7 +143,10 @@ describe('judgeBand', () => {
 });
 
 describe('legibleCone', () => {
-  const scan = (pass: (az: number) => boolean, best = 200): { azimuthDeg: number; measure: BandMeasure }[] =>
+  const scan = (
+    pass: (az: number) => boolean,
+    best = 200,
+  ): { azimuthDeg: number; measure: BandMeasure }[] =>
     Array.from({ length: 72 }, (_, i) => {
       const az = i * 5;
       const ok = pass(az);
@@ -147,23 +160,37 @@ describe('legibleCone', () => {
     });
 
   it('is the passing run round the best azimuth, its ends and its width', () => {
-    const cone = legibleCone(scan((az) => az >= 165 && az <= 235), limits);
+    const cone = legibleCone(
+      scan((az) => az >= 165 && az <= 235),
+      limits,
+    );
     expect(cone.fromDeg).toBe(165);
     expect(cone.toDeg).toBe(235);
     expect(cone.widthDeg).toBe(75);
   });
 
   it('does not join a second run that does not touch the first, and wraps round north', () => {
-    const cone = legibleCone(scan((az) => (az >= 165 && az <= 235) || az >= 300 || az <= 5), limits);
+    const cone = legibleCone(
+      scan((az) => (az >= 165 && az <= 235) || az >= 300 || az <= 5),
+      limits,
+    );
     expect(cone.widthDeg).toBe(75);
-    const wrap = legibleCone(scan((az) => az >= 340 || az <= 20, 0), limits);
+    const wrap = legibleCone(
+      scan((az) => az >= 340 || az <= 20, 0),
+      limits,
+    );
     expect(wrap.widthDeg).toBe(45);
     expect(wrap.fromDeg).toBe(340);
     expect(wrap.toDeg).toBe(20);
   });
 
   it('is zero wide when nothing passes', () => {
-    expect(legibleCone(scan(() => false), limits).widthDeg).toBe(0);
+    expect(
+      legibleCone(
+        scan(() => false),
+        limits,
+      ).widthDeg,
+    ).toBe(0);
   });
 });
 

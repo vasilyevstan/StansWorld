@@ -21,7 +21,11 @@ import {
 const spec = SLEEP_BAND_SPECS[1];
 const RAD = Math.PI / 180;
 
-const node = (name: string, parent: number, t: [number, number, number] = [0, 0, 0]): DecodedNode => ({
+const node = (
+  name: string,
+  parent: number,
+  t: [number, number, number] = [0, 0, 0],
+): DecodedNode => ({
   name,
   parent,
   translation: t,
@@ -87,7 +91,11 @@ function packWith(options: Options = {}): DecodedPack {
   (options.hardware ?? []).forEach((h, i) => {
     nodes.push(node(`hardware_${i}_lod0`, 0));
     meshes.push(
-      mesh(`hardware_${i}_lod0`, nodes.length - 1, ring(h.r ?? 0.2, [0.78, 0.8], h.fromDeg, h.toDeg, 4)),
+      mesh(
+        `hardware_${i}_lod0`,
+        nodes.length - 1,
+        ring(h.r ?? 0.2, [0.78, 0.8], h.fromDeg, h.toDeg, 4),
+      ),
     );
   });
   // The head stays at rest: the identity pose.
@@ -120,16 +128,26 @@ describe('readRim', () => {
   it('ignores vertices outside the strip height and outside the copy arc', () => {
     const pack = packWith();
     const extra = mesh('headwear_01_cosmonaut_dome_lod1', 2, [
-      0.3 * Math.sin(200 * RAD), 0.8, 0.3 * Math.cos(200 * RAD), // in the footprint but not a rim radius: counted
-      0.3 * Math.sin(20 * RAD), 0.8, 0.3 * Math.cos(20 * RAD), // outside the arc
-      0.3 * Math.sin(200 * RAD), 0.9, 0.3 * Math.cos(200 * RAD), // above the strip
+      0.3 * Math.sin(200 * RAD),
+      0.8,
+      0.3 * Math.cos(200 * RAD), // in the footprint but not a rim radius: counted
+      0.3 * Math.sin(20 * RAD),
+      0.8,
+      0.3 * Math.cos(20 * RAD), // outside the arc
+      0.3 * Math.sin(200 * RAD),
+      0.9,
+      0.3 * Math.cos(200 * RAD), // above the strip
     ]);
     pack.meshes.push(extra);
     const lod1 = readRim(pack, spec).find((r) => r.lod === 'lod1' && r.maxRadiusM > 0.25);
     expect(lod1?.maxRadiusM).toBeCloseTo(0.3, 4);
     const without = mesh('headwear_01_cosmonaut_dome_lod1', 2, [
-      0.3 * Math.sin(20 * RAD), 0.8, 0.3 * Math.cos(20 * RAD),
-      0.3 * Math.sin(200 * RAD), 0.9, 0.3 * Math.cos(200 * RAD),
+      0.3 * Math.sin(20 * RAD),
+      0.8,
+      0.3 * Math.cos(20 * RAD),
+      0.3 * Math.sin(200 * RAD),
+      0.9,
+      0.3 * Math.cos(200 * RAD),
     ]);
     pack.meshes.pop();
     pack.meshes.push(without);
@@ -148,11 +166,16 @@ describe('judgeRim', () => {
     expect(floating[0]).toMatch(/lod0|lodH|lod1|lod2/);
     expect(judgeRim(readRim(packWith({ rimRadius: 0.192 }), spec), spec).length).toBeGreaterThan(0);
     expect(judgeRim(readRim(packWith({ rimRadius: 0.1874 }), spec), spec)).toEqual([]);
-    expect(judgeRim(readRim(packWith({ rimRadius: 0.1866 }), spec), spec).length).toBeGreaterThan(0);
+    expect(judgeRim(readRim(packWith({ rimRadius: 0.1866 }), spec), spec).length).toBeGreaterThan(
+      0,
+    );
   });
 
   it('fails a pack that lacks one of the four bands, and one with no rim at all', () => {
-    const three = judgeRim(readRim(packWith({ lods: ['__rim_lod0', '__rim_lodH', '_lod1'] }), spec), spec);
+    const three = judgeRim(
+      readRim(packWith({ lods: ['__rim_lod0', '__rim_lodH', '_lod1'] }), spec),
+      spec,
+    );
     expect(three.join(' ')).toMatch(/lod2/);
     expect(judgeRim(readRim(packWith({ lods: [] }), spec), spec).length).toBeGreaterThan(0);
   });
@@ -161,17 +184,29 @@ describe('judgeRim', () => {
 describe('hardwareClearanceDeg', () => {
   const copyStart = spec.copies[0].centreDeg - 52;
   it('is the angle between the copy and the nearest hardware within the strip height', () => {
-    const near = hardwareClearanceDeg(packWith({ hardware: [{ fromDeg: 120, toDeg: 130 }] }), spec, 0);
+    const near = hardwareClearanceDeg(
+      packWith({ hardware: [{ fromDeg: 120, toDeg: 130 }] }),
+      spec,
+      0,
+    );
     expect(near).toBeGreaterThan(copyStart - 130 - 2);
     expect(near).toBeLessThan(copyStart - 130 + 2);
     expect(hardwareClearanceDeg(packWith(), spec, 0)).toBe(180);
   });
 
   it('counts the hardware on either end, and wraps round the face', () => {
-    const behind = hardwareClearanceDeg(packWith({ hardware: [{ fromDeg: 300, toDeg: 310 }] }), spec, 0);
+    const behind = hardwareClearanceDeg(
+      packWith({ hardware: [{ fromDeg: 300, toDeg: 310 }] }),
+      spec,
+      0,
+    );
     expect(behind).toBeGreaterThan(20);
     expect(behind).toBeLessThan(35);
-    const inside = hardwareClearanceDeg(packWith({ hardware: [{ fromDeg: 190, toDeg: 200 }] }), spec, 0);
+    const inside = hardwareClearanceDeg(
+      packWith({ hardware: [{ fromDeg: 190, toDeg: 200 }] }),
+      spec,
+      0,
+    );
     expect(inside).toBe(0);
   });
 
@@ -208,7 +243,9 @@ describe('the committed pose', () => {
   it('agrees with the pack within 1 mm and 0.5 degrees, and only then', () => {
     expect(judgePoseFixture(identity, identity)).toEqual([]);
     expect(judgePoseFixture(identity, [...identity.slice(0, 12), 0.0009, 0, 0, 1])).toEqual([]);
-    expect(judgePoseFixture(identity, [...identity.slice(0, 12), 0.0011, 0, 0, 1]).join(' ')).toMatch(/mm/);
+    expect(
+      judgePoseFixture(identity, [...identity.slice(0, 12), 0.0011, 0, 0, 1]).join(' '),
+    ).toMatch(/mm/);
     const turn = (deg: number) => {
       const c = Math.cos(deg * RAD);
       const s = Math.sin(deg * RAD);
@@ -239,7 +276,11 @@ describe('headSkinMatrix', () => {
       },
     ];
     const m = headSkinMatrix(pack, 'sleep', 0);
-    expect(Array.from(m.slice(12, 15))).toEqual([expect.closeTo(0.4, 6), expect.closeTo(-0.55, 6), expect.closeTo(0.07, 6)]);
+    expect(Array.from(m.slice(12, 15))).toEqual([
+      expect.closeTo(0.4, 6),
+      expect.closeTo(-0.55, 6),
+      expect.closeTo(0.07, 6),
+    ]);
     expect(Array.from(m.slice(0, 3))).toEqual([1, 0, 0]);
     expect(worldMatrices(pack, null, 0)[1][13]).toBeCloseTo(0.8, 6);
     expect(() => headSkinMatrix(pack, 'nope', 0)).toThrow();
@@ -254,7 +295,11 @@ describe('copyFacingDeg', () => {
   it('is the angle between the copy normal and the direction to the camera', () => {
     expect(copyFacingDeg(identity, spec, 0, normal)).toBeCloseTo(0, 3);
     expect(copyFacingDeg(identity, spec, 0, [-normal[0], 0, -normal[2]])).toBeCloseTo(180, 3);
-    const tilted: [number, number, number] = [normal[0] * Math.cos(10 * RAD), Math.sin(10 * RAD), normal[2] * Math.cos(10 * RAD)];
+    const tilted: [number, number, number] = [
+      normal[0] * Math.cos(10 * RAD),
+      Math.sin(10 * RAD),
+      normal[2] * Math.cos(10 * RAD),
+    ];
     expect(copyFacingDeg(identity, spec, 0, tilted)).toBeCloseTo(10, 3);
   });
 
@@ -281,9 +326,9 @@ describe('visibleFraction', () => {
     const out = [Math.sin(centre), 0, Math.cos(centre)];
     const side = [Math.cos(centre), 0, -Math.sin(centre)];
     const at = (u: number, y: number): number[] => [
-      (0.25 * out[0]) + u * side[0],
+      0.25 * out[0] + u * side[0],
       y,
-      (0.25 * out[2]) + u * side[2],
+      0.25 * out[2] + u * side[2],
     ];
     const a = at(-across, y0);
     const b = at(across, y0);

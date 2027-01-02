@@ -51,7 +51,9 @@ const linear = (byte: number): number => {
 };
 
 const luminance = (lit: Uint8Array, at: number): number =>
-  0.2126 * linear(lit[at * 4]) + 0.7152 * linear(lit[at * 4 + 1]) + 0.0722 * linear(lit[at * 4 + 2]);
+  0.2126 * linear(lit[at * 4]) +
+  0.7152 * linear(lit[at * 4 + 1]) +
+  0.0722 * linear(lit[at * 4 + 2]);
 
 // The pixels of the connected pieces (8 neighbours) of the ink that are not specks.
 function letterPixels(image: BandImage): number[] {
@@ -144,9 +146,9 @@ export function measureBand(image: BandImage): BandMeasure {
   const heightPx = extents[Math.min(extents.length - 1, Math.floor(extents.length * 0.9))];
   const lengthPx = tMax - tMin + 1;
 
-  let inkSum = 0;
-  for (const at of pixels) inkSum += luminance(lit, at);
-  const inkLum = inkSum / pixels.length;
+  // The colour of the letters is that of their cores: the edges of a thin stroke blend with the strip.
+  const lums = pixels.map((at) => luminance(lit, at)).sort((a, b) => a - b);
+  const inkLum = lums[Math.min(lums.length - 1, Math.floor(lums.length * 0.9))];
   let stripSum = 0;
   let stripCount = 0;
   for (let at = 0; at < strip.length; at++) {
@@ -208,14 +210,15 @@ export function legibleCone(
     p.measure.heightPx >= limits.heightPx && p.measure.pitchPx >= limits.pitchPx;
   let best = -1;
   for (let i = 0; i < n; i++) {
-    if (passes(scan[i]) && (best < 0 || scan[i].measure.heightPx > scan[best].measure.heightPx)) best = i;
+    if (passes(scan[i]) && (best < 0 || scan[i].measure.heightPx > scan[best].measure.heightPx))
+      best = i;
   }
   if (best < 0) return { fromDeg: 0, toDeg: 0, widthDeg: 0 };
   let lo = best;
   let hi = best;
   while (hi - lo + 1 < n && passes(scan[(((lo - 1) % n) + n) % n])) lo--;
   while (hi - lo + 1 < n && passes(scan[(hi + 1) % n])) hi++;
-  const step = n > 1 ? (scan[1].azimuthDeg - scan[0].azimuthDeg) : 360;
+  const step = n > 1 ? scan[1].azimuthDeg - scan[0].azimuthDeg : 360;
   return {
     fromDeg: scan[((lo % n) + n) % n].azimuthDeg,
     toDeg: scan[hi % n].azimuthDeg,

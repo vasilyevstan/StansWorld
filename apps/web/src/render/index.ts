@@ -427,6 +427,7 @@ export function createScene(options: SceneOptions): Scene {
                   captureRegion: (x, y, w, h) => scene.debug?.captureRegion(x, y, w, h),
                   diffRegion: () => scene.debug?.diffRegion() ?? 0,
                   sphereInFrustum: (x, y, z, r) => scene.debug?.sphereInFrustum(x, y, z, r) ?? true,
+                  renderer: () => renderer,
                 }),
               );
               return hooks;
