@@ -25,7 +25,9 @@ import cosmonaut  # noqa: E402
 
 SPACING = 0.9
 # name: (distance m, crop w, crop h, zoom); wider than contact.DISTANCES so two bodies fit
-DIST = {'close': (1.5, 1500, 1000, 1), 'mid': (8.0, 320, 200, 3), 'far': (40.0, 80, 48, 10)}
+DIST = {'close': (1.5, 1500, 1000, 1), 'three': (3.0, 1000, 500, 1), 'mid': (8.0, 320, 200, 3), 'far': (40.0, 80, 48, 10)}
+POSE_DIST = {'close': (1.5, 1300, 520, 1), 'six': (6.0, 400, 160, 3)}
+POSE_FOCUS = (0.05, 0.0, 0.14)
 SLICES = {'shoulder': 0.69, 'chest': 0.60, 'waist': 0.50, 'hip': 0.40, 'thigh': 0.28, 'knee': 0.20}
 
 
@@ -67,12 +69,12 @@ def slice_widths(band, nodes):
                 continue
             for shape in [out.main, *out.det.values()]:
                 pts = shape.points()
-                tags = np.array([t if t is not None else 'torso' for t in shape.vtags], dtype=object)
+                is_torso = np.array([t in (None, 'torso', 'hips') for t in shape.vtags])
                 for name, z in SLICES.items():
                     sel = np.abs(pts[:, 2] - z) < 0.012
                     if sel.any():
                         whole[name] = max(whole.get(name, 0.0), float(np.abs(pts[sel][:, 0]).max()))
-                    sel_t = sel & (tags == 'torso') & (node == 'top_01_cosmonaut_suit') & (shape is out.main)
+                    sel_t = sel & is_torso & (node == 'body') & (shape is out.main)
                     if sel_t.any():
                         torso[name] = max(torso.get(name, 0.0), float(np.abs(pts[sel_t][:, 0]).max()))
         rows[body] = (whole, torso)
@@ -103,6 +105,31 @@ def silhouettes(pair, cam, lights, look, distance, azimuth, crop):
     return masks
 
 
+def pose_pair(band, assets, nodes, clip, frame, out, look_name, cam, lights, look):
+    """The lying pose of each body at the same cameras, from both sides; one sheet per distance (male, female)."""
+    import clips
+    renders = {}
+    for body in ('male', 'female'):
+        arm, built, _stats = cosmonaut.build_character((band,), assets, suffix=f'_{body}', location=(0, 0, 0), nodes=nodes,
+                                                       body=body)
+        clips.author(arm, [o for o in built[band] if o.type == 'MESH'])
+        arm.hide_render = True
+        clips.use_clip(arm, clip, frame)
+        for dname, (distance, cw, ch, k) in POSE_DIST.items():
+            for view in ('front', 'back'):
+                contact.place_rig(cam, lights, look, contact.VIEWS[view], distance, POSE_FOCUS)
+                img = contact.render_crop(cam, distance, cw, ch, out / f'{body}_{band}_{clip}{frame}_{dname}_{view}_1to1.png')
+                renders[(dname, view, body)] = contact.zoom(img, k)
+        for o in [o for o in bpy.data.objects if o.name.endswith(f'_{body}')]:
+            bpy.data.objects.remove(o)
+    rigspec.use_body('male')
+    for dname, (distance, _w, _h, k) in POSE_DIST.items():
+        tiles = [(f'{body} {view}  {distance:g} m  x{k}', renders[(dname, view, body)])
+                 for view in ('front', 'back') for body in ('male', 'female')]
+        title = [f'cosmonaut bodies {band} {clip} frame {frame}  {distance:g} m  look={look_name}']
+        contact.save_srgb(out / f'sheet_pose_{band}_{clip}{frame}_{dname}_{look_name}.png', contact.make_sheet(title, tiles))
+
+
 def main():
     def configure(p):
         p.add_argument('--out', required=True)
@@ -110,6 +137,7 @@ def main():
         p.add_argument('--sheets', default='close:lodH,close:lod0,mid:lod0,far:lod0')
         p.add_argument('--views', default='front,threeq,back')
         p.add_argument('--measure', action='store_true')
+        p.add_argument('--pose', default='')  # clip:frame, e.g. sleep:0
 
     args = cli.parse_args(configure)
     out = Path(args.out)
@@ -123,8 +151,13 @@ def main():
     nodes = [n for n in cosmonaut.NODES if n != 'hair_03_short_cropped']
     short = contact.sha256_of([ROOT / 'characters' / 'cosmonaut.py', ROOT / 'lib' / 'bodies.py', ROOT / 'lib' / 'rigspec.py',
                                ROOT / 'body_sheet.py'], ' '.join(sys.argv[sys.argv.index('--') + 1:]))[:10]
+    if args.pose:
+        clip, _, frame = args.pose.partition(':')
+        pose_pair('lod0', assets, nodes, clip, int(frame or 0), out, args.look, cam, lights, look)
+        print('BODY_SHEET_OK', short)
+        return
     wanted = {}
-    for item in args.sheets.split(','):
+    for item in (i for i in args.sheets.split(',') if i != 'none'):
         dist, band = item.split(':')
         wanted.setdefault(band, []).append(dist)
     for band, dists in wanted.items():
