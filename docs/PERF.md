@@ -36,13 +36,13 @@ milestone measures them.
 
 Printed by `npx vitest run apps/web/src/config/bundle.test.ts` (the "fits the size budget" test
 logs them). The runtime chunk is the one that holds `STANSWORLD_tint_mask`; its limit in
-`character-runtime/budget.ts` is the measured size plus a quarter (78 KB).
+`character-runtime/budget.ts` is 78 KiB (79,872 B), about 24 % above the measured size.
 
 | File                                                              | gzip    |
 | ----------------------------------------------------------------- | ------- |
-| entry (`index-*.js`)                                              | 20,710  |
-| scene (`render-*.js`, Three.js)                                   | 154,472 |
-| character runtime (`character-runtime-*.js`, loaders and Meshopt) | 63,865  |
+| entry (`index-*.js`)                                              | 20,709  |
+| scene (`render-*.js`, Three.js)                                   | 154,470 |
+| character runtime (`character-runtime-*.js`, loaders and Meshopt) | 64,603  |
 | `decoders/basis/basis_transcoder.js`                              | 15,169  |
 | `decoders/basis/basis_transcoder.wasm`                            | 247,619 |
 

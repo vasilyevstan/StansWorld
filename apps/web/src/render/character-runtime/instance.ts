@@ -207,9 +207,7 @@ export class CharacterInstance {
         () => this.mixer.stopAllAction(),
         () => this.mixer.uncacheRoot(this.root),
         () => this.teardown(),
-        () => {
-          for (const rig of this.rigs.values()) rig.skeleton.dispose();
-        },
+        ...[...this.rigs.values()].map((rig) => () => rig.skeleton.dispose()),
         () => this.root.removeFromParent(),
       ]);
     } catch (error) {

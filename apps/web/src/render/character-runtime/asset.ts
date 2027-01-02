@@ -25,6 +25,7 @@ interface Cached {
 export class Asset {
   holders = 0;
   private readonly merged = new Map<string, Cached>();
+  private disposed = false;
 
   constructor(
     readonly url: string,
@@ -68,8 +69,10 @@ export class Asset {
   }
 
   // Every geometry, material and the texture lease goes even when a dispose listener throws; the
-  // first error is rethrown.
+  // first error is rethrown. A repeated call, re-entrant or later, returns at once.
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     const geometries = new Set<BufferGeometry>();
     for (const entry of this.merged.values()) geometries.add(entry.geometry);
     this.merged.clear();
@@ -116,7 +119,12 @@ export async function loadAsset(url: string, deps: LoadDeps): Promise<Asset> {
     lease.commit(deps.renderer);
     return new Asset(url, plan, gltf.scene, gltf.animations, lease);
   } catch (error) {
-    lease.release();
+    // the load's own error is the one to report; a cleanup failure is dropped
+    try {
+      lease.release();
+    } catch {
+      // dropped
+    }
     throw error;
   }
 }
