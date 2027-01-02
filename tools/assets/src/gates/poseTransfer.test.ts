@@ -136,7 +136,7 @@ describe('gate 7: the bind-pose surface transfer', () => {
 
   describe('measureTransfer pools per pose and takes the worst pose', () => {
     /** lod0: one triangle on j00, which slides 0.5 m in z at t = 1; lod1: 100 vertices on the triangle, `still` of them on the static j02. */
-    const pack = (still: number): DecodedPack => {
+    const pack = (still: number, stillName = 'j02_still'): DecodedPack => {
       const rest = { rotation: [0, 0, 0, 1], scale: [1, 1, 1] } as const;
       const positions: number[] = [];
       const joints: number[] = [];
@@ -159,7 +159,7 @@ describe('gate 7: the bind-pose surface transfer', () => {
       return {
         nodes: [
           { name: 'j00_root', parent: -1, translation: [0, 0, 0], ...rest },
-          { name: 'j02_still', parent: -1, translation: [0, 0, 0], ...rest },
+          { name: stillName, parent: -1, translation: [0, 0, 0], ...rest },
           { name: 'body', parent: -1, translation: [0, 0, 0], ...rest },
         ],
         skins: [{ joints: [0, 1], inverseBind: Float64Array.from([...identity, ...identity]) }],
@@ -218,6 +218,21 @@ describe('gate 7: the bind-pose surface transfer', () => {
       expect(a.lod1.p99).toBeGreaterThan(400);
       const b = measureTransfer(pack(10), poses);
       expect(b.lod1.p95).toBeGreaterThan(400);
+    });
+    it('judges lod1 without its lid-weighted vertices (L60 b) and keeps the all-vertices measure (a) beside it', () => {
+      const m = measureTransfer(pack(10, 'j22_lid_up_l'), poses);
+      expect(m.lod1.vertices).toBe(90);
+      expect(m.lod1.p95).toBeLessThan(1);
+      expect(m.lod1.p99).toBeLessThan(1);
+      expect(m.lod1All.vertices).toBe(100);
+      expect(m.lod1All.p95).toBeGreaterThan(400);
+      expect(m.lod2.vertices).toBe(100);
+      expect(m.lod2.p95).toBeGreaterThan(400);
+    });
+    it('does not exclude a vertex that merely rides a non-lid joint', () => {
+      const m = measureTransfer(pack(10, 'j05_head'), poses);
+      expect(m.lod1.vertices).toBe(100);
+      expect(m.lod1.p95).toBeGreaterThan(400);
     });
   });
 

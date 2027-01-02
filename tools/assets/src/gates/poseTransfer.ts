@@ -1,5 +1,6 @@
 import type { DecodedPack } from '../decodedPack';
 import { evaluatePose } from '../poseEvaluator';
+import { lod1LidVertices } from './poseGuard';
 import { percentile } from './poseMeasure';
 
 /** Gate 7 limits (ruling GA7), mm: the p95 and p99 of the band's surface error; the maximum is never gated. */
@@ -243,7 +244,10 @@ export interface BandTransfer {
 }
 
 export interface TransferMeasure {
+  /** Judged (L60 b): every lod1 vertex except the lid-weighted ones, which turn by design and hide inside the head. */
   lod1: BandTransfer;
+  /** Printed beside it (L60 a): every lod1 vertex. */
+  lod1All: BandTransfer;
   lod2: BandTransfer;
   /** Band meshes that have no lod0 mesh of the same base: a finding, never a skip. */
   missing: string[];
@@ -273,9 +277,16 @@ export function measureTransfer(pack: DecodedPack, poses = TRANSFER_POSES): Tran
     return indexOf.get(base);
   };
   const missing: string[] = [];
-  const result = {} as Record<'lod1' | 'lod2', BandTransfer>;
+  const lids = lod1LidVertices(pack);
+  const summary = (errors: number[][]): BandTransfer => ({
+    vertices: errors[0]?.length ?? 0,
+    p95: Math.max(...errors.map((e) => percentile(e, 0.95))),
+    p99: Math.max(...errors.map((e) => percentile(e, 0.99))),
+  });
+  const bands = {} as Record<'lod1' | 'lod2', { kept: BandTransfer; all: BandTransfer }>;
   for (const band of ['lod1', 'lod2'] as const) {
-    const errors: number[][] = poses.map(() => []);
+    const all: number[][] = poses.map(() => []);
+    const kept: number[][] = poses.map(() => []);
     for (let m = 0; m < pack.meshes.length; m++) {
       const name = pack.meshes[m].name;
       if (!name.endsWith(`_${band}`)) continue;
@@ -286,20 +297,20 @@ export function measureTransfer(pack: DecodedPack, poses = TRANSFER_POSES): Tran
       }
       bind[m].positions.forEach((points, prim) => {
         const coordinates = transferCoordinates(index, points);
+        const lid = band === 'lod1' ? lids.get(name)?.[prim] : undefined;
         posed.forEach((pose, k) => {
           const twin = pose[at(`${baseOf(name)}_lod0`)].positions;
-          errors[k].push(...transferErrors(index, coordinates, twin, pose[m].positions[prim]));
+          const errors = transferErrors(index, coordinates, twin, pose[m].positions[prim]);
+          errors.forEach((error, v) => {
+            all[k].push(error);
+            if (!lid?.has(v)) kept[k].push(error);
+          });
         });
       });
     }
-    const vertices = errors[0]?.length ?? 0;
-    result[band] = {
-      vertices,
-      p95: Math.max(...errors.map((e) => percentile(e, 0.95))),
-      p99: Math.max(...errors.map((e) => percentile(e, 0.99))),
-    };
+    bands[band] = { kept: summary(kept), all: summary(all) };
   }
-  return { ...result, missing };
+  return { lod1: bands.lod1.kept, lod1All: bands.lod1.all, lod2: bands.lod2.kept, missing };
 }
 
 export function judgeTransfer(

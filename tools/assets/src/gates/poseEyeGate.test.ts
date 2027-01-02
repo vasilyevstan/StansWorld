@@ -21,7 +21,7 @@ function shipped(): EyeCurves {
 describe('gate 6 judge (L62)', () => {
   it('pins the limits', () => {
     expect(EYE_LIMITS).toEqual({
-      closed: 0.089,
+      closed: 0.079,
       blinkBelow: 0.99,
       blinkMin: 3,
       blinkMax: 15,
@@ -37,22 +37,22 @@ describe('gate 6 judge (L62)', () => {
 
   describe('C1 closed', () => {
     it.each([
-      ['a sleep frame in the middle', (c: EyeCurves) => (c.sleep[77] = 0.0891)],
-      ['the first sleep frame', (c: EyeCurves) => (c.sleep[0] = 0.0891)],
-      ['the last sleep frame', (c: EyeCurves) => (c.sleep[150] = 0.0891)],
-      ['the last lie_down frame', (c: EyeCurves) => (c.lie_down[45] = 0.0891)],
-      ['the first get_up frame', (c: EyeCurves) => (c.get_up[0] = 0.0891)],
-    ])('fails %s above 8.9 %%', (_, edit) => {
+      ['a sleep frame in the middle', (c: EyeCurves) => (c.sleep[77] = 0.0791)],
+      ['the first sleep frame', (c: EyeCurves) => (c.sleep[0] = 0.0791)],
+      ['the last sleep frame', (c: EyeCurves) => (c.sleep[150] = 0.0791)],
+      ['the last lie_down frame', (c: EyeCurves) => (c.lie_down[45] = 0.0791)],
+      ['the first get_up frame', (c: EyeCurves) => (c.get_up[0] = 0.0791)],
+    ])('fails %s above 7.9 %%', (_, edit) => {
       const c = shipped();
       edit(c);
       expect(judgeEyeCurves(c).join('\n')).toContain('closed');
     });
 
-    it('passes exactly 8.9 % and does not judge the open frames of lie_down and get_up', () => {
+    it('passes exactly 7.9 % and does not judge the open frames of lie_down and get_up', () => {
       const c = shipped();
-      c.sleep[10] = 0.089;
-      c.lie_down[45] = 0.089;
-      c.get_up[0] = 0.089;
+      c.sleep[10] = 0.079;
+      c.lie_down = c.lie_down.map((v) => Math.max(v, 0.079));
+      c.get_up = [...c.lie_down].reverse();
       expect(judgeEyeCurves(c)).toEqual([]);
     });
 
