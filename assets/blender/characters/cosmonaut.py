@@ -9,6 +9,7 @@ whole call lines or trailing loop iterations, never middle ones.
 """
 
 import json
+import copy
 import math
 import sys
 from pathlib import Path
@@ -1570,13 +1571,16 @@ def lock_report(bands=('lod0',)):
         assert lg.check(band, []), 'an empty judged set passes the lock gate'
 
 
-def face_gate_report(assets, bands=ALL_BANDS):
-    """Face gate on the painted atlas through each band's own head UVs; the round-3 painting must fail it."""
+def face_gate_report(assets, bands=ALL_BANDS, controls=True):
+    """Face gate on the exported atlas PNG through each band's own head UVs; the round-3 painting must fail it.
+
+    The control runs this same function (same read line) on an assets copy whose atlas path is a PNG holding the
+    round-3 painting, with the in-memory snapshot left intact: it changes only the path."""
     from lib import face_gate as fg
-    fg.negative_controls()
+    from lib import png
+    if controls:
+        fg.negative_controls()
     layout, size = assets.layout, atlas.PAGES['atlas']
-    legacy = assets.faces['pre'].copy()
-    face_features(legacy, layout, build_parts('lodH', ['body']), legacy=True)
     hair, lip = (atlas.rgb(atlas.CLASSES[k][0]) for k in ('hair', 'lip'))
     rigs = {}
     for band in bands:
@@ -1592,28 +1596,34 @@ def face_gate_report(assets, bands=ALL_BANDS):
                 px = [layout.map_uv(f'body|{label}', uv[i]) for i in (0, k, k + 1)]
                 uvs.append([(u * size, (1.0 - v) * size) for u, v in px])
         rigs[band] = (np.array(tris), np.array(uvs))
-    def judge(painting):
-        out = {}
-        for band in bands:
-            m = fg.measure(fg.render(painting, *rigs[band]), hair, lip, None)
-            out[band] = (m, fg.check(band, m, band in ('lod1', 'lod2')))
-        return out
 
-    from lib import png
     exported = png.read_png(assets.paths['atlas']['baseColor'])
     assert exported.shape[:2] == (size, size), exported.shape
-    for band, (m, fails) in judge(exported).items():
+    for band in bands:
+        m = fg.measure(fg.render(exported, *rigs[band]), hair, lip, None)
         need_nose = band in ('lod1', 'lod2')
+        fails = fg.check(band, m, need_nose)
         print('FACE_GATE', fg.summary(band, m), 'PASS' if not fails else 'FAIL ' + '; '.join(fails))
         fg.enforce(band, m, need_nose)
-    # liar probe: the round-3 painting written into a PNG while the in-memory snapshot is intact; the gate reads the PNG
-    probe = Path(assets.paths['atlas']['baseColor']).with_name('face_gate_liar_probe.png')
+    if not controls:
+        return
+    legacy = assets.faces['pre'].copy()
+    face_features(legacy, layout, build_parts('lodH', ['body']), legacy=True)
+    real = Path(assets.paths['atlas']['baseColor'])
+    probe = real.with_name('face_gate_liar_probe.png')
+    liar = copy.copy(assets)
+    liar.paths = {**assets.paths, 'atlas': {**assets.paths['atlas'], 'baseColor': probe}}
     try:
         png.write_png(probe, np.clip(legacy + 0.5, 0, 255).astype(np.uint8))
-        for band, (m, bad) in judge(png.read_png(probe)).items():
-            if band in ('lod1', 'lod2'):
-                print('FACE_GATE_CONTROL round3 png', fg.summary(band, m), 'FAILS' if bad else 'PASSES')
-                assert bad, f'face gate control (round-3 painting in the exported PNG) passed at {band}'
+        for band in ('lod1', 'lod2'):
+            try:
+                face_gate_report(liar, (band,), controls=False)
+            except AssertionError as err:
+                text = str(err)
+                print('FACE_GATE_CONTROL round3 png', band, 'FAILS', text[:300])
+                assert 'brow' in text, f'face gate control failed at {band} but not on the brows: {text}'
+            else:
+                raise AssertionError(f'face gate control (round-3 painting in the exported PNG) passed at {band}')
     finally:
         probe.unlink(missing_ok=True)
 
