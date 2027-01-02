@@ -32,6 +32,8 @@ export interface Target {
   verifiesPoseFixture?: boolean;
   /** `assets:verify` also compares the pack it just built with Blender's own depsgraph result (E2a and E2b). */
   verifiesPoseOracle?: boolean;
+  /** `assets:verify` also judges the runtime band's pose, rim, free arc, facing and visibility on the pack it just built (G6). */
+  verifiesBand?: boolean;
   /** The build compares the optimised clips with the exported intermediate (gate 5). */
   checksClipFidelity?: boolean;
   checks: Omit<PackChecks, 'rig'>;
@@ -140,6 +142,7 @@ export const TARGETS: Record<string, Target> = {
     quantiseTexcoord: 14,
     verifiesPoseFixture: true,
     verifiesPoseOracle: true,
+    verifiesBand: true,
     checksClipFidelity: true,
     checks: {
       parts: {

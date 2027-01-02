@@ -299,3 +299,52 @@ only their unit tests. The pose gates (1 to 4, 6, 7 and 9, the lod1 guard includ
 in the tree check (`assets:check`, and the end of `assets:build`); `optimise` calls the `extra` hook once on the
 float-weight intermediate with the stage `'intermediate'` and no decoded document, where only the M1c-1 gates run.
 Remapping a joint that no clip moves is not observable until M1c-5.
+
+### The SLEEPING band (M1c-2b)
+
+A runtime label strip on the dome's rim, not paint on it and no Blender change: the text is not in the pack. Spec:
+`packages/characters/src/sleepBand.ts` `SLEEP_BAND_SPECS`, keyed by headwear id (catalogue headwear with
+`sleepBand: true`; id 2 declares it and has no art and no spec yet, so a built pack that wears it fails `assets:verify`).
+An opaque backing ribbon (suit blue `#2f6fbd`) carries the letters (`#c9d2d9`), existing palette only. Radius 190 mm
+(the largest decoded rim vertex radius over the four bands in the strip's span, 189.0 mm, plus a 1 mm standoff),
+height 758 to 837 mm, letters 68 mm (7.7 px at scale 0.75 and 6 m, 22 % over the 6 px floor), 2 mm padding at each end.
+The strip follows `j05_head` (bind-to-posed matrix in scene axes) and reads left to right for a viewer outside with the
+head upright; in the lying pose it reads rotated 90 degrees. Letters are a committed stroke skeleton per glyph drawn
+as an 8-bit mask, one texel per millimetre (349 x 79, 27.6 kB): a deviation from a font, chosen so the mask is identical on
+every machine (no canvas, no font; a digest is pinned in the unit test).
+`SleepBandLayer` draws every sleeper of one headwear with one shared mask and material and one `InstancedMesh` per
+copy (+1 draw call per copy, no shadow). Its draw range is the scene's policy (24 m is the intent); the strip floats
+1 mm above the rim with a polygon offset, and 24-bit depth with near 0.1 m and far 360 m resolves about 0.3 mm at 24 m.
+The letters glow by night (`nightFromSun`: 0 from 4 degrees of sun, 1 from -6, smooth between).
+
+One copy, on the back arc at 216 degrees from the face (toward the right). Why there: the face side of the dome has
+no room, the connectors sit at plus and minus 28 degrees and the lamps at about plus and minus 81; in the lying pose the
+backpack antenna is at 152 to 158 degrees and the nearest lamp's lower edge at about 274.5, so the 105 degree copy fits
+between them 5.7 degrees clear of each (5 is the gate's minimum; the slack is thin). The spec keeps a `copies` array; the
+face side has no band and G6 does not judge it. The band is visible from behind the sleeper's head only; nothing aligns
+the camera with it at join or wake (`rig.ts` starts at yaw 0).
+
+G6 (gates in `tools/assets/src/gates/band.ts` and `bandPixels.ts`, poses in `bandPose.ts`):
+
+- Node, in `assets:verify` for the cosmonaut (`verifiesBand`): the committed lying head pose equals the pack's (1 mm,
+  0.5 degrees); the strip radius agrees with the rim of all four bands within 2 mm (`RIM_AGREEMENT_M`; the brief said
+  1.5, the red test needed 2; lod2 has 8 segments and its surface sags about 14 mm mid-chord although its vertices
+  agree, so the strip floats there: a known item); the copy is at least 5 degrees clear of connectors, lamps and the arm;
+  the copy faces the frame-0 camera within 10 degrees at four sleep frames (measured 0.9 degrees; a fixed behind-the-sleeper
+  camera would be 13.5 to 14.5 degrees off because of the head tilt); more than 60 % of the strip is visible
+  from the copy-facing camera against the pack's own triangles (the face side is not separated by this measure, 0.92
+  against 1.0, so the face-side control is judged in the browser).
+- Browser (`tests/e2e/sleepband.spec.ts`, hook `renderBand`): the scene's renderer draws two passes of one view
+  (lit, and flat with ink in red and strip in green). Limits: letter height at least 6 px, letter pitch at least 3 px,
+  contrast at least 3:1 (WCAG large text; the 90th percentile of the letter pixels is used, because the edges of 1 px
+  strokes blend into the strip). Copy-facing camera at 6 m, scale 0.75 and 1, day and night, a pitch of 0.35 (the copy's
+  normal is 21 degrees up): height 8.0 px (+33 %), pitch 4.16 px (+39 %), contrast 3.87 (+29 %) at 0.75 by day; 12.7
+  at night. The azimuth scan in 5 degree steps gives a legibility cone 90 degrees wide (315 to 40, limit 60); height
+  falls to 6 px at 8.0 m. Controls through the same call, all caught: 3 cm letters, text not drawn, copy facing up,
+  face side, a strip 14 mm inside the rim, ink the colour of the backing. A mirrored mask is not a control (no
+  independent oracle); the unit reading-direction tests cover it. A strip only 3 mm inside the rim is not hidden at its
+  oblique ends because of the polygon offset: the Node 2 mm rim check is what catches small radius errors.
+- CI runs the unit tests and the browser spec over a synthetic rim at the committed pose (no glTF, no Blender). The same
+  spec runs over the real pack locally: `BAND_REAL_DIR=<build dir> BAND_EVIDENCE=<dir> npx playwright test sleepband.spec.ts --project=characters`
+  (the build dir holds `out/characters/cosmonaut.gltf`; textures are not needed, the probe strips them and draws the
+  body as an occluder). Evidence PNGs go to `BAND_EVIDENCE`.

@@ -67,12 +67,12 @@ export default defineConfig({
   projects: [
     {
       name: 'app',
-      testIgnore: '**/characters.spec.ts',
+      testIgnore: ['**/characters.spec.ts', '**/sleepband.spec.ts'],
       use: { ...browserUse, baseURL: `http://127.0.0.1:${webPort}` },
     },
     {
       name: 'characters',
-      testMatch: '**/characters.spec.ts',
+      testMatch: ['**/characters.spec.ts', '**/sleepband.spec.ts'],
       use: { ...browserUse, baseURL: `http://127.0.0.1:${charactersWebPort}` },
     },
   ],

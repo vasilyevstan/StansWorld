@@ -1,4 +1,6 @@
+import type { WebGLRenderer } from 'three';
 import { toScene } from '../space';
+import type { BandRender, BandRenderRequest } from './bandProbe';
 import type { CharacterInstance } from './instance';
 import type { Band } from './plan';
 import type { CharacterRuntime, RuntimeStats } from './index';
@@ -25,6 +27,7 @@ export interface RegionProbe {
   captureRegion(x: number, y: number, w: number, h: number): void;
   diffRegion(): number;
   sphereInFrustum(x: number, y: number, z: number, radius: number): boolean;
+  renderer?(): WebGLRenderer;
 }
 
 // The hooks the end-to-end tests drive the runtime with. Development and test builds only: the
@@ -48,6 +51,7 @@ export interface CharacterHooks {
   bindSphereOf(
     id: number,
   ): Promise<{ x: number; y: number; z: number; radius: number; inFrustum: boolean }>;
+  renderBand(request: BandRenderRequest): Promise<BandRender>;
 }
 
 export function createHooks(runtime: CharacterRuntime, probe: RegionProbe): CharacterHooks {
@@ -112,6 +116,12 @@ export function createHooks(runtime: CharacterRuntime, probe: RegionProbe): Char
     },
     async diffRegion() {
       return probe.diffRegion();
+    },
+    async renderBand(request) {
+      const renderer = probe.renderer?.();
+      if (!renderer) throw new CharacterRuntimeError('unknown-part', 'the scene lends no renderer');
+      const { renderBand } = await import('./bandProbe');
+      return renderBand(renderer, request);
     },
     async bindSphereOf(id) {
       const s = get(id).cullingSphere();

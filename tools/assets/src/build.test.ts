@@ -22,6 +22,7 @@ import { type MapSlot, MaterialsError } from './materials';
 import { snapshot } from './packTesting';
 import { verifyPoseFixture } from './poseFixtureVerify';
 import { verifyPoseOracle } from './poseOracleVerify';
+import { verifyBand } from './bandVerify';
 import { testContract } from './rigTesting';
 import { type BuildEnvironment, PreflightError } from './scratch';
 import { MAPS, exportedDocument, png, stage } from './stageTesting';
@@ -83,6 +84,8 @@ vi.mock('./verify', async (importOriginal) => {
 vi.mock('./poseFixtureVerify', () => ({ verifyPoseFixture: vi.fn(async () => []) }));
 // The same for the E2 oracle: Blender runs its own script on the pack the verify build just made.
 vi.mock('./poseOracleVerify', () => ({ verifyPoseOracle: vi.fn(async () => []) }));
+// And the band gates: they read the pack the verify build just made; only the wiring is tested here.
+vi.mock('./bandVerify', () => ({ verifyBand: vi.fn(async () => []) }));
 
 // Gate 5 is the real function, wrapped so that a test can see its arguments and make it report.
 vi.mock('./gates/poseFidelity', async (importOriginal) => {
@@ -164,6 +167,7 @@ beforeEach(async () => {
   vi.mocked(undetectedMutations).mockClear();
   vi.mocked(verifyPoseFixture).mockClear();
   vi.mocked(verifyPoseOracle).mockClear();
+  vi.mocked(verifyBand).mockClear();
   vi.mocked(checkPipelineFidelity).mockClear();
 });
 
@@ -476,6 +480,20 @@ describe('verifyTarget', () => {
     const [, packFile] = vi.mocked(verifyPoseOracle).mock.calls[0];
     expect(packFile).toMatch(/tree[\\/]characters[\\/]fixture\.gltf$/);
     expect(findings).toEqual(['E2a: the evaluator differs from Blender']);
+  });
+
+  it('runs the band gates on the first build for a target that asks for it, and fails on a finding', async () => {
+    expect(await verifyTarget(target, environment())).toEqual([]);
+    expect(verifyBand).not.toHaveBeenCalled();
+
+    vi.mocked(verifyBand).mockResolvedValueOnce(['G6: the band floats']);
+    const findings = await verifyTarget({ ...target, verifiesBand: true }, environment());
+
+    expect(verifyBand).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(verifyBand).mock.calls[0][0]).toMatch(
+      /tree[\\/]characters[\\/]fixture\.gltf$/,
+    );
+    expect(findings).toEqual(['G6: the band floats']);
   });
 
   it('reports two builds of the same sources that differ, and keeps both run folders', async () => {

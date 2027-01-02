@@ -13,6 +13,7 @@ import type { Manifest } from './manifest';
 import { optimise } from './optimise';
 import { checkPipelineFidelity } from './gates/poseFidelity';
 import { repoRoot, runtimeAssetsDir } from './paths';
+import { verifyBand } from './bandVerify';
 import { verifyPoseFixture } from './poseFixtureVerify';
 import { verifyPoseOracle } from './poseOracleVerify';
 import { assembleTree, promoteTree } from './release';
@@ -153,6 +154,9 @@ export async function verifyTarget(
     findings.push(
       ...(await verifyPoseOracle(environment, path.join(first.tree, `${target.pack}.gltf`))),
     );
+  }
+  if (target.verifiesBand && first.findings.length === 0) {
+    findings.push(...(await verifyBand(path.join(first.tree, `${target.pack}.gltf`))));
   }
   try {
     if (first.manifest && second.manifest) {

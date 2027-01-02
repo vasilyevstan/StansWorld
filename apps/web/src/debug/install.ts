@@ -39,6 +39,7 @@ const CHARACTER_HOOKS = [
   'captureRegion',
   'diffRegion',
   'bindSphereOf',
+  'renderBand',
 ] as const;
 
 function characterHooks(app: App): CharacterHooks {
