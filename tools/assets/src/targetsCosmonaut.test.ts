@@ -201,6 +201,31 @@ describe('the cosmonaut target wires its own gates', () => {
       expect(gate(2, clipDocument())).toEqual([]);
     });
 
+    it('gate 7: a lod1 body that is not skinned like its lod0', () => {
+      const doc = clipDocument();
+      const body = doc
+        .getRoot()
+        .listMeshes()
+        .find((m) => m.getName() === 'plate_lod1')!;
+      const primitive = body.listPrimitives()[0];
+      const joints = primitive.getAttribute('JOINTS_0')!;
+      const weights = primitive.getAttribute('WEIGHTS_0')!;
+      joints.setArray(new Uint16Array(joints.getArray()!.length));
+      weights.setArray(Float32Array.from(weights.getArray()!, (_, i) => (i % 4 === 0 ? 1 : 0)));
+      expect(gate(7, doc).join('\n')).toContain('lod1 p95');
+      expect(gate(7, clipDocument())).toEqual([]);
+    });
+
+    it('gate 7: a lod2 mesh with no lod0 twin is a finding', () => {
+      const doc = clipDocument();
+      const node = doc
+        .getRoot()
+        .listNodes()
+        .find((n) => n.getName() === 'plate_lod2')!;
+      node.setName('hat_lod2');
+      expect(gate(7, doc).join('\n')).toContain('hat_lod2');
+    });
+
     it('gate 3: a sleeper that breathes as deep as the idle', () => {
       const doc = clipDocument();
       edit(doc, 'sleep', 'j02_spine1', 'rotation', (v) => {

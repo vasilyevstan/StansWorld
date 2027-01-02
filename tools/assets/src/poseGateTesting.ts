@@ -109,6 +109,20 @@ export function poseGateDocument(): Document {
   };
   addMesh('body_lod0', body, 'OPAQUE');
   addMesh('dome_lod0', dome, 'BLEND');
+  // A small skinned plate with a lod1 and a lod2 twin for gate 7; the torso's triangles are too large to index cheaply.
+  const plate: Vertex[] = [
+    [0.1, 0.8, 0],
+    [0.15, 0.8, 0],
+    [0.1, 0.85, 0.02],
+    [0.15, 0.85, 0.02],
+    [0.1, 0.9, 0],
+    [0.15, 0.9, 0],
+  ].map((at) => ({
+    at: at as [number, number, number],
+    joints: ['j05_head', 'j00_root'],
+    weights: [1, 0],
+  }));
+  for (const band of ['lod0', 'lod1', 'lod2']) addMesh(`plate_${band}`, plate, 'OPAQUE');
 
   // Height of the pelvis that puts the lowest vertex of the rolled body on the floor.
   const floorHeight = (roll: number): number => {

@@ -1,0 +1,165 @@
+import { describe, expect, it } from 'vitest';
+import {
+  SurfaceIndex,
+  TRANSFER_LIMITS,
+  judgeTransfer,
+  transferCoordinates,
+  transferErrors,
+} from './poseTransfer';
+
+const soup = (triangles: number[][][]) => {
+  const positions = Float32Array.from(triangles.flat(2));
+  const indices = Uint32Array.from(triangles.flatMap((_, t) => [t * 3, t * 3 + 1, t * 3 + 2]));
+  return { positions, indices };
+};
+const points = (...p: number[][]) => Float32Array.from(p.flat());
+
+/** Two triangles of the plane z = 0 over the unit square, in metres. */
+const square = () =>
+  soup([
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+    ],
+    [
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ],
+  ]);
+
+const bruteNearest = (s: ReturnType<typeof square>, p: number[]): number => {
+  let best = Number.POSITIVE_INFINITY;
+  for (let t = 0; t < s.indices.length; t += 3) {
+    const index = new SurfaceIndex(
+      [s.positions],
+      [new Uint32Array(s.indices.subarray(t, t + 3))],
+      1,
+    );
+    const c = transferCoordinates(index, points(p))[0];
+    best = Math.min(best, c.nearest);
+  }
+  return best;
+};
+
+describe('gate 7: the bind-pose surface transfer', () => {
+  it('writes a point over the surface as (u, v, d) and gives it back on the same triangle', () => {
+    const s = square();
+    const index = new SurfaceIndex([s.positions], [s.indices]);
+    const [c] = transferCoordinates(index, points([0.25, 0.5, 0.004]));
+    expect(c.u).toBeCloseTo(0.25, 6);
+    expect(c.v).toBeCloseTo(0.5, 6);
+    expect(c.distance).toBeCloseTo(0.004, 6);
+    expect(transferErrors(index, [c], [s.positions], points([0.25, 0.5, 0.004]))[0]).toBeLessThan(
+      1e-7,
+    );
+  });
+
+  it('keeps the sign of the side of the surface a point is on', () => {
+    const s = square();
+    const index = new SurfaceIndex([s.positions], [s.indices]);
+    const [above, below] = transferCoordinates(index, points([0.2, 0.2, 0.01], [0.2, 0.2, -0.01]));
+    expect(above.distance).toBeCloseTo(0.01, 6);
+    expect(below.distance).toBeCloseTo(-0.01, 6);
+  });
+
+  it('does not clamp u and v: a point off the edge is carried as an extrapolation of its nearest triangle', () => {
+    const s = square();
+    const index = new SurfaceIndex([s.positions], [s.indices]);
+    const p = points([-0.1, 0.3, 0.002]);
+    const [c] = transferCoordinates(index, p);
+    expect(c.u).toBeCloseTo(-0.1, 6);
+    expect(c.v).toBeCloseTo(0.3, 6);
+    expect(transferErrors(index, [c], [s.positions], p)[0]).toBeLessThan(1e-7);
+  });
+
+  it('carries the point with a posed triangle and reports the distance to the posed band vertex in mm', () => {
+    const s = square();
+    const index = new SurfaceIndex([s.positions], [s.indices]);
+    const p = points([0.25, 0.5, 0.004]);
+    const [c] = transferCoordinates(index, p);
+    const moved = Float32Array.from(s.positions, (v, i) => (i % 3 === 0 ? v + 0.1 : v));
+    // the surface moved 100 mm in x; a band vertex that stayed put is 100 mm off, one that moved with it is not
+    expect(transferErrors(index, [c], [moved], p)[0]).toBeCloseTo(100, 3);
+    expect(transferErrors(index, [c], [moved], points([0.35, 0.5, 0.004]))[0]).toBeLessThan(1e-4);
+    // a vertex 3 mm above where it should be
+    expect(transferErrors(index, [c], [moved], points([0.35, 0.5, 0.007]))[0]).toBeCloseTo(3, 3);
+  });
+
+  it('follows a turn of the triangle, the normal included', () => {
+    const s = square();
+    const index = new SurfaceIndex([s.positions], [s.indices]);
+    const [c] = transferCoordinates(index, points([0.25, 0.5, 0.01]));
+    // turn the whole surface a quarter about the y axis: (x, y, z) -> (z, y, -x)
+    const turned = Float32Array.from(s.positions, (_, i) => {
+      const k = i - (i % 3);
+      const p = s.positions;
+      return [p[k + 2], p[k + 1], -p[k]][i % 3];
+    });
+    expect(transferErrors(index, [c], [turned], points([0.01, 0.5, -0.25]))[0]).toBeLessThan(1e-4);
+  });
+
+  it('takes the nearest triangle over every primitive, edges and corners included, like a brute search', () => {
+    const triangles: number[][][] = [];
+    let seed = 7;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    for (let t = 0; t < 120; t++) {
+      const at = [rnd() * 0.4, rnd() * 0.4, rnd() * 0.4];
+      triangles.push([0, 1, 2].map(() => at.map((v) => v + (rnd() - 0.5) * 0.05)));
+    }
+    const s = soup(triangles);
+    const index = new SurfaceIndex([s.positions], [s.indices], 0.01);
+    for (let k = 0; k < 60; k++) {
+      const p = [rnd() * 0.5 - 0.05, rnd() * 0.5 - 0.05, rnd() * 0.5 - 0.05];
+      const [c] = transferCoordinates(index, points(p));
+      const whole = { positions: s.positions, indices: s.indices };
+      expect(c.nearest).toBeCloseTo(bruteNearest(whole as ReturnType<typeof square>, p), 6);
+    }
+  });
+
+  it('skips degenerate triangles and refuses a surface with none left', () => {
+    const flat = soup([
+      [
+        [0, 0, 0],
+        [1, 0, 0],
+        [2, 0, 0],
+      ],
+    ]);
+    expect(() => new SurfaceIndex([flat.positions], [flat.indices])).toThrow(/no triangle/);
+  });
+
+  describe('the limits (GA7): lod1 p95 7.6 mm, lod2 p95 6.6 mm, p99 20 mm for both', () => {
+    const measure = (p95: number, p99: number) => ({ p95, p99, vertices: 100 });
+    it('pins each limit at its boundary', () => {
+      expect(TRANSFER_LIMITS).toEqual({ lod1: { p95: 7.6, p99: 20 }, lod2: { p95: 6.6, p99: 20 } });
+      expect(judgeTransfer({ lod1: measure(7.6, 20), lod2: measure(6.6, 20) }, [])).toEqual([]);
+      expect(judgeTransfer({ lod1: measure(7.61, 1), lod2: measure(1, 1) }, [])[0]).toContain(
+        'lod1 p95',
+      );
+      expect(judgeTransfer({ lod1: measure(1, 20.01), lod2: measure(1, 1) }, [])[0]).toContain(
+        'lod1 p99',
+      );
+      expect(judgeTransfer({ lod1: measure(1, 1), lod2: measure(6.61, 1) }, [])[0]).toContain(
+        'lod2 p95',
+      );
+      expect(judgeTransfer({ lod1: measure(1, 1), lod2: measure(1, 20.01) }, [])[0]).toContain(
+        'lod2 p99',
+      );
+      expect(judgeTransfer({ lod1: measure(Number.NaN, 1), lod2: measure(1, 1) }, [])).toHaveLength(
+        1,
+      );
+    });
+    it('reports a band mesh without a lod0 twin and a band with no vertices', () => {
+      expect(
+        judgeTransfer({ lod1: measure(1, 1), lod2: measure(1, 1) }, ['hat_lod1'])[0],
+      ).toContain('hat_lod1');
+      expect(
+        judgeTransfer({ lod1: { p95: 0, p99: 0, vertices: 0 }, lod2: measure(1, 1) }, [])[0],
+      ).toContain('no vertices');
+    });
+  });
+});

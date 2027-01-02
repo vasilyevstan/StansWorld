@@ -2,6 +2,7 @@ import type { Document } from '@gltf-transform/core';
 import { readDecodedPack } from '../decodedPack';
 import { NEEDS_DECODED_PACK, checkClipStructure } from './clips';
 import { checkPoseMotion, hasAllClips } from './poseMotion';
+import { checkSurfaceTransfer } from './poseTransfer';
 
 /**
  * Every gate of the sleep slice that judges the decoded pack, for the target's `extra` hook. A
@@ -13,5 +14,5 @@ export function checkPoseGates(decoded: Document | undefined): string[] {
   const pack = readDecodedPack(decoded);
   const structure = checkClipStructure(pack);
   if (structure.length > 0 || !hasAllClips(pack)) return structure;
-  return checkPoseMotion(pack);
+  return [...checkPoseMotion(pack), ...checkSurfaceTransfer(pack)];
 }
