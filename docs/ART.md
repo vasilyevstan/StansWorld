@@ -36,9 +36,10 @@ environment or starts anything.
 - `npm run assets:build -- <target> [--no-promote] [--keep]` (Blender, `ktx`, scratch folder)
   builds a target, runs every gate and promotes to `apps/web/public/assets` only when all of them
   pass. A target whose `promote` flag is off, like the fixture, is built and checked only. `--keep`
-  leaves the run folder in place; a failed build always does. The cosmonaut's pose gates (1 to 7
-  and 9, the lod1 lid guard included) run only on the decoded optimised pack, in the tree check
-  (`assets:check`, and the end of `assets:build`); the optimise step calls the target's `extra`
+  leaves the run folder in place; a failed build always does. The cosmonaut's pose gates (1 to 4,
+  6, 7 and 9, the lod1 lid guard included) run only on the decoded optimised pack, in the tree
+  check (`assets:check`, and the end of `assets:build`); gate 5 (clip fidelity) runs in the build
+  right after `optimise`, against the exported intermediate, not in the tree check; the optimise step calls the target's `extra`
   hook once on the float-weight intermediate with the stage `'intermediate'` and no decoded
   document, where only the M1c-1 gates run.
 - `npm run assets:check` (Node only) runs the runtime gates on the committed folder. `npm run check`
