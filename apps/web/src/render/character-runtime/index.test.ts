@@ -343,7 +343,13 @@ describe('CharacterRuntime.dispose', () => {
     await first;
     const second = runtime.spawn('b', {} as never);
     await tick();
-    mocks.loads[1].finish(pack('b'));
+    mocks.loads[1].finish({
+      ...pack('b'),
+      dispose: () => {
+        mocks.log.push('asset b');
+        throw new Error('second failure');
+      },
+    });
     await second;
     const done = runtime.dispose();
     const message = await done.then(

@@ -89,6 +89,8 @@ export class CharacterRuntime {
           renderer: this.options.renderer,
           pool: this.pool,
           ktx2: this.ktx2,
+        }).catch((error: unknown) => {
+          throw this.closed ? this.disposedError() : error;
         });
         this.assets.set(pack, found);
       }
@@ -111,9 +113,15 @@ export class CharacterRuntime {
     try {
       const instance = new CharacterInstance(asset, options, (i) => this.release(asset, i));
       this.options.parent.add(instance.root);
+      // A listener on the parent may have closed the runtime: the instance is given back.
+      if (this.closed) {
+        await instance.dispose();
+        throw this.disposedError();
+      }
       this.instances.add(instance);
       return instance;
     } catch (error) {
+      if (error instanceof CharacterRuntimeError && error.code === 'disposed') throw error;
       await this.release(asset);
       throw error;
     }
@@ -152,12 +160,22 @@ export class CharacterRuntime {
     return this.disposal;
   }
 
+  // Every step runs even when one throws; the first error is the rejection.
   private async finishDisposal(): Promise<void> {
+    const errors: unknown[] = [];
+    const step = async (work: () => unknown) => {
+      try {
+        await work();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
     await Promise.allSettled([...this.inFlight]);
-    for (const instance of [...this.instances]) await instance.dispose();
-    await this.serial.run(() => undefined);
-    this.pool.dispose();
-    this.ktx2.dispose();
+    for (const instance of [...this.instances]) await step(() => instance.dispose());
+    await step(() => this.serial.run(() => undefined));
+    await step(() => this.pool.dispose());
+    await step(() => this.ktx2.dispose());
+    if (errors.length > 0) throw errors[0];
   }
 
   private release(asset: Asset, instance?: CharacterInstance): Promise<void> {
