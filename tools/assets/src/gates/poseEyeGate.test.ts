@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { EYE_LIMITS, judgeEyeCurves, type EyeCurves } from './poseEyeGate';
+import { readDecodedPack } from '../decodedPack';
+import { poseGateDocument } from '../poseGateTesting';
+import { EYE_LIMITS, judgeEyeCurves, measureEyeCurves, type EyeCurves } from './poseEyeGate';
 
 const flat = (n: number, v: number): number[] => Array.from({ length: n }, () => v);
 
@@ -193,5 +195,23 @@ describe('gate 6 judge (L62)', () => {
     const c = shipped();
     c.sleep = [];
     expect(judgeEyeCurves(c).length).toBeGreaterThan(0);
+  });
+
+  it('fails a lie_down whose last frame is open and a get_up whose first frame is open', () => {
+    const lie = shipped();
+    lie.lie_down[45] = 1;
+    expect(judgeEyeCurves(lie).join('\n')).toContain('closed, lie_down frame 45');
+    const up = shipped();
+    up.get_up[0] = 1;
+    expect(judgeEyeCurves(up).join('\n')).toContain('closed, get_up frame 0');
+  });
+});
+
+describe('measureEyeCurves (E22)', () => {
+  it('measures every clip to its last frame: idle 121, lie_down 46, sleep 151, get_up 46', () => {
+    const c = measureEyeCurves(readDecodedPack(poseGateDocument()));
+    expect([c.idle, c.lie_down, c.sleep, c.get_up].map((a) => a.length)).toEqual([
+      121, 46, 151, 46,
+    ]);
   });
 });

@@ -156,6 +156,15 @@ describe('the lod1 eyelid guard (L59)', () => {
     expect(findings(doc)).toContain('35 lid-weighted');
   });
 
+  it('does not count a zero-weight slot that lists a lid joint (GA12)', () => {
+    const doc = pack(NAMES, { head_lod1: head() });
+    const primitive = doc.meshes[0].primitives[0];
+    const v = head().length - 1;
+    primitive.joints[v * 4 + 1] = NAMES.indexOf('j24_lid_up_r');
+    primitive.weights[v * 4 + 1] = 0;
+    expect(findings(doc)).toBe('');
+  });
+
   it('counts the weight in any of the four influence slots', () => {
     const doc = pack(NAMES, { head_lod1: head() });
     const primitive = doc.meshes[0].primitives[0];

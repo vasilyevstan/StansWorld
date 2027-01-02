@@ -3,6 +3,8 @@ import { readDecodedPack } from '../decodedPack';
 import { evaluatePose } from '../poseEvaluator';
 import { poseGateDocument } from '../poseGateTesting';
 import {
+  EyeProbe,
+  VIEWS,
   dilate,
   occludes,
   rasterise,
@@ -105,6 +107,10 @@ describe('withPivotShift', () => {
   const head = pack.nodes.findIndex((n) => n.name.startsWith('j05'));
 
   it('moves the lid pivots and no other joint', () => {
+    for (const joint of ['j22', 'j23', 'j24', 'j25']) {
+      const i = pack.nodes.findIndex((n) => n.name.startsWith(joint));
+      expect(shifted.nodes[i].translation[1] - pack.nodes[i].translation[1]).toBeCloseTo(0.01, 9);
+    }
     expect(shifted.nodes[lid].translation[1] - pack.nodes[lid].translation[1]).toBeCloseTo(0.01, 9);
     expect(shifted.nodes[head].translation).toEqual(pack.nodes[head].translation);
   });
@@ -137,7 +143,7 @@ describe('withPivotShift', () => {
       }),
     };
     const before = evaluatePose(quantised, null, 0);
-    const after = evaluatePose(withPivotShift(quantised, [0, 0.01, 0]), null, 0);
+    const after = evaluatePose(withPivotShift(quantised, [0.01, 0.01, 0.01]), null, 0);
     before.forEach((mesh, m) =>
       mesh.positions.forEach((p, i) =>
         p.forEach((v, k) => expect(after[m].positions[i][k]).toBeCloseTo(v, 5)),
@@ -151,5 +157,39 @@ describe('occludes', () => {
     expect(occludes('OPAQUE')).toBe(true);
     expect(occludes('MASK')).toBe(false);
     expect(occludes('BLEND')).toBe(false);
+  });
+});
+
+describe('VIEWS', () => {
+  it('are the five views the C1 limit was measured with (front, yaw +/-30, up 30, down 20)', () => {
+    expect(VIEWS).toEqual([
+      { name: 'front', yaw: 0, pitch: 0 },
+      { name: 'yaw+30', yaw: 30, pitch: 0 },
+      { name: 'yaw-30', yaw: -30, pitch: 0 },
+      { name: 'up30', yaw: 0, pitch: 30 },
+      { name: 'down20', yaw: 0, pitch: -20 },
+    ]);
+  });
+});
+
+describe('EyeProbe.measure uses the occluder filter', () => {
+  const pack = readDecodedPack(poseGateDocument());
+  const withLidMode = (alphaMode: 'OPAQUE' | 'MASK' | 'BLEND'): typeof pack => ({
+    ...pack,
+    meshes: pack.meshes.map((mesh) =>
+      mesh.name === 'body__eyelids_lod0'
+        ? { ...mesh, primitives: mesh.primitives.map((p) => ({ ...p, alphaMode })) }
+        : mesh,
+    ),
+  });
+  const open = new EyeProbe(pack).measure('idle', 0);
+  const visible = (alphaMode: 'OPAQUE' | 'MASK' | 'BLEND') =>
+    new EyeProbe(withLidMode(alphaMode)).measure('sleep', 0).map((v) => v.visible);
+
+  it('lets a closed BLEND or MASK lid leave the eye visible and an OPAQUE one hide it', () => {
+    const openPixels = open.map((v) => v.visible);
+    expect(visible('BLEND')).toEqual(openPixels);
+    expect(visible('MASK')).toEqual(openPixels);
+    visible('OPAQUE').forEach((v, i) => expect(v).toBeLessThan(openPixels[i]));
   });
 });

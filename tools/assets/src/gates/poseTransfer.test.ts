@@ -136,14 +136,16 @@ describe('gate 7: the bind-pose surface transfer', () => {
 
   describe('measureTransfer pools per pose and takes the worst pose', () => {
     /** lod0: one triangle on j00, which slides 0.5 m in z at t = 1; lod1: 100 vertices on the triangle, `still` of them on the static j02. */
-    const pack = (still: number, stillName = 'j02_still'): DecodedPack => {
+    const pack = (still: number, stillName = 'j02_still', zeroWeightSlot = false): DecodedPack => {
       const rest = { rotation: [0, 0, 0, 1], scale: [1, 1, 1] } as const;
       const positions: number[] = [];
       const joints: number[] = [];
       const weights: number[] = [];
       for (let i = 0; i < 100; i++) {
         positions.push(0.2 + (i % 10) * 0.01, 0.2 + Math.floor(i / 10) * 0.01, 0);
-        joints.push(i >= 100 - still ? 1 : 0, 0, 0, 0);
+        const named = i >= 100 - still ? 1 : 0;
+        // A zero-weight slot that merely lists the joint: the vertex still rides j00.
+        joints.push(zeroWeightSlot ? 0 : named, zeroWeightSlot ? named : 0, 0, 0);
         weights.push(1, 0, 0, 0);
       }
       const primitive = (p: number[], j: number[], w: number[], idx: number[]) => ({
@@ -228,6 +230,11 @@ describe('gate 7: the bind-pose surface transfer', () => {
       expect(m.lod1All.p95).toBeGreaterThan(400);
       expect(m.lod2.vertices).toBe(100);
       expect(m.lod2.p95).toBeGreaterThan(400);
+    });
+    it('does not exclude a vertex whose lid joint sits in a zero-weight slot (GA12)', () => {
+      const m = measureTransfer(pack(10, 'j22_lid_up_l', true), poses);
+      expect(m.lod1.vertices).toBe(100);
+      expect(measureTransfer(pack(10, 'j22_lid_up_l'), poses).lod1.vertices).toBe(90);
     });
     it('does not exclude a vertex that merely rides a non-lid joint', () => {
       const m = measureTransfer(pack(10, 'j05_head'), poses);
