@@ -333,11 +333,12 @@ describe('CharacterRuntime.dispose', () => {
     const { parent, runtime } = make();
     const first = runtime.spawn('a', {} as never);
     await tick();
+    const firstError = new Error('release failed');
     mocks.loads[0].finish({
       ...pack('a'),
       dispose: () => {
         mocks.log.push('asset a');
-        throw new Error('release failed');
+        throw firstError;
       },
     });
     await first;
@@ -347,16 +348,16 @@ describe('CharacterRuntime.dispose', () => {
       ...pack('b'),
       dispose: () => {
         mocks.log.push('asset b');
-        throw new Error('second failure');
+        throw new Error('release failed');
       },
     });
     await second;
     const done = runtime.dispose();
     const message = await done.then(
       () => 'resolved',
-      (error: Error) => error.message,
+      (error: unknown) => error,
     );
-    expect(message).toBe('release failed');
+    expect(message).toBe(firstError);
     expect(runtime.dispose()).toBe(done);
     expect(closedState(runtime, parent)).toEqual(EMPTY);
     expect(mocks.log).toEqual(['instance', 'asset a', 'instance', 'asset b', 'pool', 'loader']);
