@@ -1717,6 +1717,8 @@ def main():
     print(f'HEIGHT bare={bare:.4f} shell_apex={shell_top:.4f} composition={total:.4f}')
     assert abs(bare - 1.2) <= 0.05 and abs(total - 1.262) <= 0.003 and total <= shell_top + 0.001, (bare, shell_top, total)
     print(f'BINDPOSE {rigspec.BIND_POSE}')
+    from characters import clips
+    clips.author(arm, objects['lod0'])
     export.export_glb(out_dir / 'cosmonaut.glb')
     (out_dir / 'cosmonaut.materials.json').write_text(json.dumps(assets.materials_json, indent=2, sort_keys=True) + '\n')
     print('COSMONAUT_OK', out_dir / 'cosmonaut.glb')
