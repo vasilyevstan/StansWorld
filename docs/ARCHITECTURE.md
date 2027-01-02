@@ -57,6 +57,12 @@ tier verdict (`tier.ts`) stops the scene with an alert when the total is over th
 are not frustum-culled by default, because Three.js takes their bounds from the first pose drawn.
 The test hooks (`hooks.ts`, `window.__stansworld.characters`) exist in development builds only.
 
+The sleeping band (`sleepBandLayer.ts`, geometry and mask in `packages/characters/src/sleepBand.ts`) is a
+separate layer, not part of an instance: one shared mask and material and one `InstancedMesh` per copy for all
+sleepers of a headwear, +1 draw call per copy, no shadow, about 1.4 kB gzip of layer code and 27.6 kB of mask. It is
+not wired into the game scene yet (M2b-2), so the production chunks do not contain it; its render probe
+(`bandProbe.ts`, hook `renderBand`) is development-only.
+
 Lifecycle guarantees: a spawn owns its pack holder until the instance exists, then the instance
 does, and the holder goes back exactly once. `dispose()` (runtime, instance, asset, texture lease
 and pool) is idempotent from its first instruction, so a listener that disposes again gets the same
