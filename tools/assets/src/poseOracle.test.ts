@@ -94,12 +94,16 @@ async function oracleWithWeights(): Promise<PoseOracle> {
     }
     return best;
   };
-  oracle.objects.body_lod0.weights = Array.from({ length: oracle.objects.body_lod0.rest.length / 3 }, (_, o) => {
-    const v = near(o);
-    const w: Record<string, number> = {};
-    for (let k = 0; k < 4; k++) if (weights[v * 4 + k] > 0) w[names[joints[v * 4 + k]]] = weights[v * 4 + k];
-    return w;
-  });
+  oracle.objects.body_lod0.weights = Array.from(
+    { length: oracle.objects.body_lod0.rest.length / 3 },
+    (_, o) => {
+      const v = near(o);
+      const w: Record<string, number> = {};
+      for (let k = 0; k < 4; k++)
+        if (weights[v * 4 + k] > 0) w[names[joints[v * 4 + k]]] = weights[v * 4 + k];
+      return w;
+    },
+  );
   return oracle;
 }
 
@@ -157,7 +161,9 @@ describe('the E2a and E2b paths of the comparer', () => {
   });
 
   it('counts the vertices decided by the weight tie-break', async () => {
-    const report = compareToOracle(await fixturePack(), await oracleWithWeights(), { weights: 'blender' });
+    const report = compareToOracle(await fixturePack(), await oracleWithWeights(), {
+      weights: 'blender',
+    });
     expect(report.tieBroken).toBeGreaterThanOrEqual(0);
     expect(report.unmatchedByLabel).toBe(0);
   });

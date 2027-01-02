@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { checkParts } from './gates/parts';
 import type { GltfJson } from './gltfJson';
 import { characterJson } from './testing';
-import { clipDocument } from './poseTesting';
+import { poseGateDocument as clipDocument } from './poseGateTesting';
+import type { Document } from '@gltf-transform/core';
 import { TARGETS } from './targets';
 
 const { parts, composition, bands } = TARGETS.cosmonaut.checks;
@@ -140,5 +141,73 @@ describe('the cosmonaut target wires its own gates', () => {
   it('asks assets:verify to re-derive the E1 pose fixture', () => {
     expect(TARGETS.cosmonaut.verifiesPoseFixture).toBe(true);
     expect(TARGETS.fixture.verifiesPoseFixture).toBeUndefined();
+  });
+
+  describe('the pose motion gates run on the decoded pack (gates 2, 3, 4 and 9)', () => {
+    const track = (doc: Document, clip: string, node: string, path: string) => {
+      const animation = doc
+        .getRoot()
+        .listAnimations()
+        .find((a) => a.getName() === clip)!;
+      const channel = animation
+        .listChannels()
+        .find((c) => c.getTargetNode()!.getName() === node && c.getTargetPath() === path)!;
+      return channel.getSampler()!.getOutput()!;
+    };
+    const edit = (
+      doc: Document,
+      clip: string,
+      node: string,
+      path: string,
+      change: (v: Float32Array) => void,
+    ) => {
+      const accessor = track(doc, clip, node, path);
+      const values = Float32Array.from(accessor.getArray()!);
+      change(values);
+      accessor.setArray(values);
+    };
+    const gate = (n: number, doc: Document) =>
+      extra(cosmonautPack(), doc).filter((finding) => finding.startsWith(`gate ${n}:`));
+
+    it('passes the base pack', () => {
+      expect(extra(cosmonautPack(), clipDocument())).toEqual([]);
+    });
+
+    it('gate 4: a body hovering 20 mm above the floor in sleep', () => {
+      const doc = clipDocument();
+      edit(doc, 'sleep', 'j01_pelvis', 'translation', (v) =>
+        v.forEach((_, i) => i % 3 === 1 && (v[i] += 0.02)),
+      );
+      expect(gate(4, doc).length).toBeGreaterThan(0);
+      expect(gate(4, clipDocument())).toEqual([]);
+    });
+
+    it('gate 9: a sleeper standing up', () => {
+      const doc = clipDocument();
+      edit(doc, 'sleep', 'j01_pelvis', 'rotation', (v) =>
+        v.forEach((_, i) => (v[i] = i % 4 === 3 ? 1 : 0)),
+      );
+      expect(gate(9, doc).length).toBeGreaterThan(0);
+      expect(gate(9, clipDocument())).toEqual([]);
+    });
+
+    it('gate 2: a sleep loop that does not close', () => {
+      const doc = clipDocument();
+      edit(doc, 'sleep', 'j02_spine1', 'rotation', (v) => {
+        const half = (2 * Math.PI) / 180 / 2;
+        v.set([Math.sin(half), 0, 0, Math.cos(half)], v.length - 4);
+      });
+      expect(gate(2, doc).join('\n')).toContain('seam sleep loop');
+      expect(gate(2, clipDocument())).toEqual([]);
+    });
+
+    it('gate 3: a sleeper that breathes as deep as the idle', () => {
+      const doc = clipDocument();
+      edit(doc, 'sleep', 'j02_spine1', 'rotation', (v) => {
+        for (let i = 0; i < v.length; i += 4) v[i] *= 2;
+      });
+      expect(gate(3, doc).join('\n')).toContain('of idle');
+      expect(gate(3, clipDocument())).toEqual([]);
+    });
   });
 });

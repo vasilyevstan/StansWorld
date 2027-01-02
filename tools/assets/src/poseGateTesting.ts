@@ -1,0 +1,181 @@
+import { type Accessor, Document, type Node } from '@gltf-transform/core';
+
+/** Frames of each clip of the synthetic pack. */
+export const GATE_CLIP_FRAMES = { idle: 120, lie_down: 45, sleep: 150, get_up: 45 } as const;
+export const TORSO_VERTICES = 1118;
+
+type Quat = [number, number, number, number];
+const aboutX = (rad: number): Quat => [Math.sin(rad / 2), 0, 0, Math.cos(rad / 2)];
+const aboutZ = (rad: number): Quat => [0, 0, Math.sin(rad / 2), Math.cos(rad / 2)];
+
+/**
+ * A synthetic pack that passes every pose gate, the way the real pack does: the joint chain
+ * (pelvis, two spine joints, head, two arms), a lod0 body with 1,118 torso vertices and a glass dome,
+ * and the four clips. The pelvis rolls from standing to lying on its left side, and its height is
+ * solved at every key so the lowest vertex rests on the floor. Each liar is this document with one edit.
+ */
+export function poseGateDocument(): Document {
+  const doc = new Document();
+  const buffer = doc.createBuffer();
+  const accessor = (
+    type: 'SCALAR' | 'VEC3' | 'VEC4' | 'MAT4',
+    array: Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer>,
+  ): Accessor => doc.createAccessor().setType(type).setArray(array).setBuffer(buffer);
+  const scene = doc.createScene('Scene');
+  const armature = doc.createNode('Armature');
+  scene.addChild(armature);
+
+  const layout: [name: string, parent: string | null, offset: [number, number, number]][] = [
+    ['j00_root', null, [0, 0, 0]],
+    ['j01_pelvis', 'j00_root', [0, 0.5, 0]],
+    ['j02_spine1', 'j01_pelvis', [0, 0.2, 0]],
+    ['j03_spine2', 'j02_spine1', [0, 0.2, 0]],
+    ['j05_head', 'j03_spine2', [0, 0.3, 0]],
+    ['j07_upper_arm_l', 'j03_spine2', [0.2, 0, 0]],
+    ['j11_upper_arm_r', 'j03_spine2', [-0.2, 0, 0]],
+  ];
+  const nodes = new Map<string, Node>();
+  const bind = new Map<string, [number, number, number]>();
+  const ibm = new Float32Array(layout.length * 16);
+  layout.forEach(([name, parent, offset], i) => {
+    const node = doc.createNode(name).setTranslation(offset);
+    (parent ? nodes.get(parent)! : armature).addChild(node);
+    nodes.set(name, node);
+    const base = parent ? bind.get(parent)! : [0, 0, 0];
+    const world: [number, number, number] = [
+      base[0] + offset[0],
+      base[1] + offset[1],
+      base[2] + offset[2],
+    ];
+    bind.set(name, world);
+    ibm.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -world[0], -world[1], -world[2], 1], i * 16);
+  });
+  const skin = doc.createSkin('Armature').setInverseBindMatrices(accessor('MAT4', ibm));
+  layout.forEach(([name]) => skin.addJoint(nodes.get(name)!));
+  const slot = (name: string) => layout.findIndex(([joint]) => joint === name);
+
+  interface Vertex {
+    at: [number, number, number];
+    joints: [string, string];
+    weights: [number, number];
+  }
+  const body: Vertex[] = [];
+  for (const x of [-0.2, 0.2]) {
+    for (const y of [0, 0.5])
+      body.push({ at: [x, y, 0], joints: ['j01_pelvis', 'j00_root'], weights: [1, 0] });
+  }
+  body.push({ at: [0.2, 0.9, 0], joints: ['j07_upper_arm_l', 'j00_root'], weights: [1, 0] });
+  body.push({ at: [-0.2, 0.9, 0], joints: ['j11_upper_arm_r', 'j00_root'], weights: [1, 0] });
+  for (let v = 0; v < TORSO_VERTICES; v++) {
+    const y = 0.6 + (0.4 * ((v * 37) % 101)) / 100;
+    const dominantLow = v % 2 === 0;
+    body.push({
+      at: [0.15 * Math.sin(v), y, 0.1 * Math.cos(v * 1.7)],
+      joints: dominantLow ? ['j02_spine1', 'j03_spine2'] : ['j03_spine2', 'j02_spine1'],
+      weights: [0.7, 0.3],
+    });
+  }
+  const dome: Vertex[] = [];
+  for (let v = 0; v < 24; v++) {
+    const angle = (v / 24) * Math.PI * 2;
+    dome.push({
+      at: [0.12 * Math.cos(angle), 1.2 + 0.1 * Math.sin(angle), 0.12 * Math.sin(angle)],
+      joints: ['j05_head', 'j00_root'],
+      weights: [1, 0],
+    });
+  }
+  const addMesh = (name: string, vertices: Vertex[], alphaMode: 'OPAQUE' | 'BLEND') => {
+    const position = new Float32Array(vertices.length * 3);
+    const jointIds = new Uint16Array(vertices.length * 4);
+    const weights = new Float32Array(vertices.length * 4);
+    const indices: number[] = [];
+    vertices.forEach((vertex, v) => {
+      position.set(vertex.at, v * 3);
+      jointIds.set([slot(vertex.joints[0]), slot(vertex.joints[1]), 0, 0], v * 4);
+      weights.set([vertex.weights[0], vertex.weights[1], 0, 0], v * 4);
+      if (v >= 2) indices.push(v - 2, v - 1, v);
+    });
+    const material = doc.createMaterial(`${name}_material`).setAlphaMode(alphaMode);
+    const primitive = doc
+      .createPrimitive()
+      .setAttribute('POSITION', accessor('VEC3', position))
+      .setAttribute('JOINTS_0', accessor('VEC4', jointIds))
+      .setAttribute('WEIGHTS_0', accessor('VEC4', weights))
+      .setIndices(accessor('SCALAR', Uint16Array.from(indices)))
+      .setMaterial(material);
+    scene.addChild(
+      doc.createNode(name).setMesh(doc.createMesh(name).addPrimitive(primitive)).setSkin(skin),
+    );
+  };
+  addMesh('body_lod0', body, 'OPAQUE');
+  addMesh('dome_lod0', dome, 'BLEND');
+
+  // Height of the pelvis that puts the lowest vertex of the rolled body on the floor.
+  const floorHeight = (roll: number): number => {
+    let lowest = Number.POSITIVE_INFINITY;
+    for (const vertex of [...body, ...dome]) {
+      const pelvis = bind.get('j01_pelvis')!;
+      const x = vertex.at[0] - pelvis[0];
+      const y = vertex.at[1] - pelvis[1];
+      lowest = Math.min(lowest, x * Math.sin(roll) + y * Math.cos(roll));
+    }
+    return -lowest;
+  };
+
+  const LYING = -Math.PI / 2;
+  for (const [name, frames] of Object.entries(GATE_CLIP_FRAMES)) {
+    const step = name === 'idle' ? 4 : name === 'sleep' ? 3 : 1;
+    const keyFrames: number[] = [];
+    for (let f = 0; f <= frames; f += step) keyFrames.push(f);
+    const times = Float32Array.from(keyFrames, (f) => f / 30);
+    const animation = doc.createAnimation(name);
+    const track = (node: string, path: 'rotation' | 'translation', output: number[][]) => {
+      const sampler = doc
+        .createAnimationSampler()
+        .setInterpolation('LINEAR')
+        .setInput(accessor('SCALAR', times))
+        .setOutput(
+          accessor(path === 'rotation' ? 'VEC4' : 'VEC3', Float32Array.from(output.flat())),
+        );
+      animation
+        .addSampler(sampler)
+        .addChannel(
+          doc
+            .createAnimationChannel()
+            .setTargetNode(nodes.get(node)!)
+            .setTargetPath(path)
+            .setSampler(sampler),
+        );
+    };
+    const roll = (f: number): number =>
+      name === 'idle'
+        ? 0
+        : name === 'sleep'
+          ? LYING
+          : name === 'lie_down'
+            ? (LYING * f) / frames
+            : (LYING * (frames - f)) / frames;
+    // One breath every 2 s awake and every 5 s asleep, at half the awake depth.
+    const breath = (f: number): number => {
+      const [period, depth] =
+        name === 'idle' ? [60, 0.04] : name === 'sleep' ? [150, 0.02] : [1, 0];
+      return (depth * (1 - Math.cos((2 * Math.PI * f) / period))) / 2;
+    };
+    track(
+      'j01_pelvis',
+      'rotation',
+      keyFrames.map((f) => aboutZ(roll(f))),
+    );
+    track(
+      'j01_pelvis',
+      'translation',
+      keyFrames.map((f) => [0, floorHeight(roll(f)), 0]),
+    );
+    track(
+      'j02_spine1',
+      'rotation',
+      keyFrames.map((f) => aboutX(breath(f))),
+    );
+  }
+  return doc;
+}

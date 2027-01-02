@@ -6,7 +6,11 @@ export interface PoseOracle {
   frames: Record<string, number[]>;
   objects: Record<
     string,
-    { rest: number[]; weights?: Record<string, number>[]; clips: Record<string, Record<string, number[]>> }
+    {
+      rest: number[];
+      weights?: Record<string, number>[];
+      clips: Record<string, Record<string, number[]>>;
+    }
   >;
 }
 
@@ -68,7 +72,8 @@ function packWeights(joints: Uint16Array, weights: Float32Array, names: string[]
 
 const weightGap = (a: Weights, b: Weights): number => {
   let gap = 0;
-  for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) gap += Math.abs((a[name] ?? 0) - (b[name] ?? 0));
+  for (const name of new Set([...Object.keys(a), ...Object.keys(b)]))
+    gap += Math.abs((a[name] ?? 0) - (b[name] ?? 0));
   return gap;
 };
 
@@ -85,7 +90,14 @@ function matchVertices(
   positions: Float32Array,
   oracleWeights?: Weights[],
   pack?: Weights[],
-): { index: number[]; distanceMm: number[]; unlabelled: number; tieBroken: number; omittedMax: number; omittedCount: number } {
+): {
+  index: number[];
+  distanceMm: number[];
+  unlabelled: number;
+  tieBroken: number;
+  omittedMax: number;
+  omittedCount: number;
+} {
   const grid = new Map<string, number[]>();
   const key = (x: number, y: number, z: number) =>
     `${Math.floor(x / CELL)},${Math.floor(y / CELL)},${Math.floor(z / CELL)}`;
@@ -109,7 +121,10 @@ function matchVertices(
       for (let dy = -1; dy <= 1; dy++)
         for (let dz = -1; dz <= 1; dz++)
           for (const o of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) ?? []) {
-            near.push({ o, d: Math.hypot(x - rest[o * 3], y - rest[o * 3 + 1], z - rest[o * 3 + 2]) });
+            near.push({
+              o,
+              d: Math.hypot(x - rest[o * 3], y - rest[o * 3 + 1], z - rest[o * 3 + 2]),
+            });
           }
     const anyD = Math.min(Infinity, ...near.map((n) => n.d));
     const coincident = near.filter((n) => n.d <= anyD + 1e-4);
@@ -123,7 +138,8 @@ function matchVertices(
       }
       if (bestGap > WEIGHT_GAP) unlabelled++;
       let omitted = 0;
-      for (const [name, w] of Object.entries(oracleWeights[pick.o])) if (!(name in pack[v])) omitted += w;
+      for (const [name, w] of Object.entries(oracleWeights[pick.o]))
+        if (!(name in pack[v])) omitted += w;
       omittedMax = Math.max(omittedMax, omitted);
       if (omitted > 0.002) omittedCount++;
     }
@@ -188,7 +204,10 @@ function blenderFullPacks(
       }
     }
   }
-  return [{ ...pack, meshes: kept }, { ...pack, meshes: dropped }];
+  return [
+    { ...pack, meshes: kept },
+    { ...pack, meshes: dropped },
+  ];
 }
 
 /** A copy of the pack whose weights are replaced per matched vertex; the evaluator itself is not touched. */
@@ -200,7 +219,10 @@ function withWeights(
 ): DecodedPack {
   const meshes = pack.meshes.map((mesh) => ({
     ...mesh,
-    primitives: mesh.primitives.map((primitive) => ({ ...primitive, weights: Float32Array.from(primitive.weights) })),
+    primitives: mesh.primitives.map((primitive) => ({
+      ...primitive,
+      weights: Float32Array.from(primitive.weights),
+    })),
   }));
   const at = new Map(meshes.map((mesh, i) => [mesh.name, i]));
   for (const { name, primitive, index } of bound) {
@@ -212,8 +234,11 @@ function withWeights(
       const next = [0, 0, 0, 0];
       for (let k = 0; k < 4; k++) {
         const own = weights[v * 4 + k];
-        if (options.weights === 'blender' && blender) next[k] = blender[index[v]][names[joints[v * 4 + k]]] ?? 0;
-        else if (options.requantBits) next[k] = Math.round(own * (2 ** options.requantBits - 1)) / (2 ** options.requantBits - 1);
+        if (options.weights === 'blender' && blender)
+          next[k] = blender[index[v]][names[joints[v * 4 + k]]] ?? 0;
+        else if (options.requantBits)
+          next[k] =
+            Math.round(own * (2 ** options.requantBits - 1)) / (2 ** options.requantBits - 1);
         else next[k] = own;
       }
       const sum = next.reduce((a, b) => a + b, 0);
@@ -254,14 +279,20 @@ export function compareToOracle(
     pack.meshes[at].primitives.forEach((primitive, p) => {
       const skin = pack.skins[pack.meshes[at].skin];
       const packLabels = skin
-        ? packWeights(primitive.joints, primitive.weights, skin.joints.map((n) => pack.nodes[n].name))
+        ? packWeights(
+            primitive.joints,
+            primitive.weights,
+            skin.joints.map((n) => pack.nodes[n].name),
+          )
         : undefined;
-      const { index, distanceMm, unlabelled, tieBroken: ties, omittedMax: om, omittedCount: oc } = matchVertices(
-        object.rest,
-        restPose[at].positions[p],
-        object.weights,
-        packLabels,
-      );
+      const {
+        index,
+        distanceMm,
+        unlabelled,
+        tieBroken: ties,
+        omittedMax: om,
+        omittedCount: oc,
+      } = matchVertices(object.rest, restPose[at].positions[p], object.weights, packLabels);
       unmatchedByLabel += unlabelled;
       tieBroken += ties;
       omittedMax = Math.max(omittedMax, om);
@@ -283,7 +314,10 @@ export function compareToOracle(
     }
   }
 
-  const evalPack = options.weights === 'blender' || options.requantBits ? withWeights(pack, bound, oracle, options) : pack;
+  const evalPack =
+    options.weights === 'blender' || options.requantBits
+      ? withWeights(pack, bound, oracle, options)
+      : pack;
   const [keptPack, droppedPack] =
     options.weights === 'blenderFull' ? blenderFullPacks(pack, bound, oracle) : [evalPack, null];
   const perClip: Record<string, OracleStats> = {};
@@ -309,14 +343,28 @@ export function compareToOracle(
         for (let v = 0; v < index.length; v++) {
           const o = index[v] * 3;
           const at = v * 3;
-          const e = 1000 * Math.hypot(positions[at] - expected[o], positions[at + 1] - expected[o + 1], positions[at + 2] - expected[o + 2]);
+          const e =
+            1000 *
+            Math.hypot(
+              positions[at] - expected[o],
+              positions[at + 1] - expected[o + 1],
+              positions[at + 2] - expected[o + 2],
+            );
           errors.push(e);
           perMesh[name] = Math.max(perMesh[name] ?? 0, e);
           if (e > worstVertex.mm) {
-            worstVertex = { mm: e, where: `${name} p${primitive} v${v} (oracle ${index[v]}) ${clip} f${frame} pack weights ${Array.from(pack.meshes[meshes.get(name)!].primitives[primitive].weights.slice(v * 4, v * 4 + 4)).map((w) => w.toFixed(3))} joints ${Array.from(pack.meshes[meshes.get(name)!].primitives[primitive].joints.slice(v * 4, v * 4 + 4))} oracle weights ${JSON.stringify(oracle.objects[name].weights?.[index[v]])}` };
+            worstVertex = {
+              mm: e,
+              where: `${name} p${primitive} v${v} (oracle ${index[v]}) ${clip} f${frame} pack weights ${Array.from(pack.meshes[meshes.get(name)!].primitives[primitive].weights.slice(v * 4, v * 4 + 4)).map((w) => w.toFixed(3))} joints ${Array.from(pack.meshes[meshes.get(name)!].primitives[primitive].joints.slice(v * 4, v * 4 + 4))} oracle weights ${JSON.stringify(oracle.objects[name].weights?.[index[v]])}`,
+            };
           }
           bind.push(
-            1000 * Math.hypot(positions[at] - rest[o], positions[at + 1] - rest[o + 1], positions[at + 2] - rest[o + 2]),
+            1000 *
+              Math.hypot(
+                positions[at] - rest[o],
+                positions[at + 1] - rest[o + 1],
+                positions[at + 2] - rest[o + 2],
+              ),
           );
         }
       }
@@ -327,14 +375,29 @@ export function compareToOracle(
   const overall = stats(all);
   const bindPose = stats(bind);
   if (!(overall.max <= tolerance)) {
-    findings.push(`E2: the evaluator differs from Blender by ${overall.max.toFixed(3)} mm (at most ${tolerance})`);
+    findings.push(
+      `E2: the evaluator differs from Blender by ${overall.max.toFixed(3)} mm (at most ${tolerance})`,
+    );
   }
   if (!(bindPose.p99 > 2 * tolerance)) {
     findings.push(
       `E2: an oracle taken with no action assigned is ${bindPose.p99.toFixed(3)} mm (p99) from the evaluator, it cannot tell a pose from none`,
     );
   }
-  return { vertices, matchWorstMm: matchWorst, unmatchedByLabel, tieBroken, omittedMax, omittedCount, worstVertex: worstVertex.where, perClip, perMesh, overall, bindPose, findings };
+  return {
+    vertices,
+    matchWorstMm: matchWorst,
+    unmatchedByLabel,
+    tieBroken,
+    omittedMax,
+    omittedCount,
+    worstVertex: worstVertex.where,
+    perClip,
+    perMesh,
+    overall,
+    bindPose,
+    findings,
+  };
 }
 
 /**
@@ -348,11 +411,15 @@ export const E2B_P99_MM = 0.94;
 export function judgeE2b(report: OracleReport): string[] {
   const findings: string[] = [];
   if (!(report.overall.max <= E2B_MAX_MM)) {
-    findings.push(`E2b: the pack's skinning is ${report.overall.max.toFixed(3)} mm from Blender (at most ${E2B_MAX_MM})`);
+    findings.push(
+      `E2b: the pack's skinning is ${report.overall.max.toFixed(3)} mm from Blender (at most ${E2B_MAX_MM})`,
+    );
   }
   for (const [clip, s] of Object.entries(report.perClip)) {
     if (!(s.p99 <= E2B_P99_MM)) {
-      findings.push(`E2b: ${clip} p99 is ${s.p99.toFixed(3)} mm from Blender (at most ${E2B_P99_MM})`);
+      findings.push(
+        `E2b: ${clip} p99 is ${s.p99.toFixed(3)} mm from Blender (at most ${E2B_P99_MM})`,
+      );
     }
   }
   return findings;
