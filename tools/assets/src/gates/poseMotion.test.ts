@@ -116,6 +116,18 @@ describe('joints are found by exact name (RV1)', () => {
     expect(() => checkPoseMotion(withFirstNode(real(), 'j01_pelvis'))).toThrow(/j01_pelvis/);
   });
 
+  it('fails two skinned joints named j01_pelvis, whichever comes first', () => {
+    const pack = real();
+    pack.nodes.find((n) => n.name === 'j05_head')!.name = 'j01_pelvis';
+    expect(() => checkPoseMotion(pack)).toThrow(/2 nodes named j01_pelvis/);
+  });
+
+  it('judges the pelvis plan offset, not the head one', () => {
+    const pack = real();
+    pack.nodes.find((n) => n.name === 'j05_head')!.translation[0] += 0.025;
+    expect(plan(pack).join('\n')).not.toContain('idle frame');
+  });
+
   it('fails a pack with no j05_head, whatever j05 decoy it has', () => {
     const pack = withFirstNode(real(), 'j05_decoy');
     pack.nodes.find((n) => n.name === 'j05_head')!.name = 'j05_neck';

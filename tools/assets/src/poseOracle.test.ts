@@ -294,9 +294,8 @@ describe('E2 covers the frames it requires (RV4b)', () => {
   it('fails when the pack clip is longer than the last frame the oracle takes', async () => {
     const pack = await fixturePack();
     for (const channel of pack.animations.find((a) => a.name === 'step')!.channels) {
-      channel.times = Float32Array.from(channel.times, (t, i, all) =>
-        i === all.length - 1 ? t + 1 / 30 : t,
-      );
+      const last = channel.times.length - 1;
+      channel.times = Float32Array.from(channel.times, (t, i) => (i === last ? t + 1 / 30 : t));
     }
     const out = judgeOracle(pack, await oracleWithWeights(), required).join('\n');
     expect(out).toContain('E2: clip step is 13 frames long, the oracle ends at frame 12');

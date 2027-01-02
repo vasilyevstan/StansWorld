@@ -1,5 +1,6 @@
 import type { DecodedPack } from './decodedPack';
 import { evaluatePose } from './poseEvaluator';
+import { clipFrames } from './gates/poseMeasure';
 
 /** What assets/blender/characters/pose_oracle.py writes: Blender's depsgraph vertices (Y up, metres). */
 export interface PoseOracle {
@@ -427,11 +428,55 @@ export function judgeE2b(report: OracleReport): string[] {
 
 const NO_SEPARATION = 'cannot tell a pose from none';
 
+/** The frames pose_oracle.py dumps per clip (the same four lists as its FRAMES); a drift between the two is loud at assets:verify. */
+export const ORACLE_FRAMES: Readonly<Record<string, readonly number[]>> = {
+  idle: [0, 30, 68, 90, 119, 120],
+  lie_down: [0, 11, 22, 33, 44, 45],
+  sleep: [0, 37, 75, 112, 149, 150],
+  get_up: [0, 11, 22, 33, 44, 45],
+};
+
+/** The oracle must hold exactly the required clips and frames, and end where the pack's clip ends. */
+function oracleCoverage(
+  pack: DecodedPack,
+  oracle: PoseOracle,
+  required: Readonly<Record<string, readonly number[]>>,
+): string[] {
+  const out: string[] = [];
+  for (const clip of Object.keys(oracle.frames)) {
+    if (!(clip in required)) out.push(`E2: the oracle has an unexpected clip ${clip}`);
+  }
+  for (const [clip, frames] of Object.entries(required)) {
+    const have = oracle.frames[clip];
+    if (!have) {
+      out.push(`E2: the oracle has no clip ${clip}`);
+      continue;
+    }
+    for (const frame of frames)
+      if (!have.includes(frame)) out.push(`E2: clip ${clip} lacks frame ${frame}`);
+    for (const frame of have)
+      if (!frames.includes(frame)) out.push(`E2: clip ${clip} has an unexpected frame ${frame}`);
+    const length = clipFrames(pack, clip);
+    if (length !== frames[frames.length - 1]) {
+      out.push(
+        `E2: clip ${clip} is ${length} frames long, the oracle ends at frame ${frames[frames.length - 1]}`,
+      );
+    }
+  }
+  return out;
+}
+
 /**
  * The E2 verdict (GA14): E2a, the evaluator against Blender with Blender's own weights on every joint (max and p99 at
  * most ORACLE_TOLERANCE_MM), and E2b, the pack's 8-bit weights against the E2b ceilings.
  */
-export function judgeOracle(pack: DecodedPack, oracle: PoseOracle): string[] {
+export function judgeOracle(
+  pack: DecodedPack,
+  oracle: PoseOracle,
+  required: Readonly<Record<string, readonly number[]>> = ORACLE_FRAMES,
+): string[] {
+  const coverage = oracleCoverage(pack, oracle, required);
+  if (coverage.length > 0) return coverage;
   const a = compareToOracle(pack, oracle, { weights: 'blenderFull' });
   const findings = a.findings
     .filter((finding) => !finding.includes(NO_SEPARATION))

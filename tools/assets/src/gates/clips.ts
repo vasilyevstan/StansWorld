@@ -13,7 +13,7 @@ export const FPS = 30;
 const GRID_TOLERANCE = 1 / FPS / 200;
 /** A decoded int16 quaternion is off unit length by about 3e-5; a non-normalised liar is off by 2e-2. */
 export const QUATERNION_UNIT_TOLERANCE = 5e-4;
-const PELVIS = 'j01_pelvis';
+export const PELVIS = 'j01_pelvis';
 const ROOT = 'j00_root';
 export const NEEDS_DECODED_PACK = 'the pose gates need the decoded pack';
 

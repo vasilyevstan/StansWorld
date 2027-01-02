@@ -1,5 +1,6 @@
 import type { DecodedPack } from '../decodedPack';
 import {
+  GATE_JOINTS,
   PoseSampler,
   breathCount,
   clipFrames,
@@ -187,7 +188,7 @@ export function measureFloor(sampler: PoseSampler): FloorSample[] {
 export function measurePlan(sampler: PoseSampler): PlanSample[] {
   return ALL_CLIPS.flatMap((clip) =>
     keyFrames(sampler.pack, clip).map((frame) => {
-      const [x, , z] = sampler.joint(clip, frame, 'j01');
+      const [x, , z] = sampler.joint(clip, frame, GATE_JOINTS.pelvis);
       return { clip, frame, offset: Math.hypot(x, z) };
     }),
   );
@@ -195,10 +196,10 @@ export function measurePlan(sampler: PoseSampler): PlanSample[] {
 
 export function measureLying(sampler: PoseSampler): LyingSample[] {
   return keyFrames(sampler.pack, 'sleep').map((frame) => {
-    const pelvis = sampler.joint('sleep', frame, 'j01');
-    const head = sampler.joint('sleep', frame, 'j05');
-    const left = sampler.joint('sleep', frame, 'j07');
-    const right = sampler.joint('sleep', frame, 'j11');
+    const pelvis = sampler.joint('sleep', frame, GATE_JOINTS.pelvis);
+    const head = sampler.joint('sleep', frame, GATE_JOINTS.head);
+    const left = sampler.joint('sleep', frame, GATE_JOINTS.armLeft);
+    const right = sampler.joint('sleep', frame, GATE_JOINTS.armRight);
     const spine = head.map((v, i) => v - pelvis[i]);
     const arm = right.map((v, i) => v - left[i]);
     return {

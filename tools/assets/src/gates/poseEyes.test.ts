@@ -176,8 +176,8 @@ describe('EyeProbe finds the head by exact name (RV1)', () => {
   const real = () => readDecodedPack(poseGateDocument());
 
   it('measures the same with an unskinned j05 decoy at node 0', () => {
-    const plain = new EyeProbe(real()).measure('sleep', 0);
-    const decoyed = new EyeProbe(withFirstNode(real(), 'j05_decoy', [0, 3, 0])).measure('sleep', 0);
+    const plain = new EyeProbe(real()).measure('idle', 0);
+    const decoyed = new EyeProbe(withFirstNode(real(), 'j05_decoy', [0, 3, 0])).measure('idle', 0);
     expect(plain.some((v) => v.visible > 0)).toBe(true);
     expect(decoyed).toEqual(plain);
   });

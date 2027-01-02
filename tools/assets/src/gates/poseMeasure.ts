@@ -1,5 +1,6 @@
 import type { DecodedPack } from '../decodedPack';
 import { evaluatePose, worldMatrices } from '../poseEvaluator';
+import { PELVIS } from './clips';
 
 export const FPS = 30;
 export const CLIPS = ['idle', 'lie_down', 'sleep', 'get_up'] as const;
@@ -87,13 +88,36 @@ export class PoseSampler {
     return worst * 1000;
   }
 
-  /** World position in mm of the node with this name at a pose. */
+  /** World position in mm of the joint with this exact name at a pose. */
   joint(clip: string, frame: number, name: string): [number, number, number] {
-    const index = this.pack.nodes.findIndex((node) => node.name.startsWith(`${name}`));
-    if (index < 0) throw new Error(`the pack has no joint ${name}`);
+    const index = jointIndex(this.pack, name);
     const m = worldMatrices(this.pack, clip, frame / FPS)[index];
     return [m[12] * 1000, m[13] * 1000, m[14] * 1000];
   }
+}
+
+/** The joints the pose gates measure, by their exact names in the rig contract. */
+export const GATE_JOINTS = {
+  pelvis: PELVIS,
+  head: 'j05_head',
+  armLeft: 'j07_upper_arm_l',
+  armRight: 'j11_upper_arm_r',
+} as const;
+
+/**
+ * The node of a joint a gate measures: exactly one node carries this exact name and it is a joint of the skin
+ * of the lod0 meshes. A missing, duplicated or unskinned name throws, so a build never measures a look-alike.
+ */
+export function jointIndex(pack: DecodedPack, name: string): number {
+  const found = pack.nodes.flatMap((node, i) => (node.name === name ? [i] : []));
+  if (found.length !== 1) {
+    throw new Error(`the pack has ${found.length} nodes named ${name}, expected exactly one`);
+  }
+  const skins = new Set(lod0Pack(pack).meshes.map((mesh) => mesh.skin));
+  if (![...skins].some((skin) => skin >= 0 && pack.skins[skin].joints.includes(found[0]))) {
+    throw new Error(`${name} is not a joint of the lod0 skin`);
+  }
+  return found[0];
 }
 
 /** Length of a clip in seconds: the last key of any of its tracks. */

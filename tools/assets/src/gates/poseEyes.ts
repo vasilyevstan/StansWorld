@@ -1,6 +1,6 @@
 import type { DecodedPack } from '../decodedPack';
 import { evaluatePose, multiply, worldMatrices, type Mat4 } from '../poseEvaluator';
-import { FPS } from './poseMeasure';
+import { FPS, GATE_JOINTS, jointIndex } from './poseMeasure';
 
 /*
  * Gate 6 instrument: how much of each eye a viewer sees, as a z-buffer of the posed decoded meshes.
@@ -179,8 +179,7 @@ export class EyeProbe {
     band = 'lod0',
   ) {
     this.band = ORIGIN_BAND(band);
-    this.head = pack.nodes.findIndex((n) => n.name.startsWith('j05'));
-    if (this.head < 0) throw new Error('gate 6: the pack has no j05 head joint');
+    this.head = jointIndex(pack, GATE_JOINTS.head);
     const meshes = pack.meshes.filter((m) => this.band(m.name) && isEye(m.name));
     if (meshes.length === 0) throw new Error(`gate 6: the pack has no ${band} eye mesh`);
   }
