@@ -52,20 +52,20 @@ hour, season, dayOfSeason, blend }`. Day 1 of the world is `day = 0` (the server
   `sunAt(time)` returns `{ declinationDeg, hourAngleDeg, elevationDeg, azimuthDeg, direction }`;
   azimuth is 0 = north, 90 = east, 180 = south, clockwise, in [0, 360). A `secondOfDay` outside
   [0, 86400) carries whole days into the day count: `{d, s + 86400}` equals `{d + 1, s}` in every
-  field except `hourAngleDeg`, which stays unwrapped and differs by 360, for every second count in
-  the domain; the time of day is kept at every `dayOfYear` in the domain.
+  field except `hourAngleDeg`, which stays unwrapped and differs by 360 up to the rounding of the
+  angle itself, for every second count in the domain; the time of day is kept at every `dayOfYear`
+  in the domain, whole or fractional.
 - **Daylight.** `daylightHours(dayOfYear)` is `2 acos(-tan(phi) tan(d)) / 15` with the declination of
   that day's solar noon (a fractional day is floored, a day outside 0..479 wraps), clamped to 24 and
   0 for polar day and night (`daylightHoursFor(latitudeDeg, declinationDeg)`; 59 N never reaches
   them). It is about 5.84 h at the winter solstice and 18.16 h at the summer one.
   `sunriseSunset(day)` returns the times at which the sun's centre is on the geometric horizon for
   the declination of that day's solar noon (the one `daylightHours` uses): symmetric about 12:00,
-  `sunsetSecondOfDay - sunriseSecondOfDay = 3600 * daylightHours`. The declination moves during the
-  day, so `sunAt` reads up to
-  0.072 degree from the horizon at these times and the exact crossings are up to 37 world seconds
-  away (measured over all 480 days; a start-of-day or end-of-day declination gives 0.20 degree and
-  95 s). Use `sunAt` when exact elevation matters. Noon elevation is 54.44 at the
-  summer solstice and 7.56 at the winter one.
+  `sunsetSecondOfDay - sunriseSecondOfDay = 3600 * daylightHours`. The declination moves during
+  the day, so `sunAt` reads up to 0.072 degree from the horizon at these times and the exact
+  crossings are up to 37 world seconds away (measured over all 480 days; a start-of-day or
+  end-of-day declination gives 0.20 degree and 95 s). Use `sunAt` when exact elevation matters.
+  Noon elevation is 54.44 at the summer solstice and 7.56 at the winter one.
 - **Axes.** World +x east, +y up, +z north, the client's camera at yaw 0 looking along +z (the scene
   maps world (x, y, z) to (x, y, -z), `apps/web/src/render/space.ts`). `sun.direction` is the unit
   vector from the ground toward the sun, `(cos el sin az, sin el, cos el cos az)`. At summer solstice
