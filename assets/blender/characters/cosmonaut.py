@@ -19,7 +19,7 @@ import mathutils
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib import atlas, rigspec, shapes, lids as lids_mod  # noqa: E402
+from lib import atlas, bodies, rigspec, shapes, lids as lids_mod  # noqa: E402
 from lib.shapes import Shape, capsule, card, disc, ellipsoid, path_tube, pillbox, stations_loft  # noqa: E402
 
 BAND_DETAIL = {'lodH': 1.0, 'lod0': 0.45, 'lod1': 0.24, 'lod2': 0.06}
@@ -139,17 +139,11 @@ def front_skin_probe(shape):
     return probe
 
 
-TORSO = [  # z, half width, half depth of the bare torso; the top closes into the neck
-    (0.335, 0.0, 0.0), (0.345, 0.075, 0.056), (0.385, 0.130, 0.056), (0.40, 0.138, 0.058), (0.425, 0.145, 0.060),
-    (0.445, 0.142, 0.076), (0.47, 0.138, 0.092), (0.50, 0.135, 0.100), (0.60, 0.145, 0.108), (0.68, 0.152, 0.106), (0.722, 0.125, 0.090),
-    (0.738, 0.066, 0.058), (0.745, 0.0, 0.0),
-]
-
-
 def torso_at(z, inflate=0.0):
-    zs = [t[0] for t in TORSO]
-    w = float(np.interp(z, zs, [t[1] for t in TORSO]))
-    d = float(np.interp(z, zs, [t[2] for t in TORSO]))
+    torso = bodies.spec()['torso']  # z, half width, half depth of the bare torso of the current body (lib/bodies.py)
+    zs = [t[0] for t in torso]
+    w = float(np.interp(z, zs, [t[1] for t in torso]))
+    d = float(np.interp(z, zs, [t[2] for t in torso]))
     k = 1.0 if w > 0 else 0.0
     return (0.0, 0.0, z), d + inflate * k, w + inflate * k  # (position, r_front, r_side)
 
@@ -254,6 +248,7 @@ def build_body(b):
     out = Parts('body', b.band)
     sh = out.main
     P = rigspec.joint_positions()
+    L = bodies.spec()['limb']
     S, R = b.seg, b.rings
     Hd = (lambda n: 4) if b.level == 0 else S  # regions the suit hides keep their primitive but stay minimal at lod2
     t = Shape()
@@ -275,8 +270,8 @@ def build_body(b):
         m = b.pick(2, 2, 1, 1)
         if b.level == 0 and s == -1:
             continue  # lod2: the right limbs are hidden under the suit and boots; each region keeps its left limb
-        capsule(sh, sh_p, el, 0.052 - k, 0.046 - k, Hd(20), R(5), 'skin', 'arms', mid=m)
-        capsule(sh, el, wr, 0.046 - k, 0.040 - k, Hd(20), R(4), 'skin', 'arms', cap0=False, cap1=False, mid=m)
+        capsule(sh, sh_p, el, (0.052 - k) * L, (0.046 - k) * L, Hd(20), R(5), 'skin', 'arms', mid=m)
+        capsule(sh, el, wr, (0.046 - k) * L, (0.040 - k) * L, Hd(20), R(4), 'skin', 'arms', cap0=False, cap1=False, mid=m)
         d = arm_dir(s)
         n_hand = len(sh.verts)
         ellipsoid(sh, wr + d * 0.020, (0.010, 0.022, 0.019), Hd(20), R(12), 'skin', 'hands', axes=frame_z(d))
@@ -284,8 +279,8 @@ def build_body(b):
         leg_n = 14 if s == 1 else 18
         hip, knee, ankle = (P[f'j{leg_n:02d}_thigh_{side}'][0], P[f'j{leg_n + 1:02d}_shin_{side}'][0],
                             P[f'j{leg_n + 2:02d}_foot_{side}'][0])
-        capsule(sh, hip, knee, 0.062 - k, 0.052 - k, Hd(20), R(5), 'skin', 'legs', mid=m)
-        capsule(sh, knee, ankle, 0.052 - k, 0.042 - k, Hd(20), R(4), 'skin', 'legs', mid=m)
+        capsule(sh, hip, knee, (0.062 - k) * L, (0.052 - k) * L, Hd(20), R(5), 'skin', 'legs', mid=m)
+        capsule(sh, knee, ankle, (0.052 - k) * L, (0.042 - k) * L, Hd(20), R(4), 'skin', 'legs', mid=m)
         x = ankle[0]
         foot = [((x, 0.092, 0.045), 0, 0), ((x, 0.086, 0.047), 0.040, 0.040), ((x, 0.05, 0.05), 0.048, 0.050),
                 ((x, -0.02, 0.046), 0.050, 0.040), ((x, -0.09, 0.040), 0.050, 0.034),
@@ -339,6 +334,7 @@ def build_suit_top(b):
     out = Parts('top_01_cosmonaut_suit', b.band)
     sh = out.main
     P = rigspec.joint_positions()
+    L = bodies.spec()['limb']
     S, R = b.seg, b.rings
     st = [torso_at(float(z), 0.016) for z in np.linspace(0.385, 0.734, max(R(9), 5))]
     if b.level == 0:  # lod2 drops the collar detail; the torso loft runs up over the neck instead
@@ -363,13 +359,13 @@ def build_suit_top(b):
         ellipsoid(panel, (dx, -0.1345, 0.584), (0.0085, 0.0045, 0.0085), S(12), R(5), mat, 'torso')
     patches = out.d('patches')
     f0 = len(patches.faces)
-    fx, fz = (0.088, 0.642) if LEGACY_DECALS else (0.062, 0.672)  # inside the strap (x 0.089..0.121), clear of the panel
+    fx, fz = (0.088, 0.642) if LEGACY_DECALS else (0.062 * bodies.torso_ratio(0.672), 0.672)  # inside the strap (x 0.089..0.121), clear of the panel
     ny = suit_y(fx, fz)
     disc(patches, (fx, ny - 0.002, fz), (0.35, -0.93, 0), 0.024 if LEGACY_DECALS else 0.02, 0.006, S(20), 'suit_trim', 'torso')
     fm = len(patches.faces)
     disc(patches, (fx, ny - 0.005, fz), (0.35, -0.93, 0), 0.015 if LEGACY_DECALS else 0.0125, 0.006, S(20), 'suit_accent', 'torso')
     f1 = len(patches.faces)
-    px0 = -0.088 if LEGACY_DECALS else -0.064
+    px0 = -0.088 if LEGACY_DECALS else -0.064 * bodies.torso_ratio(0.672)
     bounds = [f1]
     for i, mat in enumerate(('suit_trim', 'suit_main', 'suit_accent')):
         pz = (0.642 if LEGACY_DECALS else 0.672) + 0.009 * (1 - i)
@@ -384,17 +380,17 @@ def build_suit_top(b):
             axis_dir=(0, -1, 0), front=(0, 0, 1))
     pockets = out.d('pockets')
     for s in (1, -1):
-        px, pz = 0.105 * s, 0.53
+        px, pz = 0.105 * s * bodies.torso_ratio(0.53), 0.53
         pillbox(pockets, (px, suit_y(px, pz) - 0.001, pz), (0.032, 0.036, 0.006), S(12), 'suit_main', 'torso',
                 axis_dir=(0, -1, 0), front=(0, 0, 1), p=4.0)
         pillbox(pockets, (px, suit_y(px, pz + 0.022) - 0.005, pz + 0.022), (0.006, 0.034, 0.003), S(8), 'suit_accent',
                 'torso', axis_dir=(0, -1, 0), front=(0, 0, 1), p=3.0)
     hoses = out.d('hoses')
     for s in (1, -1):
-        conn = (0.052 * s, -0.133, 0.566)
+        conn = (0.052 * s * bodies.torso_ratio(0.57), -0.133, 0.566)
         capsule(hoses, (conn[0], conn[1] + 0.016, conn[2]), (conn[0], conn[1] - 0.008, conn[2]), 0.0165, 0.0165,
                 S(12), R(2), 'metal', 'torso', cap0=False, front=(0, 0, 1))
-        path = [(s * 0.176 * math.sin(th), -0.135 * math.cos(th) - 0.002, 0.57 - 0.03 * math.sin(th * 0.5))
+        path = [(s * 0.176 * bodies.torso_ratio(0.57) * math.sin(th), -0.135 * math.cos(th) - 0.002, 0.57 - 0.03 * math.sin(th * 0.5))
                 for th in np.linspace(0.55, 2.55, 11)]
         path_tube(hoses, [conn] + path[1:], 0.0115, S(10), 'suit_dark', 'torso')
     cuffs = out.d('cuffs', 1)
@@ -406,9 +402,9 @@ def build_suit_top(b):
         sh_p, el, wr = (P[f'j{n + 1:02d}_upper_arm_{side}'][0], P[f'j{n + 2:02d}_forearm_{side}'][0],
                         P[f'j{n + 3:02d}_hand_{side}'][0])
         d = arm_dir(s)
-        capsule(sh, sh_p, el, 0.067, 0.061, S(24), R(6), 'suit_main', 'arms')
-        capsule(sh, el, wr - d * 0.008, 0.061, 0.054, S(24), R(4), 'suit_main', 'arms', cap0=False, cap1=(b.level == 0 and not LEGACY_WRIST))
-        capsule(cuffs, wr - d * 0.032, wr + d * 0.010, 0.0615, 0.0615, S(24), R(2), 'suit_trim', 'arms',
+        capsule(sh, sh_p, el, 0.067 * L, 0.061 * L, S(24), R(6), 'suit_main', 'arms')
+        capsule(sh, el, wr - d * 0.008, 0.061 * L, 0.054 * L, S(24), R(4), 'suit_main', 'arms', cap0=False, cap1=(b.level == 0 and not LEGACY_WRIST))
+        capsule(cuffs, wr - d * 0.032, wr + d * 0.010, 0.0615 * L, 0.0615 * L, S(24), R(2), 'suit_trim', 'arms',
                 cap0=False, cap1=False, mid=1)
         # elbow pad on the back of the elbow: rounded pad, raised rim, centre seam
         epos = np.array([el[0] + 0.004 * s, 0.062, el[2]])
@@ -460,6 +456,7 @@ def build_suit_bottom(b):
     out = Parts('bottom_01_cosmonaut_suit', b.band)
     sh = out.main
     P = rigspec.joint_positions()
+    L, dx_leg = bodies.spec()['limb'], rigspec.LEG_X - 0.085
     S, R = b.seg, b.rings
     st = [torso_at(max(float(z), 0.3451), 0.014) for z in np.linspace(0.300, 0.47, R(7))]
     st[0] = ((0, 0, 0.300), st[0][1] * 0.9, st[0][2] * 0.9)
@@ -483,25 +480,25 @@ def build_suit_bottom(b):
         inseam = []
         for z in np.linspace(0.335, 0.175, 5):
             t = (0.36 - z) / 0.16
-            inseam.append((s * (rigspec.LEG_X + 0.005 * t - (0.072 - 0.008 * t) + 0.0005), 0.0, z))
+            inseam.append((s * (rigspec.LEG_X + 0.005 * t - (0.072 - 0.008 * t) * L + 0.0005), 0.0, z))
         path_tube(hems, inseam, 0.0028, S(6), 'suit_dark', 'legs')
     for s in (1, -1):
         side = 'l' if s == 1 else 'r'
         n = 14 if s == 1 else 18
         hip, knee = P[f'j{n:02d}_thigh_{side}'][0], P[f'j{n + 1:02d}_shin_{side}'][0]
-        capsule(sh, hip, knee, 0.072, 0.064, S(24), R(6), 'suit_main', 'legs')
+        capsule(sh, hip, knee, 0.072 * L, 0.064 * L, S(24), R(6), 'suit_main', 'legs')
         hem = np.array([knee[0], 0.0, 0.145])
-        capsule(sh, knee, hem, 0.064, 0.061, S(24), R(4), 'suit_main', 'legs', cap0=False, cap1=False)
-        capsule(hems, hem + (0, 0, 0.012), hem - (0, 0, 0.018), 0.0665, 0.0665, S(24), R(2), 'suit_trim', 'legs',
+        capsule(sh, knee, hem, 0.064 * L, 0.061 * L, S(24), R(4), 'suit_main', 'legs', cap0=False, cap1=False)
+        capsule(hems, hem + (0, 0, 0.012), hem - (0, 0, 0.018), 0.0665 * L, 0.0665 * L, S(24), R(2), 'suit_trim', 'legs',
                 cap0=False, cap1=False, mid=1)
-        kp = np.array([knee[0], -0.0625, knee[2] + 0.006])
+        kp = np.array([knee[0], -0.0625 * L, knee[2] + 0.006])
         pillbox(pads, kp, (0.050, 0.042, 0.0105), S(20), 'suit_dark', 'legs', axis_dir=(0, -1, 0), front=(0, 0, 1), p=4.0)
         rim = [kp + np.array([0.040 * math.cos(a), -0.0102, 0.046 * math.sin(a)]) for a in np.linspace(0, 2 * math.pi, 17)]
         path_tube(pads, rim, 0.0038, S(8), 'suit_accent', 'legs', cap=False)
         path_tube(pads, [kp + (-0.036, -0.0122, 0), kp + (0.036, -0.0122, 0)], 0.0026, S(6), 'metal', 'legs')
-        pillbox(pockets, (s * 0.1555, -0.01, 0.285), (0.042, 0.012, 0.0085), S(12), 'suit_accent', 'legs',
+        pillbox(pockets, (s * (0.1555 + dx_leg + 0.0705 * (L - 1.0)), -0.01, 0.285), (0.042, 0.012, 0.0085), S(12), 'suit_accent', 'legs',
                 axis_dir=(s, 0, 0), front=(0, 0, 1))
-        pillbox(pockets, (s * 0.1600, -0.01, 0.300), (0.036, 0.0055, 0.0035), S(8), 'suit_main', 'legs',
+        pillbox(pockets, (s * (0.1600 + dx_leg + 0.0705 * (L - 1.0)), -0.01, 0.300), (0.036, 0.0055, 0.0035), S(8), 'suit_main', 'legs',
                 axis_dir=(s, 0, 0), front=(0, 0, 1), p=3.0)
     return out
 
@@ -592,21 +589,22 @@ def build_backpack(b):
     pillbox(sh, (0, 0.126, 0.565), (0.050, 0.095, 0.010), S(20), 'pack_trim', 'pack', p=4.0, axis_dir=(0, 1, 0),
             front=(0, 0, 1))
     valves, straps, antenna = out.d('valves', 1), out.d('straps'), out.d('antenna')
+    rs = bodies.torso_ratio(0.69)  # the straps follow the shoulders, the pack itself is shared
     for s in (1, -1):
         capsule(sh, (0.072 * s, 0.262, 0.44), (0.072 * s, 0.262, 0.64), 0.036, 0.036, S(20), R(4), 'pack_trim', 'pack',
                 mid=2, front=(0, 1, 0))
         capsule(valves, (0.072 * s, 0.262, 0.66), (0.072 * s, 0.262, 0.690), 0.013, 0.013, S(12), R(3), 'boot_trim',
                 'pack', mid=1, front=(0, 1, 0))
         ellipsoid(valves, (0.072 * s, 0.262, 0.698), (0.024, 0.006, 0.024), S(16), R(4), 'pack_accent', 'pack')
-        strap = [(0.105 * s, 0.10, 0.680), (0.107 * s, 0.07, 0.740), (0.106 * s, 0.0, 0.757), (0.105 * s, -0.06, 0.738),
-                 (0.105 * s, -0.112, 0.690), (0.105 * s, -0.128, 0.640)]
+        strap = [(0.105 * rs * s, 0.10, 0.680), (0.107 * rs * s, 0.07, 0.740), (0.106 * rs * s, 0.0, 0.757), (0.105 * rs * s, -0.06, 0.738),
+                 (0.105 * rs * s, -0.112, 0.690), (0.105 * rs * s, -0.128, 0.640)]
         path_tube(straps, strap, 0.016, S(10), 'pack_trim', 'pack', flat=0.32, front=(1, 0, 0))
-        pillbox(straps, (0.105 * s, -0.130, 0.636), (0.018, 0.014, 0.0055), S(10), 'metal', 'pack', axis_dir=(0, -1, 0),
+        pillbox(straps, (0.105 * rs * s, -0.130, 0.636), (0.018, 0.014, 0.0055), S(10), 'metal', 'pack', axis_dir=(0, -1, 0),
                 front=(0, 0, 1), p=3.0)
     # short antenna on the top corner of the pack, well below and behind the dome silhouette
-    path_tube(antenna, [(0.105, 0.225, 0.700), (0.105, 0.225, 0.745), (0.105, 0.225, 0.790)], 0.0095, S(8), 'metal',
+    path_tube(antenna, [(0.105 * rs, 0.225, 0.700), (0.105 * rs, 0.225, 0.745), (0.105 * rs, 0.225, 0.790)], 0.0095, S(8), 'metal',
               'antenna')
-    ellipsoid(antenna, (0.105, 0.225, 0.800), (0.016, 0.016, 0.016), S(12), R(6), 'light_red', 'antenna')
+    ellipsoid(antenna, (0.105 * rs, 0.225, 0.800), (0.016, 0.016, 0.016), S(12), R(6), 'light_red', 'antenna')
     return out
 
 
@@ -1007,7 +1005,9 @@ def prepare(out_dir):
     global _ASSETS
     if _ASSETS is not None:
         return _ASSETS
+    previous = rigspec.use_body('male')  # the one atlas of both bodies is laid out and painted from the male lodH
     parts = build_parts('lodH')
+    rigspec.use_body(previous)
     islands = {}
     for node, out in parts.items():
         for shape in [out.main, *out.det.values()]:
@@ -1143,8 +1143,12 @@ def empty(name, parent=None):
     return obj
 
 
-def build_character(bands=('lodH', 'lod0'), assets=None, suffix='', location=(0, 0, 0), nodes=NODES, maps_dir=None):
-    """Create armature, Parts and every node in every band. Returns (armature, {band: [objects]}, stats)."""
+def build_character(bands=('lodH', 'lod0'), assets=None, suffix='', location=(0, 0, 0), nodes=NODES, maps_dir=None,
+                    body=None):
+    """Create armature, Parts and every node in every band. Returns (armature, {band: [objects]}, stats).
+    `body` ('male' or 'female') selects the body spec for this and every later build until another is chosen."""
+    if body is not None:
+        rigspec.use_body(body)
     rigspec.check_spec()
     assets = assets or prepare(maps_dir)
     arm = rigspec.build_armature(bpy, 'Armature' + suffix)
@@ -1806,12 +1810,13 @@ def lid1_gate_report(assets, arm, objects):
 
 def main():
     from lib import cli, export, scene
-    args = cli.parse_args(lambda parser: parser.add_argument('--out', required=True))
+    args = cli.parse_args(lambda parser: (parser.add_argument('--out', required=True),
+                                          parser.add_argument('--body', default='male', choices=sorted(bodies.BODIES))))
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     scene.reset_scene()
     assets = prepare(out_dir)
-    arm, objects, stats = build_character(ALL_BANDS, assets)
+    arm, objects, stats = build_character(ALL_BANDS, assets, body=args.body)
     for band in ALL_BANDS:
         total = sum(t for (node, _d, b2), t in stats.items() if b2 == band and node != 'hair_03_short_cropped')
         print(f'TRIANGLES {band} {total}')
@@ -1838,9 +1843,10 @@ def main():
     print(f'BINDPOSE {rigspec.BIND_POSE}')
     from characters import clips
     clips.author(arm, objects['lod0'])
-    export.export_glb(out_dir / 'cosmonaut.glb')
-    (out_dir / 'cosmonaut.materials.json').write_text(json.dumps(assets.materials_json, indent=2, sort_keys=True) + '\n')
-    print('COSMONAUT_OK', out_dir / 'cosmonaut.glb')
+    suffix = '' if args.body == 'male' else '_' + args.body
+    export.export_glb(out_dir / f'cosmonaut{suffix}.glb')
+    (out_dir / f'cosmonaut{suffix}.materials.json').write_text(json.dumps(assets.materials_json, indent=2, sort_keys=True) + '\n')
+    print('COSMONAUT_OK', out_dir / f'cosmonaut{suffix}.glb')
 
 
 if __name__ == '__main__':

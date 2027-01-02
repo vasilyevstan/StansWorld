@@ -1,7 +1,8 @@
 """The shared humanoid rig: joint table, bind pose (A-pose), armature builder and skinning helpers.
 
 Topology, LOD sets and remaps live in characters/humanoid_rig.json (read by Node too); the bind-pose
-positions are computed here from the proportions below. One bind pose serves both bodies.
+positions are computed here from the proportions below and the body spec (lib/bodies.py, `use_body`).
+One joint table and one bind pose (A30) serve both bodies; only the joint positions follow the body.
 Blender convention: Z up, the character faces -Y, its left side is +X (glTF export turns -Y into +Z).
 """
 
@@ -10,6 +11,8 @@ import math
 from pathlib import Path
 
 import numpy as np
+
+from . import bodies
 
 RIG_JSON = Path(__file__).resolve().parents[1] / 'characters' / 'humanoid_rig.json'
 
@@ -24,7 +27,8 @@ HEAD_Z = 0.80
 HEAD_TOP = HEIGHT
 HEAD_CENTER = (0.0, 0.0, 1.0)
 SHOULDER_Z = 0.69
-SHOULDER_X = 0.17
+SHOULDER_X = 0.17  # the three body-dependent numbers are set by use_body (male values here)
+CLAV_X = 0.05
 BIND_POSE = 'A30'  # named bind pose; M1c-4 derives its one T-pose from it with one deterministic function
 ARM_ANGLE = math.radians(30.0)  # A-pose: arms hang 30 degrees off the vertical
 UPPER_ARM, FOREARM, HAND = 0.17, 0.15, 0.10
@@ -32,6 +36,15 @@ KNEE_Z = 0.20
 ANKLE_Z = 0.075
 LEG_X = 0.085
 EYE_X, EYE_Y, EYE_Z = 0.050, -0.1533, 0.975  # eyeball centres of the male cosmonaut: the lid pivots follow the face
+
+
+def use_body(name):
+    """Select the body whose joint positions joint_positions() returns (lib/bodies.py); returns the previous name."""
+    global SHOULDER_X, CLAV_X, LEG_X
+    previous = bodies.use(name)
+    spec = bodies.spec()
+    SHOULDER_X, CLAV_X, LEG_X = spec['shoulder_x'], spec['clav_x'], spec['leg_x']
+    return previous
 
 
 def load_spec():
@@ -58,7 +71,7 @@ def joint_positions():
 
     for side, s in (('l', 1), ('r', -1)):
         num = {'l': 6, 'r': 10}[side]
-        clav = np.array([0.05 * s, 0.0, SHOULDER_Z])
+        clav = np.array([CLAV_X * s, 0.0, SHOULDER_Z])
         sh = np.array([SHOULDER_X * s, 0.0, SHOULDER_Z])
         d = _arm_dir(s)
         elbow = sh + d * UPPER_ARM
