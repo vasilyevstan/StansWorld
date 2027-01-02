@@ -6,15 +6,19 @@ import { CharacterRuntimeError } from './errors';
 // own bookkeeping (queue, holders, the closed state) is the real one.
 const mocks = vi.hoisted(() => ({
   log: [] as string[],
-  loads: [] as { pack: string; finish: (asset: unknown) => void }[],
+  loads: [] as {
+    pack: string;
+    finish: (asset: unknown) => void;
+    fail: (error: unknown) => void;
+  }[],
 }));
 
 vi.mock('./asset', () => ({
   Asset: class {},
   loadAsset: vi.fn(
     (pack: string) =>
-      new Promise((resolve) => {
-        mocks.loads.push({ pack, finish: resolve });
+      new Promise((resolve, reject) => {
+        mocks.loads.push({ pack, finish: resolve, fail: reject });
       }),
   ),
 }));
@@ -294,6 +298,62 @@ describe('CharacterRuntime.dispose', () => {
     mocks.loads[0].finish(pack('a'));
     await done;
     expect(await first).toBe('disposed');
+  });
+
+  it('a load that fails after dispose() was called settles the spawn as disposed', async () => {
+    const { parent, runtime } = make();
+    const spawned = code(runtime.spawn('a', {} as never));
+    await tick();
+    const done = runtime.dispose();
+    mocks.loads[0].fail(new Error('network failed'));
+    await done;
+    expect(await spawned).toBe('disposed');
+    expect(closedState(runtime, parent)).toEqual(EMPTY);
+    expect(mocks.log).toEqual(['pool', 'loader']);
+  });
+
+  it('a listener that disposes the runtime while the spawn attaches makes the spawn settle disposed and give the instance back', async () => {
+    const { parent, runtime } = make();
+    let done: Promise<void> | undefined;
+    parent.addEventListener('childadded', () => {
+      done = runtime.dispose();
+    });
+    const spawned = code(runtime.spawn('a', {} as never));
+    await tick();
+    mocks.loads[0].finish(pack('a'));
+    await tick();
+    expect(done, 'the listener ran').toBeDefined();
+    await done;
+    expect(await spawned).toBe('disposed');
+    expect(closedState(runtime, parent)).toEqual(EMPTY);
+    expect(mocks.log).toEqual(['instance', 'asset a', 'pool', 'loader']);
+  });
+
+  it('a release that throws does not stop the teardown: every step runs and the first error is the rejection', async () => {
+    const { parent, runtime } = make();
+    const first = runtime.spawn('a', {} as never);
+    await tick();
+    mocks.loads[0].finish({
+      ...pack('a'),
+      dispose: () => {
+        mocks.log.push('asset a');
+        throw new Error('release failed');
+      },
+    });
+    await first;
+    const second = runtime.spawn('b', {} as never);
+    await tick();
+    mocks.loads[1].finish(pack('b'));
+    await second;
+    const done = runtime.dispose();
+    const message = await done.then(
+      () => 'resolved',
+      (error: Error) => error.message,
+    );
+    expect(message).toBe('release failed');
+    expect(runtime.dispose()).toBe(done);
+    expect(closedState(runtime, parent)).toEqual(EMPTY);
+    expect(mocks.log).toEqual(['instance', 'asset a', 'instance', 'asset b', 'pool', 'loader']);
   });
 
   it('does nothing in update() once closed', async () => {
