@@ -292,12 +292,12 @@ def build_body(b):
         ellipsoid(eyes, (x, ey + 0.0012, z), (0.0085, 0.005, 0.0085), S(14), R(8), 'pupil', 'rigid_head')
         ellipsoid(eyes, (x + 0.0062, ey + 0.0005, z + 0.0068), (0.0052, 0.005, 0.0052), S(10), R(6), 'eye_hi',
                   'rigid_head')
-        lids_mod.lid_shells(lids, (x, cy, z), 'l' if s > 0 else 'r', S(24), R(8), out.marks['head'], (sh.islands[out.marks['head']]['w'], sh.islands[out.marks['head']]['h']))
-        lids_mod.lash_ribbon(lids, (x, cy, z), 'l' if s > 0 else 'r', b.level)
+        ellipsoid(lids, (x, cy, z), (rX * 1.07, rY * 1.20, rZ * 1.07), S(24), R(8), 'skin', 'rigid_head',
+                  phi=(37.0, 90.0)); lids_mod.lid_shells(lids, (x, cy, z), 'l' if s > 0 else 'r', S(24), R(8), out.marks['head'], (sh.islands[out.marks['head']]['w'], sh.islands[out.marks['head']]['h']), b.level)
     brows = out.d('brows')
     for s in (1, -1):
         brow = brow_path(s)
-        path_tube(brows, brow, BROW_R, S(8), 'hair', 'rigid_head')
+        path_tube(brows, brow, BROW_R, S(8), 'hair', 'rigid_head'); lids_mod.lash_ribbon(lids, (EYE_X * s, head_surface_y(EYE_X * s, 0.975) + 0.30 * 0.024, 0.975), 'l' if s > 0 else 'r', b.level, brows, next(iter(brows.islands)))
     ellipsoid(out.d('nose'), (0, head_surface_y(0, 0.945) + 0.002, 0.945), (0.016, 0.019, 0.016), S(14), R(8),
               'skin', 'rigid_head')
     smile = []

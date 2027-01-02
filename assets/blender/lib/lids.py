@@ -1,8 +1,9 @@
-"""The eyelids of the cosmonaut: half shells of one ellipsoid and a lash ribbon, built closed and turned back about the
-eyeball centre until they sit inside the head (nothing shows in bind pose).
+"""The closing eyelids of the cosmonaut, added on top of the M1c-1 cap arch (which stays exactly as built): two half
+shells per eye plus a lash ribbon, all built closed and turned back about the eyeball centre until they sit inside the
+head (nothing of them shows in bind pose).
 
-The shells sample plain skin texels inside the head island (no island of their own); the lash ribbon uses the old
-M1c-1 cap island `295.0` at its old size, so every island rect of the atlas stays where it was.
+The shells sample plain skin texels inside the head island; the lash samples existing dark hair texels inside the
+brow island. No island of their own, so the atlas stays byte-identical to M1c-1.
 """
 
 import math
@@ -11,21 +12,33 @@ import numpy as np
 
 from .shapes import Shape, ellipsoid
 
-LID_RADII = (0.0255, 0.031, 0.0375)  # hug the eyeball (0.024, 0.024, 0.036); y clears the iris front (0.027) and highlight (0.0285)
+RADII = {'up': (0.0235, 0.031, 0.0375), 'lo': (0.0235, 0.032, 0.038)}  # eyeball is (0.024, 0.024, 0.036); x < 0.024 hides the lateral rims in bind
+COARSE = {3: (1.0, 1.0, 1.0), 2: (1.0, 1.11, 1.02)}  # lod0 scales of the shell radii: y = 1 / cos(half a facet) keeps the closed lid in front of the catch-light, z keeps the eyeball covered
 LID_OVERLAP = 5.0  # degrees the two half shells overlap at the closed seam
-LID_OPEN = {'up': 90.0, 'lo': 90.0}  # degrees the lids are turned back in bind pose (anything 82 to 98 hides them in the head)
-WINDOW = (0.4911, 0.6192, 0.2574, 0.4093)  # u0, u1, v0, v1 of 72 x 72 plain-skin texels inside the head island (scanned)
-CAP_LABEL = '295.0'  # the M1c-1 lid cap island: kept at its size for the lash ribbon
-CAP_SIZE = {3: (0.07888, 0.02694), 2: (0.07588, 0.02688)}
-CAP_QUALITY = 0.952  # island_quality of the cap island as packed (the M1c-1 cap had 0.972); keeps its packed size
-LASH = {'half_len': 0.0235, 'sag': 0.002, 'centre_w': 0.0033, 'end_w': 0.0012, 'lift': 0.0003}
+LID_OPEN = {'up': 90.0, 'lo': 90.0}  # degrees the lids are turned back in bind pose
+WINDOW = (0.4911, 0.6192, 0.2574, 0.4093)  # u0, u1, v0, v1 of 72 x 72 plain-skin texels inside the head island
+LASH_WINDOW = (0.2778, 0.7222, 0.3, 0.5667)  # u0, u1, v0, v1 of 16 x 16 dark hair texels inside the brow island
+LASH = {'half_len': 0.019, 'sag': 0.002, 'centre_w': 0.0033, 'end_w': 0.0012, 'lift': 0.0003}
 LASH_SEGMENTS = {3: 32, 2: 12}
+SHELL_GRID = {3: None, 2: (7, 4)}  # (segments, rings) of a lod0 half shell; None takes the caller's grid
 SKIN_RULES = {
     'lid_up_l': (['j22_lid_up_l'], None),
     'lid_up_r': (['j24_lid_up_r'], None),
     'lid_lo_l': (['j23_lid_lo_l'], None),
     'lid_lo_r': (['j25_lid_lo_r'], None),
 }
+
+
+PATH_KEYS = ((0.0, 0.0), (30.0, 30.0), (60.0, 55.0), (75.0, 65.0), (90.0, 75.0))  # (upper, lower) degrees at alpha 0, 1/4, 1/2, 3/4, 1
+
+
+def lid_angles(alpha):
+    """(upper, lower) lid rotation in degrees for a closing amount alpha, 0 open to 1 closed: piecewise linear, monotone, one pair for every band."""
+    a = min(1.0, max(0.0, float(alpha))) * (len(PATH_KEYS) - 1)
+    i = min(int(a), len(PATH_KEYS) - 2)
+    f = a - i
+    (u0, l0), (u1, l1) = PATH_KEYS[i], PATH_KEYS[i + 1]
+    return u0 + (u1 - u0) * f, l0 + (l1 - l0) * f
 
 
 def lid_angle(which):
@@ -38,21 +51,24 @@ def lid_axes(which):
     return np.array([[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]])
 
 
-def lid_shells(shape, centre, side, seg, rings, head_label, head_size):
+def lid_shells(shape, centre, side, seg, rings, head_label, head_size, level=3):
     """Both shells of one eye, mapped onto the plain-skin window of the head island."""
     u0, u1, v0, v1 = WINDOW
+    seg, rings = SHELL_GRID.get(level) or (seg, rings)
     for which, tag, phi in (('up', f'lid_up_{side}', (-LID_OVERLAP, 90.0)), ('lo', f'lid_lo_{side}', (-90.0, LID_OVERLAP))):
         t = Shape()
-        ellipsoid(t, centre, LID_RADII, seg, rings, 'skin', tag, axes=lid_axes(which), phi=phi, share=(head_label, head_size))
+        kx, ky, kz = COARSE.get(level, (1.0, 1.0, 1.0))
+        ellipsoid(t, centre, (RADII[which][0] * kx, RADII[which][1] * ky, RADII[which][2] * kz), seg, rings, 'skin', tag, axes=lid_axes(which), phi=phi, share=(head_label, head_size))
         t.uvs = [[(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v) for u, v in face] for face in t.uvs]
         shape.merge(t)
 
 
-def lash_ribbon(shape, centre, side, level):
+def lash_ribbon(shape, centre, side, level, brows, brow_label):
     """A thin dark ribbon on the closed seam of the upper lid: sags in the middle, wider at the centre."""
     n = LASH_SEGMENTS.get(level, LASH_SEGMENTS[2])
     cx, cy, cz = centre
-    rx, ry, rz = LID_RADII
+    rx, ry, rz = RADII['up']
+    ry *= COARSE.get(level, (1.0, 1.0, 1.0))[1]
     a = lid_angle('up')
     c, s = math.cos(a), math.sin(a)
     rows = []
@@ -68,18 +84,11 @@ def lash_ribbon(shape, centre, side, level):
             pair.append((cx + dx, cy + dy * c - dz * s, cz + dy * s + dz * c))
         rows.append(pair)
     verts = np.array([p for pair in rows for p in pair])
-    area = 0.0
-    faces = []
-    for i in range(n):
-        f = (2 * i, 2 * i + 1, 2 * i + 3, 2 * i + 2)
-        faces.append(f)
-        p0, p1, p2, p3 = (verts[j] for j in f)
-        area += 0.5 * (np.linalg.norm(np.cross(p1 - p0, p2 - p0)) + np.linalg.norm(np.cross(p2 - p0, p3 - p0)))
-    w, h = CAP_SIZE.get(level, CAP_SIZE[2])
-    kk = math.sqrt(CAP_QUALITY ** 2 * area / (w * h))  # the uv area of each ribbon, as a fraction of its island
-    ka, kb = kk * 1.4, kk / 1.4
+    faces = [(2 * i, 2 * i + 1, 2 * i + 3, 2 * i + 2) for i in range(n)]
+    u0, u1, v0, v1 = LASH_WINDOW
     uvs = []
     for i in range(n):
-        ua, ub = 0.5 + ka * (i / n - 0.5), 0.5 + ka * ((i + 1) / n - 0.5)
-        uvs.append([(ua, 0.5 + kb / 2), (ua, 0.5 - kb / 2), (ub, 0.5 - kb / 2), (ub, 0.5 + kb / 2)])
-    shape.add(verts, faces, 'hair', f'lid_up_{side}', uvs=uvs, label=CAP_LABEL, size=(w, h))
+        ua, ub = u0 + (u1 - u0) * i / n, u0 + (u1 - u0) * (i + 1) / n
+        uvs.append([(ua, v1), (ua, v0), (ub, v0), (ub, v1)])
+    isl = brows.islands[brow_label]
+    shape.add(verts, faces, 'hair', f'lid_up_{side}', uvs=uvs, label=brow_label, size=(isl['w'], isl['h']))
