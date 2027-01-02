@@ -331,17 +331,31 @@ describe('the cosmonaut target wires its own gates', () => {
         return gate(n, doc).join('\n');
       };
 
-      it('gate 9: the right side down, the head toward -X, the head below the pelvis, supine, prone', () => {
-        // Each pose keeps every other gate 9 condition true, so only its own measure can fail.
+      // Each pose keeps every other gate 9 condition true, so only its own measure can fail; one call each keeps every test short.
+      it('gate 9: the right side down fails the arm fraction', () => {
         expect(findings(9, lie(mul(about('x', 180), base)))).toContain('arm fraction');
+      });
+
+      it('gate 9: the head toward -X fails the head direction only', () => {
         const headMinusX = findings(9, lie(mul(about('y', 180), base)));
         expect(headMinusX).toContain('from +X');
         expect(headMinusX).not.toContain('arm fraction');
+      });
+
+      it('gate 9: the head below the pelvis fails the spine, not the arm fraction', () => {
         const headBelow = findings(9, lie(about('z', -120)));
         expect(headBelow).toContain('from horizontal');
         expect(headBelow).not.toContain('arm fraction');
-        expect(findings(9, lie(mul(about('x', 90), base)))).toContain('arm fraction');
-        expect(findings(9, lie(mul(about('x', -90), base)))).toContain('arm fraction');
+      });
+
+      it.each([
+        ['supine', 90],
+        ['prone', -90],
+      ] as const)('gate 9: %s fails the arm fraction', (_, degrees) => {
+        expect(findings(9, lie(mul(about('x', degrees), base)))).toContain('arm fraction');
+      });
+
+      it('gate 9: the reference lying pose passes', () => {
         expect(findings(9, lie(base))).toBe('');
       });
 
