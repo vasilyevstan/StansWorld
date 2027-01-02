@@ -155,19 +155,21 @@ export function declinationDeg(tDays: number): number {
 // The sun for a world time. Local solar time is the world's secondOfDay: solar noon is 12:00
 // exactly (no equation of time, longitude, refraction or disc radius). dayOfYear and secondOfDay
 // must each be finite and within +-8.64e15; outputs are then in range. A secondOfDay outside
-// [0, 86400) is not carried into the day: it behaves as that many seconds on the given day, so
-// {d, s + 86400} equals {d + 1, s} in every field except hourAngleDeg, which stays unwrapped and
-// differs by exactly 360.
+// [0, 86400) carries whole days into the day count: {d, s + 86400} equals {d + 1, s} in every
+// field except hourAngleDeg, which stays unwrapped and differs by 360, for every second count in
+// the domain. The time of day is kept at every dayOfYear in the domain.
 export function sunAt(time: Pick<WorldTime, 'dayOfYear' | 'secondOfDay'>): Sun {
   inDomain(time.dayOfYear, 'dayOfYear');
   inDomain(time.secondOfDay, 'secondOfDay');
-  const tDays = time.dayOfYear + time.secondOfDay / SECONDS_PER_DAY;
+  const carry = Math.floor(time.secondOfDay / SECONDS_PER_DAY);
+  const second = time.secondOfDay - carry * SECONDS_PER_DAY;
+  const tDays = floorMod(time.dayOfYear + carry, DAYS_PER_YEAR) + second / SECONDS_PER_DAY;
   const declinationValue = declination(tDays);
   const hourAngleDeg = DEGREES_PER_HOUR * (time.secondOfDay / SECONDS_PER_HOUR - 12);
 
   const phi = LATITUDE_DEG * DEG;
   const delta = declinationValue * DEG;
-  const hourAngle = hourAngleDeg * DEG;
+  const hourAngle = DEGREES_PER_HOUR * (second / SECONDS_PER_HOUR - 12) * DEG;
   const east = -Math.cos(delta) * Math.sin(hourAngle);
   const north =
     Math.sin(delta) * Math.cos(phi) - Math.cos(delta) * Math.sin(phi) * Math.cos(hourAngle);
@@ -210,7 +212,7 @@ export function daylightHours(dayOfYear: number): number {
 export interface SunriseSunset {
   // Seconds of the solar day at which the sun's centre is on the geometric horizon for the
   // declination of that day's solar noon (the one daylightHours uses): symmetric about 12:00,
-  // so sunset - sunrise = daylightHours. Because the declination moves during the day, sunAt
+  // so sunsetSecondOfDay - sunriseSecondOfDay = 3600 * daylightHours. Because the declination moves during the day, sunAt
   // reads up to 0.072 degree from the horizon at these times, and the exact crossings are up to
   // 37 world seconds away (measured over all 480 days). Use sunAt when exact elevation matters.
   sunriseSecondOfDay: number;
