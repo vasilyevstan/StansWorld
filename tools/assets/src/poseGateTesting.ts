@@ -33,6 +33,10 @@ export function poseGateDocument(): Document {
     ['j05_head', 'j03_spine2', [0, 0.3, 0]],
     ['j07_upper_arm_l', 'j03_spine2', [0.2, 0, 0]],
     ['j11_upper_arm_r', 'j03_spine2', [-0.2, 0, 0]],
+    ['j22_lid_up_l', 'j05_head', [0.03, 0.05, 0.1]],
+    ['j23_lid_lo_l', 'j05_head', [0.03, 0.03, 0.1]],
+    ['j24_lid_up_r', 'j05_head', [-0.03, 0.05, 0.1]],
+    ['j25_lid_lo_r', 'j05_head', [-0.03, 0.03, 0.1]],
   ];
   const nodes = new Map<string, Node>();
   const bind = new Map<string, [number, number, number]>();
@@ -123,6 +127,13 @@ export function poseGateDocument(): Document {
     weights: [1, 0],
   }));
   for (const band of ['lod0', 'lod1', 'lod2']) addMesh(`plate_${band}`, plate, 'OPAQUE');
+  const lids: Vertex[] = [];
+  for (const joint of ['j22_lid_up_l', 'j23_lid_lo_l', 'j24_lid_up_r', 'j25_lid_lo_r']) {
+    const [x, y, z] = bind.get(joint)!;
+    for (const d of [0, 0.01, 0.02])
+      lids.push({ at: [x + d, y, z + d * d], joints: [joint, 'j00_root'], weights: [1, 0] });
+  }
+  for (const band of ['lod0', 'lod1']) addMesh(`body__eyelids_${band}`, lids, 'OPAQUE');
 
   // Height of the pelvis that puts the lowest vertex of the rolled body on the floor.
   const floorHeight = (roll: number): number => {

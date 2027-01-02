@@ -201,6 +201,24 @@ describe('the cosmonaut target wires its own gates', () => {
       expect(gate(2, clipDocument())).toEqual([]);
     });
 
+    it('gate 6: a lod1 eye that lost its lower lid joint', () => {
+      const doc = clipDocument();
+      const lids = doc
+        .getRoot()
+        .listNodes()
+        .find((n) => n.getName() === 'body__eyelids_lod1')!;
+      const primitive = lids.getMesh()!.listPrimitives()[0];
+      const joints = primitive.getAttribute('JOINTS_0')!;
+      const lower = doc
+        .getRoot()
+        .listSkins()[0]
+        .listJoints()
+        .findIndex((j) => j.getName() === 'j23_lid_lo_l');
+      joints.setArray(Uint16Array.from(joints.getArray()!, (j) => (j === lower ? 0 : j)));
+      expect(gate(6, doc).join('\n')).toContain('no weight on j23_lid_lo_l');
+      expect(gate(6, clipDocument())).toEqual([]);
+    });
+
     it('gate 7: a lod1 body that is not skinned like its lod0', () => {
       const doc = clipDocument();
       const body = doc

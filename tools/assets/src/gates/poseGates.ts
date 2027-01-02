@@ -1,6 +1,7 @@
 import type { Document } from '@gltf-transform/core';
 import { readDecodedPack } from '../decodedPack';
 import { NEEDS_DECODED_PACK, checkClipStructure } from './clips';
+import { checkLod1Lids } from './poseGuard';
 import { checkPoseMotion, hasAllClips } from './poseMotion';
 import { checkSurfaceTransfer } from './poseTransfer';
 
@@ -14,5 +15,5 @@ export function checkPoseGates(decoded: Document | undefined): string[] {
   const pack = readDecodedPack(decoded);
   const structure = checkClipStructure(pack);
   if (structure.length > 0 || !hasAllClips(pack)) return structure;
-  return [...checkPoseMotion(pack), ...checkSurfaceTransfer(pack)];
+  return [...checkPoseMotion(pack), ...checkSurfaceTransfer(pack), ...checkLod1Lids(pack)];
 }
