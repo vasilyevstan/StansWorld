@@ -191,9 +191,9 @@ describe('user code that throws in a lifecycle step (E9)', () => {
 
   it("F2: the listener disposes and the asset throws while the spawn gives back: disposed once, the release error is the runtime's", async () => {
     const { parent, runtime } = make();
-    let done: Promise<void> | undefined;
+    let done: Promise<unknown> | undefined;
     parent.addEventListener('childadded', () => {
-      done = runtime.dispose();
+      done = settled(runtime.dispose());
     });
     const thrown: Error[] = [];
     const { asset } = makeAsset('a', thrown);
@@ -202,7 +202,7 @@ describe('user code that throws in a lifecycle step (E9)', () => {
     const outcome = await spawned;
     expect((outcome as CharacterRuntimeError).code).toBe('disposed');
     expect(thrown.length, 'the asset threw').toBeGreaterThan(0);
-    expect(await settled(done as Promise<void>)).toBe(thrown[0]);
+    expect(await done).toBe(thrown[0]);
     nothingLeft(runtime, parent, asset);
     expect(leases('a')).toBe(1);
   });
@@ -292,6 +292,59 @@ describe('user code that throws in a lifecycle step (E9)', () => {
     expect(caught).toBe(thrown[0]);
     expect(materialDisposed).toBe(1);
     expect(leases('a')).toBe(1);
+  });
+
+  it('a load that finishes after dispose() and whose asset throws while it is freed inline: the spawn is disposed, dispose() rejects with that error', async () => {
+    const { parent, runtime } = make();
+    const thrown: Error[] = [];
+    const { asset } = makeAsset('a', thrown);
+    const spawned = settled(runtime.spawn('a', { band: 'lod0', merge: false }));
+    await tick();
+    const done = settled(runtime.dispose());
+    mocks.loads[0].finish(asset);
+    expect(((await spawned) as CharacterRuntimeError).code).toBe('disposed');
+    expect(await done).toBe(thrown[0]);
+    nothingLeft(runtime, parent, asset);
+    expect(leases('a')).toBe(1);
+  });
+
+  it('a give-back error of a spawn comes before the errors of the instances that were already registered', async () => {
+    const { parent, runtime } = make();
+    const registered = makeAsset('a').asset;
+    const first = await load(runtime, 'a', registered);
+    parent.addEventListener('childremoved', (event) => {
+      if ((event as unknown as { child: Object3D }).child === first.root)
+        throw new Error('registered instance');
+    });
+    parent.addEventListener('childadded', () => void runtime.dispose().catch(() => undefined));
+    const thrown: Error[] = [];
+    const late = makeAsset('b', thrown).asset;
+    const index = mocks.loads.length;
+    const spawned = settled(runtime.spawn('b', { band: 'lod0', merge: false }));
+    await tick();
+    mocks.loads[index].finish(late);
+    expect(((await spawned) as CharacterRuntimeError).code).toBe('disposed');
+    await tick();
+    // dispose() was started by the listener; read its outcome through a second call.
+    expect(await settled(runtime.dispose())).toBe(thrown[0]);
+    nothingLeft(runtime, parent, registered);
+    expect(late.holders).toBe(0);
+  });
+
+  it('instance.dispose() keeps going after the meshes fail to detach: the root still leaves the parent and the first error is the mesh one', async () => {
+    const { parent, runtime } = make();
+    const { asset } = makeAsset('a');
+    const instance = await load(runtime, 'a', asset);
+    const meshError = new Error('mesh');
+    instance.root.addEventListener('childremoved', () => {
+      throw meshError;
+    });
+    parent.addEventListener('childremoved', () => {
+      throw new Error('parent');
+    });
+    expect(await settled(instance.dispose())).toBe(meshError);
+    expect(parent.children).toHaveLength(0);
+    expect(asset.holders).toBe(0);
   });
 
   it('control: without user code that throws, a spawn attaches one root and its disposal leaves nothing', async () => {

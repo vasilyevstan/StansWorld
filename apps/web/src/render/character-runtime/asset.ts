@@ -11,6 +11,7 @@ import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { CharacterRuntimeError } from './errors';
 import { planPack, type Band, type MaterialClass, type PackPlan } from './plan';
+import { runAll } from './total';
 import { TintMaskPlugin } from './tintMask';
 import type { TextureLease, TexturePool } from './textures';
 
@@ -62,23 +63,29 @@ export class Asset {
     if (!entry) return;
     entry.holders--;
     if (entry.holders > 0) return;
-    entry.geometry.dispose();
     this.merged.delete(key);
+    entry.geometry.dispose();
   }
 
+  // Every geometry, material and the texture lease goes even when a dispose listener throws; the
+  // first error is rethrown.
   dispose(): void {
-    for (const entry of this.merged.values()) entry.geometry.dispose();
+    const geometries = new Set<BufferGeometry>();
+    for (const entry of this.merged.values()) geometries.add(entry.geometry);
     this.merged.clear();
     const materials = new Set<Material>();
     this.template.traverse((object) => {
       const mesh = object as Mesh;
       if (!mesh.isMesh) return;
-      mesh.geometry.dispose();
+      geometries.add(mesh.geometry);
       for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material])
         materials.add(m);
     });
-    for (const m of materials) m.dispose();
-    this.lease.release();
+    runAll([
+      ...[...geometries].map((g) => () => g.dispose()),
+      ...[...materials].map((m) => () => m.dispose()),
+      () => this.lease.release(),
+    ]);
   }
 }
 

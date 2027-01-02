@@ -18,6 +18,7 @@ import { CharacterRuntimeError } from './errors';
 import { mergeClass } from './merge';
 import { selectionKey, selectParts } from './partSelect';
 import { BANDS, type Band } from './plan';
+import { runAll } from './total';
 
 export interface InstanceOptions {
   band: Band;
@@ -70,7 +71,11 @@ export class CharacterInstance {
     try {
       this.build(options.band);
     } catch (error) {
-      this.teardown();
+      try {
+        this.teardown();
+      } catch {
+        // The build's own error is the one that matters.
+      }
       throw error;
     }
     const first = asset.clips.find((c) => c.name === 'idle') ?? asset.clips[0];
@@ -171,16 +176,42 @@ export class CharacterInstance {
     return out;
   }
 
-  // Idempotent. Resolves when the instance and, if it was the last, its pack are released.
+  // Idempotent. Every step runs even when user code (a listener) throws, the holder goes back
+  // once whatever happens, and the promise rejects with the first error. Resolves when the
+  // instance and, if it was the last, its pack are released.
   dispose(): Promise<void> {
     if (this.done) return this.done;
     this.disposed = true;
-    this.mixer.stopAllAction();
-    this.mixer.uncacheRoot(this.root);
-    this.teardown();
-    for (const rig of this.rigs.values()) rig.skeleton.dispose();
-    this.root.removeFromParent();
-    this.done = this.onDispose(this);
+    let failed = false;
+    let first: unknown;
+    try {
+      runAll([
+        () => this.mixer.stopAllAction(),
+        () => this.mixer.uncacheRoot(this.root),
+        () => this.teardown(),
+        () => {
+          for (const rig of this.rigs.values()) rig.skeleton.dispose();
+        },
+        () => this.root.removeFromParent(),
+      ]);
+    } catch (error) {
+      failed = true;
+      first = error;
+    }
+    let giveBack: Promise<void>;
+    try {
+      giveBack = this.onDispose(this);
+    } catch (error) {
+      giveBack = Promise.reject(error);
+    }
+    this.done = giveBack.then(
+      () => {
+        if (failed) throw first;
+      },
+      (error: unknown) => {
+        throw failed ? first : error;
+      },
+    );
     return this.done;
   }
 
@@ -230,10 +261,14 @@ export class CharacterInstance {
   }
 
   private teardown(): void {
-    for (const mesh of this.drawn) mesh.removeFromParent();
+    const drawn = this.drawn;
+    const keys = this.heldGeometries;
     this.drawn = [];
-    for (const key of this.heldGeometries) this.asset.releaseMerged(key);
     this.heldGeometries = [];
-    this.rig().skeleton.dispose();
+    runAll([
+      ...drawn.map((mesh) => () => mesh.removeFromParent()),
+      ...keys.map((key) => () => this.asset.releaseMerged(key)),
+      () => this.rig().skeleton.dispose(),
+    ]);
   }
 }

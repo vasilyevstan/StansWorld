@@ -55,6 +55,8 @@ export class CharacterRuntime {
   private readonly serial = new Serial();
   private readonly inFlight = new Set<Promise<CharacterInstance>>();
   private closed = false;
+  // Errors of spawns that gave back after the runtime closed: errors of the teardown.
+  private readonly giveBackErrors: unknown[] = [];
   private disposal: Promise<void> | undefined;
 
   constructor(private readonly options: RuntimeOptions) {
@@ -100,31 +102,44 @@ export class CharacterRuntime {
         found.holders--;
         if (found.holders <= 0 && this.assets.get(pack) === found) {
           this.assets.delete(pack);
-          found.dispose();
+          try {
+            found.dispose();
+          } catch (error) {
+            this.giveBackErrors.push(error);
+          }
         }
         throw this.disposedError();
       }
       return found;
     });
-    if (this.closed) {
-      await this.release(asset);
-      throw this.disposedError();
-    }
+    if (this.closed) return this.abandon(() => this.release(asset), undefined);
+    let instance: CharacterInstance;
     try {
-      const instance = new CharacterInstance(asset, options, (i) => this.release(asset, i));
-      this.options.parent.add(instance.root);
-      // A listener on the parent may have closed the runtime: the instance is given back.
-      if (this.closed) {
-        await instance.dispose();
-        throw this.disposedError();
-      }
-      this.instances.add(instance);
-      return instance;
+      instance = new CharacterInstance(asset, options, (i) => this.release(asset, i));
     } catch (error) {
-      if (error instanceof CharacterRuntimeError && error.code === 'disposed') throw error;
-      await this.release(asset);
-      throw error;
+      return this.abandon(() => this.release(asset), error);
     }
+    // From here the instance owns the holder; it goes back through instance.dispose().
+    try {
+      this.options.parent.add(instance.root);
+    } catch (error) {
+      return this.abandon(() => instance.dispose(), error);
+    }
+    // A listener on the parent may have closed the runtime: the instance is given back.
+    if (this.closed) return this.abandon(() => instance.dispose(), undefined);
+    this.instances.add(instance);
+    return instance;
+  }
+
+  // A spawn that did not register gives back what it made, then settles: `disposed` when the
+  // runtime is closed (a failing give-back is an error of the teardown), else with its cause.
+  private async abandon(giveBack: () => Promise<void>, cause: unknown): Promise<never> {
+    try {
+      await giveBack();
+    } catch (error) {
+      if (this.closed) this.giveBackErrors.push(error);
+    }
+    throw this.closed ? this.disposedError() : cause;
   }
 
   // Advances every instance that is not paused.
@@ -171,6 +186,7 @@ export class CharacterRuntime {
       }
     };
     await Promise.allSettled([...this.inFlight]);
+    errors.push(...this.giveBackErrors);
     for (const instance of [...this.instances]) await step(() => instance.dispose());
     await step(() => this.serial.run(() => undefined));
     await step(() => this.pool.dispose());
