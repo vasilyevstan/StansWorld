@@ -276,6 +276,22 @@ timers: it calls `advance` every tick (10 Hz) and `disconnected()` for a socket 
   response is destroyed. `onCharacterChanged` calls `room.refreshSleeper(id)` after a successful POST,
   PATCH or DELETE of a character (a failing listener, or a failing logger, is never an error answer).
 
+## The client net core (`apps/web/src/net`)
+
+No DOM, Three.js or `tools/`; every dependency is injected (`ports.ts`).
+
+| Module             | Role                                                                   |
+| ------------------ | ---------------------------------------------------------------------- |
+| `session.ts`       | `NetClient`: state machine, BYE table, RESUME/HELLO, keep-alive, fault |
+| `worldView.ts`     | cells, sleepers, awake players, CELL replacement, clear at WELCOME     |
+| `interpolation.ts` | pure: tick unwrap, 120 ms delay, 300 ms extrapolation, 2 m snap        |
+| `clockSync.ts`     | server-time offset from WELCOME/PONG, minimum-RTT sample               |
+| `profiles.ts`      | PROFILE cache and request limiter (48 ids, 4/s, no duplicates)         |
+| `activity.ts`      | real-input tracker for ACTIVE versus HEARTBEAT                         |
+| `mover.ts`         | MOVE sender: 10 Hz, on change, quantised                               |
+| `prediction.ts`    | local movement on `@stansworld/world`                                  |
+| `constants.ts`     | timings                                                                |
+
 ## The bot harness (`tools/bots`, M2a-3d)
 
 A bot is a real `ws` client that speaks `packages/protocol`: HELLO, MOVE at 10 Hz while walking

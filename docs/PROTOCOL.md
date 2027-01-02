@@ -258,6 +258,49 @@ limits, the session rules or whether a name or look is acceptable; the server do
   gets position updates as the latest position per slot after the drain, lifecycle records first;
   past 256 KiB pending it is terminated.
 
+## Client rules (M2b-1a, `apps/web/src/net`)
+
+- **States.** title, loading, world, asleep (asleep, restart, kicked), disconnected, busy, full,
+  outdated (version, protocol, world). BYE: asleep goes to Asleep (to Title after "back to title",
+  which sends SLEEP); busy, full; restart and kicked go to Asleep; version goes to outdated; unavailable
+  goes to Title.
+- **HELLO and RESUME.** HELLO starts, wakes and takes over. RESUME is sent only automatically, after a
+  socket error or close while awake and only inside the 15 s grace, retried every 1 s; never to wake a
+  sleeper. The grace has one monotonic end (15 s after the drop): no attempt opens or sends RESUME at or
+  after it, whatever order the runtime dispatches timers and open events in. A RESUME answered by
+  BYE(asleep, busy, unavailable) ends in the state the BYE names. "Back to title" leaves any state,
+  including outdated, for Title.
+- **Clear at WELCOME.** The client drops every cell and player it knew and rebuilds from the resend;
+  the profile cache stays. A WELCOME also discards input from before it (it is not activity in the
+  new session) and a tick rate other than 10 or another protocol version is outdated(version).
+- **Profiles.** PROFILE_REQ only for the nearest 40 sleepers and the awake players in range, at most
+  48 ids per request, 4 requests per second, none duplicated while in flight.
+- **Clock.** Server time from WELCOME and PONG, PING every 60 s, minimum-RTT sample wins (one slow
+  sample does not move it). The PONG carries the server's ingress time (`room/play.ts`) and the reply
+  waits for the tick flush, so the offset has an error of up to about 50 ms. Remote players are drawn
+  120 ms in the past by the u8 UPDATE tick unwrapped against the synchronised 100 ms ticks,
+  extrapolated at most 300 ms, snapped above 2 m. The snapshot made at ENTER is provisional: the
+  first UPDATE for the slot replaces it.
+- **Keep-alive.** Every 20 s ACTIVE if real input happened (key, mouse button, wheel, touch, look),
+  else HEARTBEAT. A tab hidden for 60 s in all sends SLEEP; the hidden clock runs across a RESUME
+  (it also runs while disconnected) and a HELLO session starts its own.
+- **Movement.** MOVE at most 10 Hz, only on change, quantised, state bits 3 to 7 zero, no y; after
+  CORRECT the client applies it, discards pending MOVEs and sends one for the corrected position.
+  Heading byte = atan2(dx, dz) / 2pi * 256 (0 is +z, 64 is +x). The local prediction moves in steps of
+  at most 0.2 s, each checked against the walkable test (the server samples a path every 1 m), so a
+  long frame cannot cross a wall. The server validates the straight chord from the last accepted
+  MOVE, not the route, so a step is also taken only when that chord from the last pose the client
+  sent (the corrected pose after a CORRECT) passes the server's own path check.
+- **World pack.** A WELCOME `worldHash` different from the loaded world's sends no MOVE, calls
+  `reload()` and HELLOs again (not when the session was left meanwhile); a second mismatch in a row
+  ends in outdated(world).
+- **Strict decoding.** A frame that does not decode, an unknown or reserved opcode or reason, a text
+  frame, a second WELCOME or a world message before WELCOME closes the socket (4002) and ends in
+  outdated(protocol); nothing throws out of the socket callback.
+- **Close codes.** A browser's `WebSocket.close(code)` accepts only 1000 and 3000 to 4999, so the
+  client closes with 1000 (normal), 4002 (fault) or 4008 (no WELCOME within 10 s); the server only
+  logs the code.
+
 ## Targets for M2
 
 These are the budgets of M2. The room measured the join and crossings (3a/3b); the bot harness
