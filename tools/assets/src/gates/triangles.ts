@@ -1,4 +1,11 @@
-import { type GltfJson, findNodes, nodesOf, triangleCount } from '../gltfJson';
+import {
+  type GltfJson,
+  childrenOf,
+  findNodes,
+  nodeName,
+  nodesOf,
+  triangleCount,
+} from '../gltfJson';
 import { type LodBand, TRIANGLE_BUDGET, lodNodeName } from '../lod';
 
 export type TriangleCounts = Partial<Record<LodBand, number>>;
@@ -16,6 +23,15 @@ export function measureTriangles(
       const [index] = findNodes(json, lodNodeName(node, band));
       const mesh = index === undefined ? undefined : nodesOf(json)[index].mesh;
       if (mesh !== undefined) total += triangleCount(json, mesh);
+      // Detail nodes (`<node>__<detail>_<band>`) are drawn with the part, so they count.
+      const [part] = findNodes(json, node);
+      for (const child of part === undefined ? [] : childrenOf(json, part)) {
+        const name = nodeName(json, child);
+        const detailMesh = nodesOf(json)[child].mesh;
+        if (name.startsWith(`${node}__`) && name.endsWith(`_${band}`) && detailMesh !== undefined) {
+          total += triangleCount(json, detailMesh);
+        }
+      }
     }
     counts[band] = total;
   }

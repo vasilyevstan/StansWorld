@@ -76,6 +76,29 @@ clothing slots; bytes 12 to 18 are their colourways; bytes 19 to 23 are reserved
   otherwise its archetype's preset in the same body, or the Small Cosmonaut (archetype 1) when the
   archetype is unknown.
 
+## Rig (draft v0, locked at M1c-3)
+
+One 64-joint humanoid rig serves every archetype (`assets/blender/characters/humanoid_rig.json`; positions
+are computed from the bind-pose proportions in `assets/blender/lib/rigspec.py`). Joint ids are stable and
+parents come before children. Bind pose is an A-pose (arms 30° off vertical); Z up, the character faces −Y.
+
+| Joints  | What                                             |
+| ------- | ------------------------------------------------ |
+| j00–j05 | root, pelvis, spine1, spine2, neck, head         |
+| j06–j13 | clavicle, upper arm, forearm, hand (left, right) |
+| j14–j21 | thigh, shin, foot, toe (left, right)             |
+| j22–j25 | eyelids (upper and lower, each eye)              |
+| j26–j29 | ear chains (2 per side)                          |
+| j30–j33 | tail chain                                       |
+| j34–j36 | hair-tail chain                                  |
+| j37–j40 | coat-skirt cloth joints                          |
+| j41–j42 | antenna chain                                    |
+| j43     | cape hinge                                       |
+| j44–j63 | fingers: 5 per hand, 2 joints each               |
+
+`lodH` and `lod0` use all 64 joints, `lod1` keeps 40, `lod2` keeps 24 (the table's `lods` and `remap`
+give the dropped joints' targets). The frozen per-band sets are in `cosmonaut.rig.json`.
+
 ## Catalogue (`packages/characters/catalog.json`)
 
 The catalogue is the contract between Blender and the game: the Blender export, the asset gates
@@ -116,3 +139,133 @@ ponytail, afro), the suit, boots and backpack, a long coat and a field helmet. B
 and stays refused there. The last two exist
 for the three hard fit pairs (tall afro with the dome, ponytail with a helmet, coat with a
 backpack); M3 and M5 append the rest.
+
+## The Small Cosmonaut at four bands (M1c-1)
+
+`assets/blender/characters/cosmonaut.py` builds the male Small Cosmonaut (friendly chibi, 3.0 heads, bare body
+1.200 m, 1.262 m with the dome) at `lodH`, `lod0`, `lod1` and `lod2` on the draft rig. Bind pose `A30`
+(arms 30° off vertical) is named in `humanoid_rig.json` (`bindPose`); the fit gate of M1c-4 derives its T-pose
+from it with one deterministic function.
+
+- **Body regions.** Each body band mesh has 7 primitives in catalogue region order (head, torso, arms, hands,
+  hips, legs, feet), each non-empty, all on the one atlas material (seven Blender material slots on one
+  material; the export keeps one primitive per slot). The optimiser must not merge them
+  (`optimiseRegions.test.ts`); `gates/bodyRegions.ts` checks order, emptiness and the single material.
+- **Detail nodes.** `catalog.json` items take an optional `detail: string[]` (lower_snake_case, unique). A detail
+  is a child of its part named `<node>__<detail>_<band>`, on the same skin, visible and non-empty, at `lodH` and
+  `lod0`; at `lod1` and `lod2` only the details listed under "Details per band" below survive (baked into the part
+  mesh); the others are dropped, and the face is painted. Any other child is an orphan (G3). The body's face details
+  (eyes, eyelids, brows, nose, lips, ears) and the hair cards and flyaways are listed in `targets.ts`.
+- **Materials.** Per band exactly one opaque atlas (`cosmo_atlas`, one page), one alpha-tested (`cosmo_hair`) and
+  one glass (`cosmo_glass`); `gates/submissions.ts` fails a fourth material or a second atlas page. Merging the
+  visible parts into three submissions is the client's job (M2b/M3), proven in M1d.
+- **Height.** `gates/bodyHeight.ts` is a ratio gate (positions share one scene scale): bare body ÷ whole lodH
+  composition × 1.262. Blender asserts and prints the absolute heights (bare 1.2000, shell apex 1.2620, composition
+  1.2625). The dome shell apex and the composition are recorded separately; hair cards and flyaways
+  are clamped in 3D below the shell apex (`clamp_to_dome`), so the composition is within 0.5 mm of the shell.
+
+| Measured (real optimised pack)       | lodH            | lod0            | lod1          | lod2        |
+| ------------------------------------ | --------------- | --------------- | ------------- | ----------- |
+| Triangles (budget)                   | 36,942 (40,000) | 11,726 (12,000) | 3,918 (4,000) | 998 (1,000) |
+| Bones                                | 64              | 64              | 40            | 24          |
+| Atlas texel density, min px/m (rule) | 771.9 (768)     | 714.0 (384)     | 756.4 (720)   | 723.6 (720) |
+| Glass min px/m (rule 300)            | 324.2           | 322.6           | 318.0         | 317.4       |
+| Hair min px/m (rule 1,400)           | 1,771.9         | 1,804.9         | 1,649.0       | 1,696.1     |
+
+Details per band (what survives; the rest is a known item for M1e):
+
+- `lodH`, `lod0`: every detail node.
+- `lod1`: baked into the part mesh: collar, belt, chest panel, cuffs, hems, soles, backpack valves, dome rim, hair
+  cards. Dropped: patches, zip, pockets, hoses, elbow and knee pads, fingers, buckles, treads, lamps, connectors,
+  antenna, straps, flyaways; the face is painted.
+- `lod2`: baked: dome rim, hair cards. Everything else above is dropped. Mapping the colour blocks onto the
+  lod1/lod2 UVs needs new UV islands per band: the experiment cost 44 atlas rows (1,932 of 2,048, 83.4 % fill, against
+  1,888 and 79.7 %), so it was reverted under the no-new-atlas-rows rule and the drop is a known item for M1e.
+
+M1e budget note: spare triangles are 3,058 / 274 / 82 / 2 (lodH / lod0 / lod1 / lod2) and will move. A second opaque
+submission on top of the current three would break the hero and lod0 budget; the browser merging into three
+submissions and the 2 (lod1) / 1 (lod2) submission limits still need M1d evidence.
+
+Hair cover gate (`HAIR_COVER`): region is the back hemisphere of the head, i.e. head-skin faces behind the ear plane
+(y > 0.07 m) and above the nape (z ≥ head centre − 0.07 m), clipped at the planes, seen from the back and ±40°; the
+whole head skin is what the hair must hide. Occluders are decided per face by what the runtime draws: an atlas-page
+face is opaque, a glass face never hides anything, and a hair-page (alpha-tested) face hides only where its painted
+alpha at the face corners and centroid reaches the 0.5 cutoff, so strand cards and masked texels do not count. No skin
+pixel may show there at any band (measured 0 / 0 / 0 per view at all four bands; the 1b471ef lod1 and lod2 hair gave
+1,218/1,600/688 and 5,199/4,687/3,604, the 1a1d71c lod1 cap 45/192/0; the same lod1 cap with its UVs on masked hair
+texels gives 15,501/12,275/12,276 px and fails, and on opaque texels passes). The gate also fails when the bare head
+has fewer than 9,300 region pixels in any view (80 % of the measured minimum, 11,666 px at lod2 at 140°), so an empty
+region cannot pass. Ears, temples and the face legitimately show skin and are outside the region. Further
+Blender-side gates with negative controls:
+`BOOT_GATE` (lod1/lod2 flat sole of each boot, left and right: footprint at z = 12 mm at least 80 % of the boot
+length and 95 mm wide; a missing or flipper-shaped right boot fails),
+`DECAL_GATE` (judged by identity, not connectivity: the chest flag is two discs and the patch three bars, those
+counts are constants of the gate; every decal face belongs to exactly one named identity; each identity is at least
+90 % visible from the front at lodH and lod0 on its own and is one piece; removing the badge and the middle stripe,
+a relabelled stripe, a hidden identity or the 1b471ef placement all fail), `CARD_ROOT` (the t = 0 root edge of every
+strand card and flyaway is derived from the exported UVs, the painted root channel of the hair page deciding which end
+is the root; the recorded root pair must equal it; both root vertices against the hair shell sampled every 1 mm (at
+most 1 mm apart where a triangle edge is at most 40 mm, coarser beyond, so a distance is never under-reported), within
+4 mm; measured 0.49 mm at lodH and 0.78 mm at lod0, the 1a1d71c cards 20.7 and 20.6 mm, the 1b471ef cards 20.1 and
+20.5 mm, tip indices recorded as roots 19.4 and 19.3 mm with a record mismatch, a UV flip 44.8 and 38.6 mm; the count
+of cards must match), `CARD_TIP` (the tip stand-off of the lowest rung of cards, see below), and the lod1 hands are in
+`HAND_GATE`.
+
+`CARD_TIP`: every card (flyaways are free by design) rooted at or below z = 1.155 m (the lowest rung; it includes
+everything at or below the ear line, so the M1c-3 rule stays covered; nothing in this asset roots at the ear line
+itself) must end within N = 22.0 mm of the head skin plus the hair cap and locks (no other card counts as a shell).
+The number of such cards is a constant per band (15 at lodH, 3 at lod0). N is the geometric mean of the lodH maximum
+as shipped (18.4 mm) and the d2872cb lod0 cards (26.3 mm), ratio 1.43; the margins are 19.4 % (lodH) and 19.5 % (the
+d2872cb control), not 25 %, because no N gives 25 % on both sides. The shipped lod0 cards now stand 17.2 mm off
+(27.9 % margin). The gate measures tip stand-off, not how the cards read; the look is judged on the sheets. Rule for
+M1c-3: no hair card tip stands free of the head shell below the ear line.
+The density minima of the rebuilt pack (px/m): atlas 771.9 / 714.0 / 756.4 / 723.6, glass 324.2 / 322.6 / 318.0 / 317.4,
+hair 1,771.9 / 1,804.9 / 1,649.0 / 1,696.1 (lodH / lod0 / lod1 / lod2). The shortened lod0 cards moved the lod0 hair
+minimum from 1,680.3 to 1,804.9.
+
+Blender-side look gates run in every build (each with a negative control): `HAND_GATE` (a 24-azimuth turntable: the
+silhouette width of each hand at the finger mid-point from every 15° must be at least 30 mm with min/max at least
+0.6, fingertip at least 8 mm, length 132 mm ±10, at lodH and lod0; the hand is a bulky rounded mitten and the
+previous flat hand must fail; its input is the suit's vertex tag `hands`, a builder label, so the length and
+fingertip clauses are what catch a retagged blade: the 4de3fa5 hand retagged to the palm only keeps width 36.9 mm and
+ratio 0.61 at lodH but fails on length 55 mm and tip 6.7 mm), `BODY_GATE` (no body pixel below the collar at lod2
+front and 3/4; occluders are only faces the runtime draws opaque, by the same page and alpha filter as the hair cover
+gate, so sleeves and mitts moved onto the glass page or onto masked hair-page texels leave 4,284 / 3,403 body pixels
+and fail), `FACE_GATE` (lod1/lod2 brows are arched bars of aspect at least 3:1 and within 15 % of lod0's length, the
+mouth is one connected arc within 20 % of lod0's width, a nose tint at lod1/lod2; it judges the exported atlas PNG read
+back from disk through each band's head UVs, not the builder's in-memory painting, and the round-3 painting written
+into a PNG fails at lod1 and lod2) and `HAIR_GATE` (coefficient of variation of lock width and length at least 0.10,
+measured on the built geometry: every connected piece of the main hair mesh except the cap, principal-axis extents;
+the requested sizes are not read, and locks built at one size fail).
+
+`LOCK_GATE` (lod0 only, lib/lock_gate.py): the locks are the connected pieces of the main hair mesh other than the cap;
+the farthest vertex of each lock, measured on surface samples, must be within MAX_LOCK = 25.9 mm of the head skin plus
+the cap (the geometric mean of the fixed maximum, 18.8 mm, and the 7fbb69c maximum, 35.8 mm; margins +38.0 % on
+both sides, printed as limit / worst - 1 and old / limit - 1). The count of locks is a constant (26). The 7fbb69c
+lod0 locks (40 locks, 14 over the limit) fail; one lock moved 30 mm off the head fails; a lock merged into the cap
+piece fails (count); an empty set fails. The cause of the V6 shards was the lock rows at elevation -11 and -36
+degrees (8-vertex bipyramids 85 mm apart, 25 to 36 mm off the head); lod0 no longer builds them and the 12 degree row
+is sunk 10 mm into the cap. The pack carries one proxy of it: `gates/hairLocks.ts` caps the lod0 main hair mesh at 740
+triangles (652 now, 820 with the rows), since a pack cannot hold the stand-off. lodH, lod1 and lod2 are not judged
+(lodH reads as a chain of smooth lenses, lod1 has 6 locks over 20 mm; both recorded for M1e). Rule for M1c-3: no lock
+or card of a low-poly band stands free of the cap or the head below the cap edge.
+
+### Known items for the M1e look-dev review
+
+- Back and sides of the hair read as overlapping scales at 1.5 m and lod0 shows pointed diamonds up close; at 8 m
+  it reads as curly hair. Jitter and a whorl were tried (`sheets/s8/review_backhead_after.png`,
+  `review_lod0_backhead_after.png`). The locks-plus-alpha-strand-cards approach is re-judged in M1c-3 (hair
+  catalogue).
+- Front view at 8 m: the mitt tapers to a point (`sheets/s9/review_handsfront_after.png`).
+- The dark tufts under the dome at lod1 and lod2 are the baked `hair_03_short__cards`; the dome-accent drop
+  (see the atlas note above) stays for M1e.
+- lod1 has 6 locks more than 20 mm off the head (not judged; approved at its distance); lodH's lock rows read as a
+  chain of smooth lenses.
+
+Triangles exclude the `hair_03_short_cropped` node (used under helmets). Pack triangles are 36,942 / 11,726 /
+3,918 / 998 (Blender counts before welding: 37,314 / 11,786 / 3,930 / 1,002).
+Pack: 13 files, 2,438,468 bytes (glTF 248,951, bin 572,316, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
+Height 1.2000 m bare, 1.2620 m dome shell apex, 1.2625 m composition. Atlas page 2048² painted at 776 px/m, 79.7 %
+of the page used
+(1,888 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
+or a lower density (2048² at 768 px/m holds about 7.1 m² of surface). Glass 512², 25 % used; hair 512², 1.4 %.

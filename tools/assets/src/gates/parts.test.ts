@@ -114,6 +114,50 @@ describe('G3 catalog and node match', () => {
     ]);
   });
 
+  describe('detail nodes', () => {
+    const detail = { top_01_cosmonaut_suit: ['collar', 'belt'] };
+    const withDetail = { ...config, detail, detailBands: ['lod0'] as const };
+    const buildDetail = () =>
+      characterJson(
+        required.map((node) => ({ node, details: detail[node as keyof typeof detail] })),
+        bands,
+        100,
+        ['lod0'],
+      );
+
+    it('passes listed detail children and fails without the list (an unlisted child is an orphan)', () => {
+      expect(checkParts(buildDetail(), withDetail)).toEqual([]);
+      expect(checkParts(buildDetail(), config)).toEqual([
+        'unexpected node "top_01_cosmonaut_suit__collar_lod0" under "top_01_cosmonaut_suit"',
+        'unexpected node "top_01_cosmonaut_suit__belt_lod0" under "top_01_cosmonaut_suit"',
+      ]);
+    });
+
+    it('fails on a missing, empty, wrongly suffixed or differently skinned detail', () => {
+      const json = buildDetail();
+      const part = find(json, 'top_01_cosmonaut_suit');
+      part.children = part.children!.filter(
+        (i) => json.nodes![i].name !== 'top_01_cosmonaut_suit__belt_lod0',
+      );
+      expect(checkParts(json, withDetail)).toEqual([
+        '"top_01_cosmonaut_suit" has no "top_01_cosmonaut_suit__belt_lod0"',
+      ]);
+      const other = buildDetail();
+      find(other, 'top_01_cosmonaut_suit__collar_lod0').skin = 1;
+      find(other, 'top_01_cosmonaut_suit__belt_lod0').name = 'top_01_cosmonaut_suit__belt_lod1';
+      expect(checkParts(other, withDetail)).toEqual([
+        '"top_01_cosmonaut_suit" has no "top_01_cosmonaut_suit__belt_lod0"',
+        'unexpected node "top_01_cosmonaut_suit__belt_lod1" under "top_01_cosmonaut_suit"',
+        '"top_01_cosmonaut_suit__collar_lod0" is not skinned on the same skin as "top_01_cosmonaut_suit_lod0"',
+      ]);
+      const empty = buildDetail();
+      find(empty, 'top_01_cosmonaut_suit__collar_lod0').mesh = undefined;
+      expect(checkParts(empty, withDetail)).toEqual([
+        '"top_01_cosmonaut_suit__collar_lod0" is empty (no triangles)',
+      ]);
+    });
+  });
+
   it('reports an orphan once and does not judge what is inside it', () => {
     const json = build([...required, 'top_09_unlisted']);
     const orphan = find(json, 'top_09_unlisted');

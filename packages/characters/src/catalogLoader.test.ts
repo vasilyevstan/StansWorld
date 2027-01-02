@@ -69,6 +69,19 @@ describe('loadCatalog', () => {
     expect(message((c) => (c.items.extra = []))).toMatch(/^catalog\.items\.extra: is not a slot/);
   });
 
+  it('reads the optional detail node names of an item and rejects bad ones', () => {
+    const top = loadCatalog().items.top[0];
+    expect(top.detail).toContain('collar');
+    expect(message((c) => (c.items.top[0].detail = 'collar'))).toMatch(
+      /^catalog\.items\.top\[0\]\.detail: must be an array/,
+    );
+    expect(message((c) => (c.items.top[0].detail = ['Collar']))).toMatch(
+      /^catalog\.items\.top\[0\]\.detail\[0\]:/,
+    );
+    expect(message((c) => (c.items.top[0].detail = ['a__b']))).toMatch(/detail\[0\]/);
+    expect(message((c) => (c.items.top[0].detail = ['belt', 'belt']))).toMatch(/duplicate/);
+  });
+
   it('checks that presets are valid appearances', () => {
     expect(message((c) => (c.archetypes[0].preset.skin = 99))).toMatch(
       /\.preset: is not a valid male appearance: skin/,

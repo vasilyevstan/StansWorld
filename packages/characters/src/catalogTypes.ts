@@ -52,6 +52,8 @@ export interface Item {
   layer: 1 | 2 | 3;
   hairMode?: HairMode;
   sleepBand?: boolean;
+  /** Named detail nodes the item's part carries as `<node>__<detail>_<band>` children at the high bands. */
+  detail?: string[];
   unsupportedHaircuts?: number[];
   intersections?: Intersection[];
 }

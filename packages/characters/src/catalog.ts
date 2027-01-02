@@ -193,6 +193,18 @@ export function parseCatalog(input: unknown): Catalog {
         }
         item.sleepBand = o.sleepBand;
       }
+      if (o.detail !== undefined) {
+        const names = arr(o.detail, `${at}.detail`).map((d, i) => {
+          if (typeof d !== 'string' || !/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(d)) {
+            throw new CatalogError(`${at}.detail[${i}]`, 'must be a lower_snake_case name');
+          }
+          return d;
+        });
+        if (new Set(names).size !== names.length) {
+          throw new CatalogError(`${at}.detail`, 'has a duplicate name');
+        }
+        item.detail = names;
+      }
       if (slot === 'headwear') {
         const mode = o.hairMode;
         if (!HAIR_MODES.includes(mode as HairMode)) {
