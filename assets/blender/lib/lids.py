@@ -29,7 +29,7 @@ SKIN_RULES = {
 }
 
 
-PATH_KEYS = ((0.0, 0.0), (30.0, 30.0), (60.0, 55.0), (75.0, 65.0), (90.0, 75.0))  # (upper, lower) degrees at alpha 0, 1/4, 1/2, 3/4, 1
+PATH_KEYS = ((0.0, 0.0), (30.0, 20.0), (60.0, 63.0), (75.0, 70.0), (90.0, 75.0))  # (upper, lower) degrees at alpha 0, 1/4, 1/2, 3/4, 1; the lower lid leads from the second key on
 
 
 def lid_angles(alpha):
