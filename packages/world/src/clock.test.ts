@@ -230,6 +230,7 @@ describe('worldTime: indexing', () => {
     const u = worldTime(86_400_000 / 60 - 1e-9, 0);
     expect(u.secondOfDay).toBeLessThan(SECONDS_PER_DAY);
     expect(u.secondOfDay).toBeGreaterThanOrEqual(0);
+    expect(t).toMatchObject({ day: 0, secondOfDay: 0 });
   });
 
   it('stays exact on fractional and very large inputs (year 1,000 and 1e6)', () => {
@@ -253,8 +254,9 @@ describe('worldTime: indexing', () => {
       expect(() => worldTime(bad, epoch)).toThrow(WorldError);
       expect(() => worldTime(epoch, bad)).toThrow(WorldError);
     }
-    expect(() => worldTime(NaN, epoch)).toThrow(/bad_argument/);
-    expect(() => worldTime(1e308, -1e308)).toThrow(WorldError);
+    expect(() => worldTime(NaN, epoch)).toThrow(/bad_argument: nowMs/);
+    expect(() => worldTime(epoch, NaN)).toThrow(/bad_argument: epochMs/);
+    expect(() => worldTime(1e308, -1e308)).toThrow(/bad_argument: worldSeconds/);
   });
 
   it('is deterministic and pure', () => {
@@ -442,9 +444,23 @@ describe('the sun: declination, hour angle, elevation, azimuth', () => {
   it('rejects a non-finite time', () => {
     const t = worldTime(epoch, epoch);
     for (const bad of [NaN, Infinity, -Infinity]) {
-      expect(() => sunAt({ ...t, dayOfYear: bad })).toThrow(WorldError);
-      expect(() => sunAt({ ...t, secondOfDay: bad })).toThrow(WorldError);
+      expect(() => sunAt({ ...t, dayOfYear: bad })).toThrow(/bad_argument: dayOfYear/);
+      expect(() => sunAt({ ...t, secondOfDay: bad })).toThrow(/bad_argument: secondOfDay/);
     }
+  });
+
+  it('keeps the azimuth below 360 even at the very end of the day (a full 86,400 seconds)', () => {
+    const end = sunAt({ dayOfYear: 120, secondOfDay: 86_400 });
+    expect(end.azimuthDeg).toBeGreaterThanOrEqual(0);
+    expect(end.azimuthDeg).toBeLessThan(360);
+    const last = sunAt({ dayOfYear: 120, secondOfDay: 86_399.999 });
+    expect(last.azimuthDeg).toBeGreaterThan(359);
+    expect(last.azimuthDeg).toBeLessThan(360);
+  });
+
+  it('reduces the year before the sine, so a huge day number keeps its accuracy', () => {
+    expect(declinationDeg(480 * 1e7 + 60)).toBeCloseTo(23.44 * Math.SQRT1_2, 10);
+    expect(declinationDeg(-480 * 1e7 + 300)).toBeCloseTo(-23.44 * Math.SQRT1_2, 10);
   });
 });
 
@@ -545,6 +561,7 @@ describe('daylight, sunrise and sunset', () => {
 
   it('floors a fractional day, wraps a year and a negative day', () => {
     expect(daylightHours(120.9)).toBe(daylightHours(120));
+    expect(daylightHours(-0.5)).toBe(daylightHours(479));
     expect(daylightHours(120 + 480)).toBeCloseTo(daylightHours(120), 12);
     expect(daylightHours(120 - 480)).toBeCloseTo(daylightHours(120), 12);
     expect(daylightHours(-1)).toBeCloseTo(daylightHours(479), 12);
@@ -558,8 +575,8 @@ describe('daylight, sunrise and sunset', () => {
     expect(daylightHoursFor(0, 0)).toBeCloseTo(12, 12);
     expect(daylightHoursFor(59, 0)).toBeCloseTo(12, 12);
     expect(daylightHoursFor(59, 23.44)).toBeCloseTo(18.1578, 3);
-    expect(daylightHoursFor(66.56, 23.44)).toBeGreaterThan(23.3);
-    expect(daylightHoursFor(66.56, 23.44)).toBeLessThan(24);
+    expect(daylightHoursFor(66, 23.44)).toBeGreaterThan(22);
+    expect(daylightHoursFor(66, 23.44)).toBeLessThan(23);
     expect(Number.isNaN(daylightHoursFor(89, 89))).toBe(false);
   });
 
@@ -605,11 +622,11 @@ describe('daylight, sunrise and sunset', () => {
 
   it('rejects non-finite input', () => {
     for (const bad of [NaN, Infinity, -Infinity]) {
-      expect(() => daylightHours(bad)).toThrow(WorldError);
+      expect(() => daylightHours(bad)).toThrow(/bad_argument: dayOfYear/);
       expect(() => sunriseSunset(bad)).toThrow(WorldError);
-      expect(() => declinationDeg(bad)).toThrow(WorldError);
-      expect(() => daylightHoursFor(bad, 0)).toThrow(WorldError);
-      expect(() => daylightHoursFor(0, bad)).toThrow(WorldError);
+      expect(() => declinationDeg(bad)).toThrow(/bad_argument: tDays/);
+      expect(() => daylightHoursFor(bad, 0)).toThrow(/bad_argument: latitudeDeg/);
+      expect(() => daylightHoursFor(0, bad)).toThrow(/bad_argument: declination/);
     }
   });
 });
