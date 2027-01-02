@@ -30,6 +30,15 @@ describe('textureBytes', () => {
   it('refuses a format it has no block size for', () => {
     expect(() => textureBytes('PVRTC_4', 4, 4, 1)).toThrow(CharacterRuntimeError);
     expect(() => textureBytes('BC7', 0, 4, 1)).toThrow(CharacterRuntimeError);
+    expect(() => textureBytes('BC7', 4, 0, 1)).toThrow(CharacterRuntimeError);
+  });
+
+  it('uses the published block sizes for one 4x4 block', () => {
+    const block = (format: string) => textureBytes(format, 4, 4, 1);
+    expect([block('BC3'), block('ETC2_RGBA'), block('ETC1')]).toEqual([16, 16, 8]);
+    expect([block('BC7'), block('ASTC_4x4'), block('BC1'), block('ETC2_RGB')]).toEqual([
+      16, 16, 8, 8,
+    ]);
   });
 });
 
@@ -98,6 +107,19 @@ describe('TextureLedger', () => {
     expect(ledger.totalBytes).toBe(0);
     expect(ledger.format).toBe('');
     expect(() => ledger.release('a')).toThrow(CharacterRuntimeError);
+  });
+
+  it('reports each held texture with its key, format and bytes, and the formats sorted and distinct', () => {
+    const ledger = new TextureLedger();
+    ledger.acquire('x', { format: 'RGBA8', width: 4, height: 4, levels: 1 });
+    ledger.acquire('y', info);
+    ledger.acquire('z', { format: 'RGBA8', width: 2, height: 2, levels: 1 });
+    expect(ledger.entries()).toEqual([
+      { key: 'x', format: 'RGBA8', bytes: 64 },
+      { key: 'y', format: 'BC7', bytes: 256 },
+      { key: 'z', format: 'RGBA8', bytes: 16 },
+    ]);
+    expect(ledger.format).toBe('BC7+RGBA8');
   });
 
   it('adds test bytes to the total and not to the texture count', () => {

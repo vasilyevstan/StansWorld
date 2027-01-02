@@ -31,4 +31,9 @@ describe('selectionKey', () => {
     expect(selectionKey(ALL, ['body'])).not.toBe(selectionKey(ALL, ['body', 'cap']));
     expect(selectionKey(ALL, ['body'])).not.toBe(selectionKey(ALL));
   });
+
+  it('keeps part names apart: a split name is not a joined one', () => {
+    const parts = ['ab', 'c', 'a', 'bc'];
+    expect(selectionKey(parts, ['ab', 'c'])).not.toBe(selectionKey(parts, ['a', 'bc']));
+  });
 });

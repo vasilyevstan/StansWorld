@@ -75,7 +75,9 @@ interface Hooks {
   addLedgerBytes(n: number): Promise<void>;
   captureRegion(x: number, y: number, w: number, h: number): Promise<void>;
   diffRegion(): Promise<number>;
-  bindSphereOf(id: number): Promise<{ x: number; y: number; z: number; radius: number }>;
+  bindSphereOf(
+    id: number,
+  ): Promise<{ x: number; y: number; z: number; radius: number; inFrustum: boolean }>;
 }
 type Win = {
   __stansworld?: {
@@ -240,6 +242,8 @@ const oracleOf = (stem: string) => {
 interface ShareReport {
   requests: Map<string, number>;
   textureCount: number;
+  textureBytes: number;
+  textureFormat: string;
   gpuDelta: number;
   ledger: Ledger;
 }
@@ -265,6 +269,8 @@ async function measureShare(
     return {
       requests,
       textureCount: after.textureCount,
+      textureBytes: after.textureBytes,
+      textureFormat: after.textureFormat,
       gpuDelta: after.textures - before.textures,
       ledger: await call(page, 'characterLedger'),
     };
@@ -304,6 +310,13 @@ test('T1 two packs of one atlas: one request per map, four textures resident, by
   }
   const page = report;
   expect(page.ledger.bytes).toBe(total);
+  expect(
+    page.textureBytes,
+    'render.counters.textureBytes is the sum read from the KTX2 files',
+  ).toBe(total);
+  expect(page.textureFormat, 'render.counters.textureFormat').toBe(
+    [...new Set(report.ledger.entries.map((e) => e.format))].sort().join('+'),
+  );
   expect(page.ledger.format).toBe(
     [...new Set(report.ledger.entries.map((e) => e.format))].sort().join('+'),
   );
@@ -331,6 +344,41 @@ test('T1 control: a byte-identical copy of one map at another URL is fetched and
     5 + 2 * BONE_TEXTURE + RENDERER_ONE_OFF,
   );
 });
+
+// A pack whose tint-mask extension names no texture, or one that does not exist, is refused with
+// the typed error (its message names the extension) and leaves nothing behind.
+for (const [label, make, reason] of [
+  ['names no texture', () => ({}), /STANSWORLD_tint_mask names no texture/],
+  [
+    'names a texture index equal to the texture count',
+    (count: number) => ({ tintMaskTexture: { index: count } }),
+    /STANSWORLD_tint_mask texture index \d+ is out of range \(\d+ textures\)/,
+  ],
+] as const) {
+  test(`T1 a pack whose tint-mask extension ${label} is refused and leaves nothing loaded`, async ({
+    browser,
+  }) => {
+    await withPlayer(browser, 'Tessu', async ({ page }) => {
+      await page.route('**/characters/runtime_a.gltf', async (route) => {
+        const response = await route.fetch();
+        const json = JSON.parse(await response.text());
+        for (const m of json.materials ?? [])
+          if (m.extensions?.STANSWORLD_tint_mask)
+            m.extensions.STANSWORLD_tint_mask = make(json.textures.length);
+        await route.fulfill({ response, body: JSON.stringify(json) });
+      });
+      await expect(
+        call(page, 'spawnCharacter', { pack: PACK_A, band: 'lod0', at: await placeInView(page) }),
+      ).rejects.toThrow(reason);
+      const ledger = await call(page, 'characterLedger');
+      expect({ count: ledger.count, assets: ledger.assets, instances: ledger.instances }).toEqual({
+        count: 0,
+        assets: 0,
+        instances: 0,
+      });
+    });
+  });
+}
 
 // ---- T2: skinning and clips ----------------------------------------------------------------------
 
@@ -850,8 +898,8 @@ async function slideDiff(
   const size = page.viewportSize() as { width: number; height: number };
   const height = size.height;
   let chosen: { id: number; at: { x: number; y: number; z: number } } | undefined;
-  let offscreen = false;
   let posed: { x: number; y: number; front: boolean } | undefined;
+  const tried: string[] = [];
   for (const dz of [-2.5, -2, -1.5, -1, -3]) {
     const view = await placeInView(page, 0.8, dz);
     const at = { x: view.x, y: view.y - lift + 0.6, z: view.z };
@@ -860,24 +908,33 @@ async function slideDiff(
     await nextFrames(page, 3);
     const sphere = await bindSphere(page, id);
     const top = await project(page, sphere.x, sphere.y + sphere.radius, sphere.z);
-    offscreen = !top || !top.front || top.y > height + 5;
-    posed = (await project(page, at.x, at.y + lift + 0.6, at.z)) ?? undefined;
-    chosen = { id, at };
+    const outside = sphere.inFrustum === false;
+    const belowScreen = !top || !top.front || top.y > height + 5;
+    const candidate = (await project(page, at.x, at.y + lift + 0.6, at.z)) ?? undefined;
     const inView =
-      posed !== undefined &&
-      posed.front &&
-      posed.x > 100 &&
-      posed.x < size.width - 100 &&
-      posed.y > 100 &&
-      posed.y < height - 100;
-    if (offscreen && inView) break;
+      candidate !== undefined &&
+      candidate.front &&
+      candidate.x > 100 &&
+      candidate.x < size.width - 100 &&
+      candidate.y > 100 &&
+      candidate.y < height - 100;
+    tried.push(
+      `dz ${dz}: sphere outside frustum ${outside} (inFrustum ${sphere.inFrustum}), below screen ${belowScreen}, posed point ${
+        candidate ? `${candidate.x.toFixed(0)},${candidate.y.toFixed(0)}` : 'absent'
+      } in view ${inView}`,
+    );
+    if (outside && belowScreen && inView) {
+      chosen = { id, at };
+      posed = candidate;
+      break;
+    }
     await call(page, 'disposeCharacter', id);
-    chosen = undefined;
   }
-  if (!chosen) return { diff: 0, offscreen };
+  if (!chosen || !posed)
+    throw new Error(`no camera distance satisfies the T7 preconditions:\n${tried.join('\n')}`);
   const { id } = chosen;
-  const x = Math.max(0, Math.round((posed?.x ?? 0) - 100));
-  const y = Math.max(0, Math.round((posed?.y ?? 0) - 100));
+  const x = Math.max(0, Math.round(posed.x - 100));
+  const y = Math.max(0, Math.round(posed.y - 100));
   await call(
     page,
     'captureRegion',
@@ -889,7 +946,7 @@ async function slideDiff(
   await call(page, 'seekCharacter', id, 'slide', oracle.keyTimes('slide')[1]);
   const diff = await call(page, 'diffRegion');
   await call(page, 'disposeCharacter', id);
-  return { diff, offscreen };
+  return { diff, offscreen: true };
 }
 
 const bindSphere = (page: Page, id: number) => call(page, 'bindSphereOf', id);

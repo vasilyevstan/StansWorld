@@ -44,6 +44,25 @@ describe('checkBudget', () => {
     expect(checkBudget([file('index.js', 'entry', 10)], limits)[0]).toContain('runtime');
   });
 
+  it('accepts every limit at the limit and refuses it one byte over', () => {
+    const at = (name: string, kind: BuiltFile['kind'], bytes: number): BuiltFile => ({
+      name,
+      kind,
+      gzipBytes: bytes,
+    });
+    const tight = { entryBytes: 100, runtimeBytes: 50, totalBytes: 160 };
+    const build = (entry: number, runtime: number, other: number) => [
+      at('index.js', 'entry', entry),
+      at('runtime.js', 'runtime', runtime),
+      at('more.js', 'other', other),
+    ];
+    expect(checkBudget(build(100, 50, 0), tight)).toEqual([]);
+    expect(checkBudget(build(101, 50, 0), tight)).toEqual([expect.stringContaining('index.js')]);
+    expect(checkBudget(build(100, 51, 0), tight)).toEqual([expect.stringContaining('runtime.js')]);
+    expect(checkBudget(build(80, 40, 40), tight)).toEqual([]);
+    expect(checkBudget(build(80, 40, 41), tight)).toEqual([expect.stringContaining('total')]);
+  });
+
   it('has the limits the brief names', () => {
     expect(BUDGET_LIMITS.entryBytes).toBe(450 * KB);
     expect(BUDGET_LIMITS.totalBytes).toBe(2048 * KB);
