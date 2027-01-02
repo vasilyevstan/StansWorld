@@ -410,14 +410,17 @@ describe('user code that throws in a lifecycle step (E9)', () => {
     ) as SkinnedMesh[];
     expect(drawn).toHaveLength(2);
     let inner: Promise<void> | undefined;
-    drawn[0].geometry.addEventListener('dispose', () => {
-      inner = instance.dispose();
-    });
+    const seenMerged: number[] = [];
+    for (const mesh of drawn)
+      mesh.geometry.addEventListener('dispose', () => {
+        seenMerged.push(asset.mergedGeometries);
+        inner ??= instance.dispose();
+      });
     const outer = instance.dispose();
     expect(await settled(outer)).toBe('resolved');
     expect(inner, 'the listener ran').toBeDefined();
     expect(inner).toBe(outer);
-    expect(asset.holders).toBe(0);
+    expect(seenMerged, 'the entry is forgotten before the geometry is disposed').toEqual([1, 0]);
     expect(asset.mergedGeometries).toBe(0);
     expect(leases('a')).toBe(1);
     nothingLeft(runtime, parent, asset);
@@ -481,6 +484,128 @@ describe('user code that throws in a lifecycle step (E9)', () => {
       instance.setBand('lod2');
       expect(meshes(instance)).toEqual(['m_lod2', 'n_lod2']);
       await runtime.dispose();
+    });
+  });
+
+  it('X03: a construction that throws (unknown part) gives the asset back', async () => {
+    const { parent, runtime } = make();
+    const { asset } = makeAsset('a');
+    const other = await load(runtime, 'a', asset);
+    const spawned = runtime.spawn('a', { band: 'lod0', parts: ['no-such-part'] });
+    const error = (await settled(spawned)) as { code?: string };
+    expect(error.code).toBe('unknown-part');
+    expect(asset.holders, 'only the other instance holds the pack').toBe(1);
+    expect(runtime.stats().instances).toBe(1);
+    await other.dispose();
+    nothingLeft(runtime, parent, asset);
+    expect(leases('a')).toBe(1);
+  });
+
+  it('X03 alone: the failing construction of the only user frees the pack', async () => {
+    const { parent, runtime } = make();
+    const { asset } = makeAsset('a');
+    const spawned = runtime.spawn('a', { band: 'lod0', parts: ['no-such-part'] });
+    await tick();
+    mocks.loads[0].finish(asset);
+    expect(((await settled(spawned)) as { code?: string }).code).toBe('unknown-part');
+    nothingLeft(runtime, parent, asset);
+    expect(leases('a')).toBe(1);
+  });
+
+  it('X55: the step error and the give-back error both happen: dispose() rejects with the step error', async () => {
+    const { parent, runtime } = make();
+    const thrown: Error[] = [];
+    const { asset } = makeAsset('a', thrown);
+    const instance = await load(runtime, 'a', asset);
+    const step = new Error('step');
+    parent.addEventListener('childremoved', () => {
+      throw step;
+    });
+    expect(await settled(instance.dispose())).toBe(step);
+    expect(thrown.length, 'the give-back failed too').toBeGreaterThan(0);
+    expect(asset.holders).toBe(0);
+  });
+
+  it.each([undefined, 0])(
+    'X34: a listener that throws %s: instance.dispose() rejects with that very value',
+    async (value) => {
+      const { parent, runtime } = make();
+      const { asset } = makeAsset('a');
+      const instance = await load(runtime, 'a', asset);
+      parent.addEventListener('childremoved', () => {
+        throw value;
+      });
+      expect(await settled(instance.dispose())).toBe(value);
+      expect(asset.holders).toBe(0);
+    },
+  );
+
+  describe('a listener on the instance root disposes the instance during setBand (R7)', () => {
+    const meshes = (instance: CharacterInstance) =>
+      instance.root.children
+        .filter((child) => (child as { isSkinnedMesh?: boolean }).isSkinnedMesh)
+        .map((mesh) => mesh.name)
+        .sort();
+
+    it('R7c: a childremoved listener disposes while the old band comes off: nothing is attached afterwards', async () => {
+      const { parent, runtime } = make();
+      const { asset } = makeAsset('a');
+      const instance = await load(runtime, 'a', asset);
+      let fired = 0;
+      instance.root.addEventListener('childremoved', () => {
+        if (fired++ === 0) void instance.dispose();
+      });
+      instance.setBand('lod1');
+      expect(fired).toBeGreaterThan(0);
+      expect(meshes(instance), 'nothing under the disposed root').toEqual([]);
+      await runtime.dispose();
+      expect(asset.holders).toBe(0);
+      expect(leases('a')).toBe(1);
+      nothingLeft(runtime, parent, asset);
+    });
+
+    it('R7c with merge and a second instance on the pack: the other instance keeps its geometry and its holder', async () => {
+      const { parent, runtime } = make();
+      const { asset } = makeAsset('a');
+      const a = await load(runtime, 'a', asset, true);
+      const b = await runtime.spawn('a', { band: 'lod0', merge: true });
+      const drawnB = b.root.children.filter(
+        (child) => (child as { isSkinnedMesh?: boolean }).isSkinnedMesh,
+      ) as SkinnedMesh[];
+      let disposedB = 0;
+      for (const mesh of drawnB) mesh.geometry.addEventListener('dispose', () => disposedB++);
+      expect(asset.holders).toBe(2);
+      let fired = 0;
+      a.root.addEventListener('childremoved', () => {
+        if (fired++ === 0) void a.dispose();
+      });
+      a.setBand('lod1');
+      await tick();
+      expect(meshes(a)).toEqual([]);
+      expect(disposedB, "B's merged geometry is not disposed").toBe(0);
+      expect(asset.holders, 'A gave its holder back once').toBe(1);
+      expect(asset.mergedGeometries, "B's two merged geometries only").toBe(2);
+      expect(leases('a')).toBe(0);
+      await b.dispose();
+      expect(asset.holders).toBe(0);
+      expect(leases('a')).toBe(1);
+      nothingLeft(runtime, parent, asset);
+    });
+
+    it('R7d: a childadded listener disposes while the new band attaches: no further mesh is added', async () => {
+      const { parent, runtime } = make();
+      const { asset } = makeAsset('a');
+      const instance = await load(runtime, 'a', asset);
+      let fired = 0;
+      instance.root.addEventListener('childadded', () => {
+        if (fired++ === 0) void instance.dispose();
+      });
+      instance.setBand('lod1');
+      expect(fired, 'only the first mesh was attached').toBe(1);
+      expect(meshes(instance)).toEqual([]);
+      await runtime.dispose();
+      expect(asset.holders).toBe(0);
+      nothingLeft(runtime, parent, asset);
     });
   });
 

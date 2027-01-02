@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     finish: (asset: unknown) => void;
     fail: (error: unknown) => void;
   }[],
+  throws: {} as { pool?: Error; loader?: Error },
 }));
 
 vi.mock('./asset', () => ({
@@ -27,6 +28,7 @@ vi.mock('./textures', () => ({
   TexturePool: class {
     dispose() {
       mocks.log.push('pool');
+      if (mocks.throws.pool) throw mocks.throws.pool;
     }
   },
 }));
@@ -44,6 +46,7 @@ vi.mock('three/addons/loaders/KTX2Loader.js', () => ({
     }
     dispose() {
       mocks.log.push('loader');
+      if (mocks.throws.loader) throw mocks.throws.loader;
     }
   },
 }));
@@ -115,6 +118,8 @@ const code = async (promise: Promise<unknown>): Promise<string> => {
 beforeEach(() => {
   mocks.log.length = 0;
   mocks.loads.length = 0;
+  delete mocks.throws.pool;
+  delete mocks.throws.loader;
 });
 
 describe('CharacterRuntime.dispose', () => {
@@ -361,6 +366,55 @@ describe('CharacterRuntime.dispose', () => {
     expect(runtime.dispose()).toBe(done);
     expect(closedState(runtime, parent)).toEqual(EMPTY);
     expect(mocks.log).toEqual(['instance', 'asset a', 'instance', 'asset b', 'pool', 'loader']);
+  });
+
+  it('a pool whose dispose throws does not stop the loader; dispose() rejects with the pool error', async () => {
+    const { parent, runtime } = make();
+    mocks.throws.pool = new Error('pool failed');
+    const spawned = runtime.spawn('a', {} as never);
+    await tick();
+    mocks.loads[0].finish(pack('a'));
+    await spawned;
+    const done = runtime.dispose();
+    const error = await done.then(
+      () => 'resolved',
+      (e: unknown) => e,
+    );
+    expect(error).toBe(mocks.throws.pool);
+    expect(mocks.log).toEqual(['instance', 'asset a', 'pool', 'loader']);
+    expect(runtime.dispose()).toBe(done);
+    expect(closedState(runtime, parent)).toEqual(EMPTY);
+  });
+
+  it('a loader whose dispose throws after an earlier error keeps the first error', async () => {
+    const { runtime } = make();
+    mocks.throws.pool = new Error('pool failed');
+    mocks.throws.loader = new Error('loader failed');
+    const spawned = runtime.spawn('a', {} as never);
+    await tick();
+    mocks.loads[0].finish(pack('a'));
+    await spawned;
+    const error = await runtime.dispose().then(
+      () => 'resolved',
+      (e: unknown) => e,
+    );
+    expect(error).toBe(mocks.throws.pool);
+    expect(mocks.log).toEqual(['instance', 'asset a', 'pool', 'loader']);
+  });
+
+  it('a loader whose dispose throws rejects dispose() with it', async () => {
+    const { runtime } = make();
+    mocks.throws.loader = new Error('loader failed');
+    const spawned = runtime.spawn('a', {} as never);
+    await tick();
+    mocks.loads[0].finish(pack('a'));
+    await spawned;
+    const error = await runtime.dispose().then(
+      () => 'resolved',
+      (e: unknown) => e,
+    );
+    expect(error).toBe(mocks.throws.loader);
+    expect(mocks.log).toEqual(['instance', 'asset a', 'pool', 'loader']);
   });
 
   it('does nothing in update() once closed', async () => {
