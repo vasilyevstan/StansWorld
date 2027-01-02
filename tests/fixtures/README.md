@@ -1,7 +1,7 @@
 # Runtime fixture (M1d-c1)
 
 Two small character packs, `runtime_a` and `runtime_b`, that share one atlas of four KTX2 maps.
-They exist for the character runtime's tests (`tests/e2e/characters.spec.ts`, `tools/assets/src/fixtureAssets.test.ts`)
+They exist for the character runtime's tests (`tests/e2e/zz-characters.spec.ts`, `tools/assets/src/fixtureAssets.test.ts`)
 and are never served by the app: there is no `apps/web/public`, and the e2e reaches them through
 Vite's `/@fs/` path.
 
