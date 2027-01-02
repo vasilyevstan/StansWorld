@@ -23,6 +23,7 @@ OLD_MAX = 0.0358  # the 7fbb69c lod0 maximum, metres
 FIXED_MAX = 0.0188  # the fixed lod0 maximum (18.8 mm), metres
 MAX_LOCK = (FIXED_MAX * OLD_MAX) ** 0.5  # 25.9 mm
 EXPECTED = {'lod0': 26}
+PINNED = EXPECTED['lod0']  # read by the controls, which must not follow a changed EXPECTED
 MIN_MARGIN = 0.19
 
 
@@ -76,14 +77,16 @@ def _skin():
     return p, [(0, 1, 2), (0, 2, 3)]
 
 
-def _mesh(lock_heights):
-    """A cap triangle fan at z = 0.01 (a large piece) plus one small 3-vertex lock per height."""
+def _mesh(lock_heights, tips=None):
+    """A cap triangle fan at z = 0.01 (a large piece) plus one small 3-vertex lock per height; `tips` lifts the third
+    vertex of each lock to its own height."""
     pts = [(-0.05, -0.05, 0.01), (0.05, -0.05, 0.01), (0.05, 0.05, 0.01), (-0.05, 0.05, 0.01), (0.0, 0.0, 0.012)]
     faces = [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)]
     for k, h in enumerate(lock_heights):
         b = len(pts)
         x = -0.04 + 0.02 * k
-        pts += [(x, 0.0, h), (x + 0.004, 0.0, h), (x + 0.002, 0.003, h)]
+        tip = h if tips is None else tips[k]
+        pts += [(x, 0.0, h), (x + 0.004, 0.0, h), (x + 0.002, 0.003, tip)]
         faces.append((b, b + 1, b + 2))
     return np.array(pts, float), faces
 
@@ -106,3 +109,13 @@ def negative_controls():
     must_fail(enforce, 'lod0', [0.03, 0.03], limit, 1)
     must_fail(enforce, 'lod0', [0.2], limit, 1)
     assert MAX_LOCK < 0.03, 'the lock limit was stretched'
+    # the cap is part of the shell: a lock 15 mm above the cap (25 mm above the skin) is within a 20 mm limit
+    pts, faces = _mesh([0.025])
+    assert not check('lod0', stand_offs(pts, faces, skin_p, skin_f), limit, 1), 'the cap was left out of the shell'
+    # the farthest vertex decides: one vertex at the cap, one 55 mm above it, fails
+    pts, faces = _mesh([0.012], tips=[0.065])
+    must_fail(enforce, 'lod0', stand_offs(pts, faces, skin_p, skin_f), limit, 1)
+    # the judged count of the default is pinned: one lock fewer or more fails, the pinned count passes
+    assert not check('lod0', [0.01] * PINNED)
+    must_fail(enforce, 'lod0', [0.01] * (PINNED - 1))
+    must_fail(enforce, 'lod0', [0.01] * (PINNED + 1))

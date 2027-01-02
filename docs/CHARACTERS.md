@@ -166,11 +166,11 @@ from it with one deterministic function.
 
 | Measured (real optimised pack)       | lodH            | lod0            | lod1          | lod2        |
 | ------------------------------------ | --------------- | --------------- | ------------- | ----------- |
-| Triangles (budget)                   | 36,942 (40,000) | 11,894 (12,000) | 3,918 (4,000) | 998 (1,000) |
+| Triangles (budget)                   | 36,942 (40,000) | 11,726 (12,000) | 3,918 (4,000) | 998 (1,000) |
 | Bones                                | 64              | 64              | 40            | 24          |
 | Atlas texel density, min px/m (rule) | 771.9 (768)     | 714.0 (384)     | 756.4 (720)   | 723.6 (720) |
 | Glass min px/m (rule 300)            | 324.2           | 322.6           | 318.0         | 317.4       |
-| Hair min px/m (rule 1,400)           | 1,556           | 1,506           | 1,649         | 1,696       |
+| Hair min px/m (rule 1,400)           | 1,771.9         | 1,804.9         | 1,649.0       | 1,696.1     |
 
 Details per band (what survives; the rest is a known item for M1e):
 
@@ -182,7 +182,7 @@ Details per band (what survives; the rest is a known item for M1e):
   lod1/lod2 UVs needs new UV islands per band: the experiment cost 44 atlas rows (1,932 of 2,048, 83.4 % fill, against
   1,888 and 79.7 %), so it was reverted under the no-new-atlas-rows rule and the drop is a known item for M1e.
 
-M1e budget note: spare triangles are 3,058 / 106 / 82 / 2 (lodH / lod0 / lod1 / lod2) and will move. A second opaque
+M1e budget note: spare triangles are 3,058 / 274 / 82 / 2 (lodH / lod0 / lod1 / lod2) and will move. A second opaque
 submission on top of the current three would break the hero and lod0 budget; the browser merging into three
 submissions and the 2 (lod1) / 1 (lod2) submission limits still need M1d evidence.
 
@@ -226,12 +226,29 @@ minimum from 1,680.3 to 1,804.9.
 Blender-side look gates run in every build (each with a negative control): `HAND_GATE` (a 24-azimuth turntable: the
 silhouette width of each hand at the finger mid-point from every 15° must be at least 30 mm with min/max at least
 0.6, fingertip at least 8 mm, length 132 mm ±10, at lodH and lod0; the hand is a bulky rounded mitten and the
-previous flat hand must fail), `BODY_GATE` (no body pixel below the collar at lod2 front and
-3/4), `FACE_GATE` (lod1/lod2 brows are arched bars of aspect at least 3:1 and within 15 % of lod0's length, the mouth
-is one connected arc within 20 % of lod0's width, a nose tint at lod1/lod2) and `HAIR_GATE` (coefficient of
-variation of lock width and length at least 0.10). The dome contrast numbers in the look log are rim contrast
-only (a 3 px band inside against outside the glass edge), not an inside/outside test; the owner judges the dome
-at M1e.
+previous flat hand must fail; its input is the suit's vertex tag `hands`, a builder label, so the length and
+fingertip clauses are what catch a retagged blade: the 4de3fa5 hand retagged to the palm only keeps width 36.9 mm and
+ratio 0.61 at lodH but fails on length 55 mm and tip 6.7 mm), `BODY_GATE` (no body pixel below the collar at lod2
+front and 3/4; occluders are only faces the runtime draws opaque, by the same page and alpha filter as the hair cover
+gate, so sleeves and mitts moved onto the glass page or onto masked hair-page texels leave 4,284 / 3,403 body pixels
+and fail), `FACE_GATE` (lod1/lod2 brows are arched bars of aspect at least 3:1 and within 15 % of lod0's length, the
+mouth is one connected arc within 20 % of lod0's width, a nose tint at lod1/lod2; it judges the exported atlas PNG read
+back from disk through each band's head UVs, not the builder's in-memory painting, and the round-3 painting written
+into a PNG fails at lod1 and lod2) and `HAIR_GATE` (coefficient of variation of lock width and length at least 0.10,
+measured on the built geometry: every connected piece of the main hair mesh except the cap, principal-axis extents;
+the requested sizes are not read, and locks built at one size fail).
+
+`LOCK_GATE` (lod0 only, lib/lock_gate.py): the locks are the connected pieces of the main hair mesh other than the cap;
+the farthest vertex of each lock, measured on surface samples, must be within MAX_LOCK = 25.9 mm of the head skin plus
+the cap (the geometric mean of the fixed maximum, 18.8 mm, and the 7fbb69c maximum, 35.8 mm; margins +38.0 % on
+both sides, printed as limit / worst - 1 and old / limit - 1). The count of locks is a constant (26). The 7fbb69c
+lod0 locks (40 locks, 14 over the limit) fail; one lock moved 30 mm off the head fails; a lock merged into the cap
+piece fails (count); an empty set fails. The cause of the V6 shards was the lock rows at elevation -11 and -36
+degrees (8-vertex bipyramids 85 mm apart, 25 to 36 mm off the head); lod0 no longer builds them and the 12 degree row
+is sunk 10 mm into the cap. The pack carries one proxy of it: `gates/hairLocks.ts` caps the lod0 main hair mesh at 740
+triangles (652 now, 820 with the rows), since a pack cannot hold the stand-off. lodH, lod1 and lod2 are not judged
+(lodH reads as a chain of smooth lenses, lod1 has 6 locks over 20 mm; both recorded for M1e). Rule for M1c-3: no lock
+or card of a low-poly band stands free of the cap or the head below the cap edge.
 
 ### Known items for the M1e look-dev review
 
@@ -242,10 +259,12 @@ at M1e.
 - Front view at 8 m: the mitt tapers to a point (`sheets/s9/review_handsfront_after.png`).
 - The dark tufts under the dome at lod1 and lod2 are the baked `hair_03_short__cards`; the dome-accent drop
   (see the atlas note above) stays for M1e.
+- lod1 has 6 locks more than 20 mm off the head (not judged; approved at its distance); lodH's lock rows read as a
+  chain of smooth lenses.
 
-Triangles exclude the `hair_03_short_cropped` node (used under helmets). Pack triangles are 36,942 / 11,894 /
-3,918 / 998 (Blender counts before welding: 37,314 / 11,954 / 3,930 / 1,002).
-Pack: 13 files, 2,441,660 bytes (glTF 248,955, bin 575,504, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
+Triangles exclude the `hair_03_short_cropped` node (used under helmets). Pack triangles are 36,942 / 11,726 /
+3,918 / 998 (Blender counts before welding: 37,314 / 11,786 / 3,930 / 1,002).
+Pack: 13 files, 2,438,468 bytes (glTF 248,951, bin 572,316, 11 KTX2 textures, largest file 9.1 % of the 6 MiB limit).
 Height 1.2000 m bare, 1.2620 m dome shell apex, 1.2625 m composition. Atlas page 2048² painted at 776 px/m, 79.7 %
 of the page used
 (1,888 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
