@@ -18,6 +18,7 @@ describe('SleepBandLayer', () => {
       expect(mesh.material).toBe(layer.material);
       expect(mesh.castShadow).toBe(false);
       expect(mesh.receiveShadow).toBe(false);
+      expect(mesh.frustumCulled).toBe(false);
     }
     expect(layer.meshes[0].geometry).not.toBe(layer.meshes[1].geometry);
     expect(layer.material.map).toBe(layer.mask);
@@ -29,7 +30,9 @@ describe('SleepBandLayer', () => {
     const layer = new SleepBandLayer(spec);
     const moved = new Matrix4().makeTranslation(1, 2, 3).toArray();
     layer.setInstances(moved);
-    const read = new Matrix4().fromArray(layer.meshes[0].instanceMatrix.array as unknown as number[]);
+    const read = new Matrix4().fromArray(
+      layer.meshes[0].instanceMatrix.array as unknown as number[],
+    );
     expect(read.elements.slice(12, 15)).toEqual([1, 2, 3]);
     layer.setInstances([]);
     expect(layer.count).toBe(0);

@@ -326,6 +326,28 @@ function suite(title: string, dir: string | undefined): void {
         expect(differing).toBeGreaterThan(50);
       });
     });
+    test('evidence sheets: 6, 3 and 1.5 m by day and night, and the face side at 3 and 6 m', async ({
+      browser,
+    }) => {
+      test.skip(!EVIDENCE, 'BAND_EVIDENCE names no output directory');
+      test.setTimeout(120_000);
+      await withWorld(browser, async (page) => {
+        for (const distanceM of [6, 3, 1.5]) {
+          for (const night of [0, 1]) {
+            const { image } = await shoot(page, { distanceM, night });
+            sheet(`distance-${distanceM}m-${night ? 'night' : 'day'}`, image);
+          }
+        }
+        for (const distanceM of [3, 6]) {
+          const { image, measure } = await shoot(page, {
+            distanceM,
+            spec: { ...SPEC, copies: [{ centreDeg: 0 }] },
+          });
+          sheet(`face-side-${distanceM}m`, image);
+          expect(measure.inkPx, `face side at ${distanceM} m`).toBe(0);
+        }
+      });
+    });
   });
 }
 

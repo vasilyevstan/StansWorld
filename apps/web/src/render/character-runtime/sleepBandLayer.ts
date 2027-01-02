@@ -156,6 +156,7 @@ export class SleepBandLayer {
   }
 
   private live(): void {
-    if (this.disposed) throw new CharacterRuntimeError('disposed', 'the sleep band layer is disposed');
+    if (this.disposed)
+      throw new CharacterRuntimeError('disposed', 'the sleep band layer is disposed');
   }
 }

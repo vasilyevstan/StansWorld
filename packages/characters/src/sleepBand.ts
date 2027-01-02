@@ -96,7 +96,10 @@ export function bandGeometry(spec: BandSpec, copy: number): BandMesh {
     const cos = Math.cos(angle);
     for (let row = 0; row < 2; row++) {
       const vertex = i * 2 + row;
-      positions.set([spec.radiusM * sin, row === 0 ? spec.yMinM : spec.yMaxM, spec.radiusM * cos], vertex * 3);
+      positions.set(
+        [spec.radiusM * sin, row === 0 ? spec.yMinM : spec.yMaxM, spec.radiusM * cos],
+        vertex * 3,
+      );
       normals.set([sin, 0, cos], vertex * 3);
       uvs.set([u, row], vertex * 2);
     }
@@ -115,20 +118,84 @@ type Point = readonly [number, number];
 
 // Stroke skeletons on a unit cell, x to the right and y up; the strokes are drawn a stroke wide.
 const GLYPHS: Readonly<Record<string, readonly (readonly Point[])[]>> = {
-  S: [[[1, 1], [0, 1], [0, 0.5], [1, 0.5], [1, 0], [0, 0]]],
-  L: [[[0, 1], [0, 0], [1, 0]]],
-  E: [[[1, 1], [0, 1], [0, 0], [1, 0]], [[0, 0.5], [0.8, 0.5]]],
-  P: [[[0, 0], [0, 1], [1, 1], [1, 0.5], [0, 0.5]]],
-  I: [[[0.5, 1], [0.5, 0]], [[0.1, 1], [0.9, 1]], [[0.1, 0], [0.9, 0]]],
-  N: [[[0, 0], [0, 1], [1, 0], [1, 1]]],
-  G: [[[1, 1], [0, 1], [0, 0], [1, 0], [1, 0.45], [0.55, 0.45]]],
+  S: [
+    [
+      [1, 1],
+      [0, 1],
+      [0, 0.5],
+      [1, 0.5],
+      [1, 0],
+      [0, 0],
+    ],
+  ],
+  L: [
+    [
+      [0, 1],
+      [0, 0],
+      [1, 0],
+    ],
+  ],
+  E: [
+    [
+      [1, 1],
+      [0, 1],
+      [0, 0],
+      [1, 0],
+    ],
+    [
+      [0, 0.5],
+      [0.8, 0.5],
+    ],
+  ],
+  P: [
+    [
+      [0, 0],
+      [0, 1],
+      [1, 1],
+      [1, 0.5],
+      [0, 0.5],
+    ],
+  ],
+  I: [
+    [
+      [0.5, 1],
+      [0.5, 0],
+    ],
+    [
+      [0.1, 1],
+      [0.9, 1],
+    ],
+    [
+      [0.1, 0],
+      [0.9, 0],
+    ],
+  ],
+  N: [
+    [
+      [0, 0],
+      [0, 1],
+      [1, 0],
+      [1, 1],
+    ],
+  ],
+  G: [
+    [
+      [1, 1],
+      [0, 1],
+      [0, 0],
+      [1, 0],
+      [1, 0.45],
+      [0.55, 0.45],
+    ],
+  ],
 };
 
 const segmentDistance = (px: number, py: number, a: Point, b: Point): number => {
   const dx = b[0] - a[0];
   const dy = b[1] - a[1];
   const length2 = dx * dx + dy * dy;
-  const t = length2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / length2));
+  const t =
+    length2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / length2));
   return Math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy));
 };
 
@@ -148,7 +215,10 @@ export function glyphMask(spec: BandSpec): GlyphMask {
     const left = mm(spec.padM) + i * (cell + mm(spec.gapM));
     // Skeletons go to millimetres of the strip, inset by half a stroke so the ink stays in the cell.
     const placed = strokes.map((line) =>
-      line.map((p): Point => [left + half + p[0] * (cell - 2 * half), bottom + half + p[1] * (letter - 2 * half)]),
+      line.map((p): Point => [
+        left + half + p[0] * (cell - 2 * half),
+        bottom + half + p[1] * (letter - 2 * half),
+      ]),
     );
     const x0 = Math.max(0, Math.floor(left) - 1);
     const x1 = Math.min(width, Math.ceil(left + cell) + 1);

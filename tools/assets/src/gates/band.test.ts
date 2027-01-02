@@ -5,6 +5,9 @@ import { worldMatrices } from '../poseEvaluator';
 import {
   BAND_POSE,
   CLEARANCE_MIN_DEG,
+  RIM_AGREEMENT_M,
+  STANDOFF_M,
+  VISIBLE_MIN,
   copyFacingDeg,
   hardwareClearanceDeg,
   headSkinMatrix,
@@ -169,6 +172,20 @@ describe('judgeRim', () => {
     expect(judgeRim(readRim(packWith({ rimRadius: 0.1866 }), spec), spec).length).toBeGreaterThan(
       0,
     );
+  });
+
+  it('allows a gap of exactly the tolerance either way and words the two directions', () => {
+    const reads = (gapM: number) =>
+      (['lod0', 'lodH', 'lod1', 'lod2'] as const).map((lod) => ({
+        lod,
+        mesh: `rim_${lod}`,
+        maxRadiusM: spec.radiusM - STANDOFF_M + gapM,
+        gapM,
+      }));
+    expect(judgeRim(reads(RIM_AGREEMENT_M), spec)).toEqual([]);
+    expect(judgeRim(reads(-RIM_AGREEMENT_M), spec)).toEqual([]);
+    expect(judgeRim(reads(RIM_AGREEMENT_M + 0.001), spec)[0]).toMatch(/floats above/);
+    expect(judgeRim(reads(-RIM_AGREEMENT_M - 0.001), spec)[0]).toMatch(/is sunk into/);
   });
 
   it('fails a pack that lacks one of the four bands, and one with no rim at all', () => {
@@ -363,6 +380,8 @@ describe('visibleFraction', () => {
 describe('judgeVisible', () => {
   it('fails a fraction under the limit and names what was measured', () => {
     expect(judgeVisible(0.9, 'copy 0')).toEqual([]);
+    expect(judgeVisible(VISIBLE_MIN + 0.001, 'copy 0')).toEqual([]);
+    expect(judgeVisible(VISIBLE_MIN, 'copy 0')).toHaveLength(1);
     expect(judgeVisible(0.5, 'copy 0').join(' ')).toMatch(/copy 0/);
   });
 });

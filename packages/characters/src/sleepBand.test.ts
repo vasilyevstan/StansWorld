@@ -28,7 +28,7 @@ describe('the spec table', () => {
 
   it('asks for letters 68 mm tall, within 2 mm', () => {
     expect(Math.abs(spec.letterHeightM - 0.068)).toBeLessThanOrEqual(0.002);
-    expect(spec.letterHeightM + 2 * spec.strokeM / 2).toBeLessThan(spec.yMaxM - spec.yMinM);
+    expect(spec.letterHeightM + (2 * spec.strokeM) / 2).toBeLessThan(spec.yMaxM - spec.yMinM);
   });
 });
 
@@ -41,7 +41,11 @@ describe('bandGeometry', () => {
   it('lies on the strip radius between the two lips, and every index is a vertex', () => {
     const { mesh, vertices } = setup();
     for (let i = 0; i < vertices; i++) {
-      const [x, y, z] = [mesh.positions[3 * i], mesh.positions[3 * i + 1], mesh.positions[3 * i + 2]];
+      const [x, y, z] = [
+        mesh.positions[3 * i],
+        mesh.positions[3 * i + 1],
+        mesh.positions[3 * i + 2],
+      ];
       expect(Math.hypot(x, z)).toBeCloseTo(spec.radiusM, 5);
       expect(y).toBeGreaterThanOrEqual(spec.yMinM - 1e-6);
       expect(y).toBeLessThanOrEqual(spec.yMaxM + 1e-6);
@@ -70,7 +74,9 @@ describe('bandGeometry', () => {
       expect(mesh.normals[3 * i + 2]).toBeCloseTo(z / spec.radiusM, 5);
     }
     for (let t = 0; t < mesh.indices.length; t += 3) {
-      const p = [0, 1, 2].map((k) => [...mesh.positions.slice(3 * mesh.indices[t + k], 3 * mesh.indices[t + k] + 3)]);
+      const p = [0, 1, 2].map((k) => [
+        ...mesh.positions.slice(3 * mesh.indices[t + k], 3 * mesh.indices[t + k] + 3),
+      ]);
       const e1 = p[1].map((v, i) => v - p[0][i]);
       const e2 = p[2].map((v, i) => v - p[0][i]);
       const n = [
@@ -92,7 +98,7 @@ describe('bandGeometry', () => {
     let a = first;
     let b = last;
     for (let i = 0; i < vertices; i++) {
-      if (rows[2 * i] < rows[2 * a] ) a = i;
+      if (rows[2 * i] < rows[2 * a]) a = i;
       if (rows[2 * i] > rows[2 * b]) b = i;
     }
     const d = [0, 1, 2].map((k) => mesh.positions[3 * b + k] - mesh.positions[3 * a + k]);
@@ -100,7 +106,10 @@ describe('bandGeometry', () => {
     const right = [n[2], 0, -n[0]]; // (0,1,0) x n
     expect(d[0] * right[0] + d[2] * right[2]).toBeGreaterThan(0);
     for (let i = 0; i < vertices; i++) {
-      expect(mesh.uvs[2 * i + 1]).toBeCloseTo((mesh.positions[3 * i + 1] - spec.yMinM) / (spec.yMaxM - spec.yMinM), 5);
+      expect(mesh.uvs[2 * i + 1]).toBeCloseTo(
+        (mesh.positions[3 * i + 1] - spec.yMinM) / (spec.yMaxM - spec.yMinM),
+        5,
+      );
     }
     expect(Math.min(...rows.filter((_, i) => i % 2 === 0))).toBeCloseTo(0, 6);
     expect(Math.max(...rows.filter((_, i) => i % 2 === 0))).toBeCloseTo(1, 6);
@@ -109,7 +118,17 @@ describe('bandGeometry', () => {
   it('puts the copy where the spec says, and refuses an index that is not a copy', () => {
     const other = bandGeometry({ ...spec, copies: [{ centreDeg: 90 }, { centreDeg: 201 }] }, 1);
     expect((other.startDeg + other.endDeg) / 2).toBeCloseTo(201, 6);
-    expect(() => bandGeometry(spec, 1)).toThrow();
+    expect(() => bandGeometry(spec, 1)).toThrow(RangeError);
+  });
+
+  it('steps at most 3 degrees between columns, so the flat quads stay within 0.2 mm of the rim', () => {
+    const { positions } = bandGeometry(spec, 0);
+    const columns = positions.length / 6 - 1;
+    for (let i = 0; i < columns; i++) {
+      const a = Math.atan2(positions[i * 6], positions[i * 6 + 2]);
+      const b = Math.atan2(positions[(i + 1) * 6], positions[(i + 1) * 6 + 2]);
+      expect(((deg(b - a) % 360) + 360) % 360).toBeLessThanOrEqual(3);
+    }
   });
 });
 
@@ -125,6 +144,15 @@ describe('glyphMask', () => {
     expect(mask.width).toBe(Math.round(lengthM(spec) * 1000));
     expect(mask.height).toBe(Math.round((spec.yMaxM - spec.yMinM) * 1000));
     expect(mask.data.length).toBe(mask.width * mask.height);
+  });
+
+  it('is the same letters on every machine: a pinned digest, and no ink in the padding', () => {
+    let hash = 0x811c9dc5;
+    for (const byte of mask.data) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+    expect(hash.toString(16)).toBe('c3eb2782');
+    for (let y = 0; y < mask.height; y++) {
+      for (let x = 0; x < Math.floor(spec.padM * 1000); x++) expect(at(x, y)).toBe(0);
+    }
   });
 
   it('puts ink over the letter height and none above or below it', () => {
@@ -143,7 +171,8 @@ describe('glyphMask', () => {
     for (let i = 0; i < 8; i++) {
       let ink = 0;
       for (let y = 0; y < mask.height; y++)
-        for (let x = cellX(i); x < cellX(i) + 37; x++) ink += mask.data[y * mask.width + x] > 127 ? 1 : 0;
+        for (let x = cellX(i); x < cellX(i) + 37; x++)
+          ink += mask.data[y * mask.width + x] > 127 ? 1 : 0;
       expect(ink, `cell ${i}`).toBeGreaterThan(150);
       if (i < 7) for (let y = 0; y < mask.height; y++) expect(at(cellX(i) + 38, y)).toBe(0);
     }
@@ -160,7 +189,8 @@ describe('glyphMask', () => {
     // The two Es are alike and differ from the I between them and the P.
     const cell = (i: number) => {
       const out: number[] = [];
-      for (let y = 0; y < mask.height; y++) for (let x = 0; x < 37; x++) out.push(mask.data[y * mask.width + cellX(i) + x]);
+      for (let y = 0; y < mask.height; y++)
+        for (let x = 0; x < 37; x++) out.push(mask.data[y * mask.width + cellX(i) + x]);
       return out.join(',');
     };
     expect(cell(2)).toBe(cell(3));
@@ -186,6 +216,7 @@ describe('nightFromSun', () => {
       expect(n).toBeGreaterThanOrEqual(last);
       last = n;
     }
+    expect(nightFromSun(2)).toBeCloseTo(0.104, 6);
     expect(nightFromSun(-1)).toBeGreaterThan(0.1);
     expect(nightFromSun(-1)).toBeLessThan(0.9);
   });

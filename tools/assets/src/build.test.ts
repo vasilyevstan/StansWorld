@@ -490,7 +490,9 @@ describe('verifyTarget', () => {
     const findings = await verifyTarget({ ...target, verifiesBand: true }, environment());
 
     expect(verifyBand).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(verifyBand).mock.calls[0][0]).toMatch(/tree[\\/]characters[\\/]fixture\.gltf$/);
+    expect(vi.mocked(verifyBand).mock.calls[0][0]).toMatch(
+      /tree[\\/]characters[\\/]fixture\.gltf$/,
+    );
     expect(findings).toEqual(['G6: the band floats']);
   });
 

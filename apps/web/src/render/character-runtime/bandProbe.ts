@@ -152,8 +152,10 @@ export async function renderBand(
   scene.add(rim);
 
   const layer = new SleepBandLayer(spec, { capacity: 16 });
-  if (request.blankText) (layer.mask.image.data as Uint8Array).fill(0);
-  layer.mask.needsUpdate = true;
+  if (request.blankText) {
+    (layer.mask.image.data as Uint8Array).fill(0);
+    layer.mask.needsUpdate = true;
+  }
   layer.setInstances(request.matrix);
   scene.add(layer.object);
   const swapped: { mesh: Mesh; material: Mesh['material']; visible: boolean }[] = [];

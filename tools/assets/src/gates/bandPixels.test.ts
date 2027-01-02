@@ -140,6 +140,60 @@ describe('judgeBand', () => {
     expect(HEIGHT_FLOOR_PX).toBe(6);
     expect(CONTRAST_FLOOR).toBe(3);
   });
+
+  it('passes a measure exactly at the height floor', () => {
+    expect(judgeBand(measure({ heightPx: limits.heightPx }), limits, 'x')).toEqual([]);
+  });
+});
+
+describe('measureBand, thin strokes and joins', () => {
+  it('takes the colour of the cores of the letters, not of their blended edges', () => {
+    const image = draw({ letterPx: 9, pitchPx: 6 });
+    for (let at = 0; at < image.ink.length; at++) {
+      if (image.ink[at] > 0 && (at % 96) + Math.floor(at / 96) > 0 && (at % 96) % 5 < 3) {
+        image.lit.set([BACK[0], BACK[1], BACK[2], 255], at * 4);
+      }
+    }
+    expect(measureBand(image).contrast).toBeGreaterThan(2.5);
+  });
+
+  it('ignores one tall spike among many columns when it reads the letter height', () => {
+    const image = draw({ letterPx: 7, pitchPx: 5 });
+    const y = 10 + 2;
+    for (let x = 0; x < 96; x++) {
+      if (x > 60 && x < 70) image.ink[y * 96 + x] = 255;
+    }
+    expect(measureBand(image).heightPx).toBeLessThan(9);
+  });
+
+  it('joins ink that touches only at a corner', () => {
+    const size = 40;
+    const ink = new Uint8Array(size * size);
+    for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) ink[y * size + x] = 255;
+    for (let i = 0; i < 12; i++) ink[(10 + i) * size + 10 + i] = 255;
+    const image: BandImage = {
+      width: size,
+      height: size,
+      ink,
+      strip: new Uint8Array(size * size),
+      lit: new Uint8Array(size * size * 4),
+    };
+    expect(measureBand(image).inkPx).toBe(112);
+  });
+
+  it('counts strip pixels that are half covered too', () => {
+    const size = 20;
+    const strip = new Uint8Array(size * size);
+    strip.fill(200, 0, 50);
+    const image: BandImage = {
+      width: size,
+      height: size,
+      ink: new Uint8Array(size * size),
+      strip,
+      lit: new Uint8Array(size * size * 4),
+    };
+    expect(measureBand(image).stripPx).toBe(50);
+  });
 });
 
 describe('legibleCone', () => {
@@ -182,6 +236,17 @@ describe('legibleCone', () => {
     expect(wrap.widthDeg).toBe(45);
     expect(wrap.fromDeg).toBe(340);
     expect(wrap.toDeg).toBe(20);
+  });
+
+  it('needs the letter pitch as well as the height', () => {
+    const cone = legibleCone(
+      scan((az) => az >= 165 && az <= 235).map((p) => ({
+        ...p,
+        measure: { ...p.measure, heightPx: 7.7, pitchPx: p.azimuthDeg <= 200 ? 5 : 1 },
+      })),
+      limits,
+    );
+    expect(cone.toDeg).toBe(200);
   });
 
   it('is zero wide when nothing passes', () => {
