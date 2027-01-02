@@ -22,9 +22,19 @@ export interface BodyPose {
   lying: boolean;
 }
 
+// What the scene knows about a character besides where it stands: the name and the look the
+// cosmonaut model will dress it in (the placeholder ignores both).
+export interface CharacterProfile {
+  id: number;
+  revision: number;
+  name: string;
+  appearance: Uint8Array;
+}
+
 export interface CharacterFrame {
   bodies: readonly BodyPose[];
   groundAt(x: number, z: number): number;
+  profile(id: number): CharacterProfile | undefined;
 }
 
 // The seam between the scene and what draws a character. M2b-1c has the placeholder below; the

@@ -22,9 +22,9 @@ export function installDebug(app: App, win: Window): void {
     render: {
       counters: () => app.scene()?.counters(),
       setCameraYaw: (rad) => app.scene()?.debug?.setCameraYaw(rad),
-      project: (x, y, z) => app.scene()?.project(x, y, z),
+      project: (x, y, z) => app.scene()?.debug?.screenPointOf(x, y, z),
       pixelAt: (cssX, cssY) => app.scene()?.debug?.pixelAt(cssX, cssY) ?? null,
-      bodies: () => app.scene()?.debug?.bodies() ?? [],
+      bodies: () => app.scene()?.debug?.drawnBodies() ?? [],
     },
     snapshot: () =>
       snapshot({

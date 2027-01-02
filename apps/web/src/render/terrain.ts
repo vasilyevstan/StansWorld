@@ -14,9 +14,11 @@ import {
 } from 'three';
 import { TERRAIN_SPACING_M, heightAt, type TerrainData } from '@stansworld/world';
 import { CHUNKS_PER_SIDE, CHUNK_M, CHUNK_VERTS, DRAW_RANGE_M, WATER_LEVEL_M } from './constants';
+import { toScene } from './space';
 
 const SPACING = TERRAIN_SPACING_M;
 const CELLS = CHUNK_VERTS - 1;
+const scratchPoint = new Vector3();
 
 const GRASS = new Color(0x5d8a3c);
 const SAND = new Color(0xc9b27a);
@@ -56,9 +58,10 @@ export function buildChunkGeometry(terrain: TerrainData, cx: number, cz: number)
       // water in the real world and the fixture's flat there.
       const len = Math.hypot(dhdx, 1, dhdz);
       const o = (j * CHUNK_VERTS + i) * 3;
-      position[o] = x;
-      position[o + 1] = h;
-      position[o + 2] = -z;
+      const at = toScene(x, h, z, scratchPoint);
+      position[o] = at.x;
+      position[o + 1] = at.y;
+      position[o + 2] = at.z;
       normal[o] = -dhdx / len;
       normal[o + 1] = 1 / len;
       normal[o + 2] = dhdz / len;
@@ -154,8 +157,8 @@ export class ChunkedTerrain implements TerrainLayer {
         let mesh = this.chunks.get(key);
         if (!mesh) {
           // Before the chunk exists: its rectangle between the whole terrain's heights.
-          loose.min.set(cx * CHUNK_M, this.terrain.minY, -(cz + 1) * CHUNK_M);
-          loose.max.set((cx + 1) * CHUNK_M, this.terrain.maxY, -cz * CHUNK_M);
+          toScene(cx * CHUNK_M, this.terrain.minY, (cz + 1) * CHUNK_M, loose.min);
+          toScene((cx + 1) * CHUNK_M, this.terrain.maxY, cz * CHUNK_M, loose.max);
           const s = chunkSelection(loose, this.frustum, eye);
           if (!s.inRange || !s.inFrustum) continue;
           mesh = new Mesh(buildChunkGeometry(this.terrain, cx, cz), this.material);

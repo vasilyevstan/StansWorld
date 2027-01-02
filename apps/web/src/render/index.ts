@@ -1,10 +1,14 @@
 import { type Group, type InstancedMesh, WebGLRenderer } from 'three';
 import { groundY, type World } from '@stansworld/world';
-import { AWAKE_DRAW_RANGE_M, DRAWN_SLEEPERS } from '../net/constants';
 import { fixtureProps, decksToProps, type Prop } from '../world/props';
-import { PlaceholderCharacters, type BodyPose, type CharacterLayer } from './characters';
+import {
+  PlaceholderCharacters,
+  type BodyPose,
+  type CharacterLayer,
+  type CharacterProfile,
+} from './characters';
 import { SKY_HEX } from './constants';
-import { planCrowd, type CrowdSleeper } from './crowd';
+import { planFrame, type CrowdRemote, type CrowdSleeper } from './crowd';
 import {
   PlatePool,
   placePlates,
@@ -23,10 +27,12 @@ export interface SceneFrame {
   // The player's own pose, or undefined when there is none to draw yet (clear only).
   own: { x: number; z: number; heading: number; lying: boolean } | undefined;
   ownId: number | undefined;
-  remotes: readonly { id: number; pose: { x: number; z: number; heading: number } }[];
+  remotes: readonly CrowdRemote[];
   sleepers: readonly CrowdSleeper[];
   overflow: ReadonlyMap<number, number>;
-  name(id: number): string | undefined;
+  // The ids to draw, in the order the net layer wants their profiles: the one place that decides.
+  wanted: readonly number[];
+  profile(id: number): CharacterProfile | undefined;
 }
 
 export interface RenderCounters {
@@ -66,7 +72,7 @@ export interface DrawnBody {
 }
 
 // What the characters layer has uploaded: the instance matrices of every visible instanced mesh.
-function drawnBodies(layer: Group): DrawnBody[] {
+function collectDrawnBodies(layer: Group): DrawnBody[] {
   const out: DrawnBody[] = [];
   for (const child of layer.children) {
     const mesh = child as InstancedMesh;
@@ -90,11 +96,11 @@ export interface Scene {
   yaw(): number;
   setActive(active: boolean): void;
   counters(): RenderCounters;
-  project(x: number, y: number, z: number): { x: number; y: number; front: boolean };
   debug?: {
     setCameraYaw(rad: number): void;
     pixelAt(cssX: number, cssY: number): [number, number, number, number] | null;
-    bodies(): DrawnBody[];
+    drawnBodies(): DrawnBody[];
+    screenPointOf(x: number, y: number, z: number): { x: number; y: number; front: boolean };
   };
   dispose(): void;
 }
@@ -144,8 +150,11 @@ export function createScene(options: SceneOptions): Scene {
     renderer.setSize(width, height, false);
     rig.resize(width, height);
   };
-  resize();
-  win.addEventListener('resize', resize);
+  // Sized when it becomes active, and while it is; an inactive scene leaves the canvas alone.
+  const onResize = (): void => {
+    if (active) resize();
+  };
+  win.addEventListener('resize', onResize);
 
   const locked = (): boolean => win.document.pointerLockElement === canvas;
   const onMove = (e: MouseEvent): void => {
@@ -184,7 +193,7 @@ export function createScene(options: SceneOptions): Scene {
         x: b.x,
         y,
         z: b.z,
-        name: f.name(b.id),
+        name: f.profile(b.id)?.name,
       });
     }
     for (const m of markers) {
@@ -213,24 +222,21 @@ export function createScene(options: SceneOptions): Scene {
       }
       lastOwn = f.own;
       const state = rig.follow(f.own.x, f.own.z, obstacles);
-      const plan = planCrowd({
+      const {
+        frame: characterFrame,
+        bodies,
+        plan,
+      } = planFrame({
+        own: f.own,
+        ownId: f.ownId,
+        wanted: f.wanted,
+        remotes: f.remotes,
         sleepers: f.sleepers,
         overflow: f.overflow,
-        x: f.own.x,
-        z: f.own.z,
-        excludeId: f.ownId,
-        drawCount: DRAWN_SLEEPERS,
+        profile: f.profile,
+        groundAt: obstacles.groundAt,
       });
-      const bodies: BodyPose[] = [];
-      if (f.ownId !== undefined) bodies.push({ id: f.ownId, ...f.own });
-      for (const r of f.remotes) {
-        if (Math.hypot(r.pose.x - f.own.x, r.pose.z - f.own.z) > AWAKE_DRAW_RANGE_M) continue;
-        bodies.push({ id: r.id, x: r.pose.x, z: r.pose.z, heading: r.pose.heading, lying: false });
-      }
-      for (const s of plan.drawn) {
-        bodies.push({ id: s.id, x: s.mx, z: s.mz, heading: s.heading, lying: true });
-      }
-      characters.update({ bodies, groundAt: obstacles.groundAt });
+      characters.update(characterFrame);
       const { drawn } = terrain.update(rig.camera);
       render();
       const plates = placePlates(sourcesOf(bodies, f, plan.markers), rig.camera, width, height);
@@ -265,25 +271,27 @@ export function createScene(options: SceneOptions): Scene {
     },
     yaw: () => rig.yaw,
     setActive(value) {
+      const was = active;
       active = value;
       canvas.hidden = !value;
       options.plates.hidden = !value;
+      if (value && !was) resize();
       if (!value) {
         pool.update([]);
         if (locked()) win.document.exitPointerLock();
       }
     },
     counters: () => ({ ...last, framesRendered, drawCallsTotal }),
-    project(x, y, z) {
-      const p = projectToScreen(rig.camera, x, y, z, width, height);
-      return { x: p.x, y: p.y, front: p.front };
-    },
     // Test hooks: absent from a production build (the guard is the one `main.ts` uses).
     debug:
       import.meta.env.DEV && import.meta.env.MODE !== 'production'
         ? {
             setCameraYaw: (yaw) => rig.setYaw(yaw),
-            bodies: () => drawnBodies(characters.object),
+            drawnBodies: () => collectDrawnBodies(characters.object),
+            screenPointOf(x, y, z) {
+              const p = projectToScreen(rig.camera, x, y, z, width, height);
+              return { x: p.x, y: p.y, front: p.front };
+            },
             pixelAt(cssX, cssY) {
               if (!active || !lastOwn) return null;
               // The drawing buffer is cleared after it is shown, so it is drawn and read in one task.
@@ -299,7 +307,7 @@ export function createScene(options: SceneOptions): Scene {
           }
         : undefined,
     dispose() {
-      win.removeEventListener('resize', resize);
+      win.removeEventListener('resize', onResize);
       win.document.removeEventListener('mousemove', onMove);
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('click', onClick);

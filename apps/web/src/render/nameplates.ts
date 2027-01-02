@@ -6,6 +6,7 @@ import {
   PLATE_RANGE_M,
   SLEEPING_TEXT,
 } from './constants';
+import { fromScene, toScene } from './space';
 
 export type PlateKind = 'awake' | 'sleeper' | 'marker';
 
@@ -43,8 +44,11 @@ export interface ScreenPlate {
 }
 
 const scratch = new Vector3();
+const inView = new Vector3();
 
-// Where a world point is on screen, in CSS pixels, and whether it is in front of the camera.
+// Where a world point is on screen, in CSS pixels. `front` is "in front of the camera plane" (the
+// view-space z is negative), wherever along the view the point is, even past the far plane; `inside`
+// is the part that is drawn: in front, between the near and far planes, and within the screen.
 export function projectToScreen(
   camera: PerspectiveCamera,
   x: number,
@@ -53,13 +57,19 @@ export function projectToScreen(
   width: number,
   height: number,
 ): { x: number; y: number; front: boolean; inside: boolean } {
-  scratch.set(x, y, -z).project(camera);
-  const front = scratch.z > -1 && scratch.z < 1;
+  toScene(x, y, z, scratch);
+  const front = inView.copy(scratch).applyMatrix4(camera.matrixWorldInverse).z < 0;
+  scratch.project(camera);
   return {
     x: ((scratch.x + 1) / 2) * width,
     y: ((1 - scratch.y) / 2) * height,
     front,
-    inside: front && Math.abs(scratch.x) <= 1 && Math.abs(scratch.y) <= 1,
+    inside:
+      front &&
+      scratch.z > -1 &&
+      scratch.z < 1 &&
+      Math.abs(scratch.x) <= 1 &&
+      Math.abs(scratch.y) <= 1,
   };
 }
 
@@ -73,9 +83,10 @@ export function placePlates(
 ): ScreenPlate[] {
   const out: ScreenPlate[] = [];
   camera.updateMatrixWorld();
+  const eye = fromScene(camera.position);
   for (const source of sources) {
-    const dx = source.x - camera.position.x;
-    const dz = source.z + camera.position.z;
+    const dx = source.x - eye.x;
+    const dz = source.z - eye.z;
     if (Math.hypot(dx, dz) > PLATE_RANGE_M[source.kind]) continue;
     const at = projectToScreen(camera, source.x, source.y, source.z, width, height);
     if (!at.inside) continue;

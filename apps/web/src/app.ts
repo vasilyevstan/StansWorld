@@ -9,6 +9,7 @@ import { InputBinding } from './input/binding';
 import { isGameKey } from './input/intent';
 import { wakesOnKey } from './input/wake';
 import { NetClient, type DrawnRemote, type NetEvent, type WebSocketLike } from './net';
+import { AWAKE_DRAW_RANGE_M } from './net/constants';
 import type { Scene } from './render';
 import { createCharacter, fetchMe, type MeView } from './ui/api';
 import { buildScreen, type ScreenModel } from './ui/dom';
@@ -85,19 +86,28 @@ export function startApp(root: HTMLElement, win: Window & typeof globalThis): Ap
   plates.hidden = true;
   doc.body.append(canvas, plates);
   let scene: Scene | undefined;
+  let sceneModule: typeof import('./render') | undefined;
   let sceneImport: Promise<void> | undefined;
+  // The scene is built only while a scene state is wanted: a module that arrives after the player
+  // went back to Title is kept and used on the next want, and builds no renderer meanwhile.
   const syncScene = (): void => {
     const want = SCENE_STATES.has(net.state.kind);
     doc.body.dataset.scene = want ? 'on' : 'off';
-    if (want && !scene && !sceneImport) {
+    if (scene) {
+      scene.setActive(want);
+    } else if (want && sceneModule) {
+      scene = sceneModule.createScene({ win, canvas, plates, world: loaded.world });
+      scene.setActive(true);
+    } else if (want && !sceneImport) {
       sceneImport = import('./render')
         .then((m) => {
-          scene = m.createScene({ win, canvas, plates, world: loaded.world });
-          scene.setActive(SCENE_STATES.has(net.state.kind));
+          sceneModule = m;
+          syncScene();
         })
-        .catch((error: unknown) => win.console.error('scene failed to start', error));
-    } else {
-      scene?.setActive(want);
+        .catch((error: unknown) => {
+          sceneImport = undefined;
+          win.console.error('scene failed to start', error);
+        });
     }
   };
   let fetchedAtMs = 0;
@@ -199,7 +209,10 @@ export function startApp(root: HTMLElement, win: Window & typeof globalThis): Ap
         remotes,
         sleepers: net.view.sleepers(),
         overflow: new Map([...net.view.cells].map(([cell, state]) => [cell, state.overflow])),
-        name: (id) => net.view.profiles.get(id)?.name,
+        wanted: net.view
+          .wantedProfiles(net.player.x, net.player.z, AWAKE_DRAW_RANGE_M)
+          .map((w) => w.id),
+        profile: (id) => net.view.profiles.get(id),
       });
     }
     win.requestAnimationFrame(loop);
