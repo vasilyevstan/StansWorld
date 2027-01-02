@@ -112,6 +112,23 @@ describe('the cosmonaut target wires its own gates', () => {
 
   it('fails closed when the pose gates get no decoded pack (GT2)', () => {
     expect(extra(cosmonautPack())).toEqual(['the pose gates need the decoded pack']);
+    expect(extra(cosmonautPack(), undefined, 'pack')).toEqual([
+      'the pose gates need the decoded pack',
+    ]);
+  });
+
+  it('runs no pose gate at the intermediate stage, and still runs the M1c-1 gates (L64)', () => {
+    expect(extra(cosmonautPack(), undefined, 'intermediate')).toEqual([]);
+    const tall = cosmonautPack();
+    const dome = nodeNamed(tall, 'headwear_01_cosmonaut_dome_lodH');
+    (
+      tall.accessors![tall.meshes![dome.mesh!].primitives[0].attributes.POSITION] as never as {
+        max: number[];
+      }
+    ).max[1] = 1.6;
+    expect(extra(tall, undefined, 'intermediate')).toEqual([
+      'lodH: the bare body is 0.945 m of a 1.262 m composition, expected 1.2 m +/- 0.05',
+    ]);
   });
 
   it('runs the clip structure gate on the decoded pack (gate 1)', () => {

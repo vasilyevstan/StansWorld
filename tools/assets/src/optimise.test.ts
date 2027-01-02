@@ -127,20 +127,44 @@ function unreferencedAccessors(json: GltfJson): number[] {
 }
 
 describe('optimise: a good export', () => {
-  it('gives the extra hook the decoded intermediate at build time', async () => {
+  it('calls the extra hook at the intermediate stage with no decoded document (L64)', async () => {
     await stage(at('stage'));
-    let decoded = 0;
+    const calls: unknown[][] = [];
     const { result } = await run(at('stage'), at('out'), {
       checks: {
         ...checks,
-        extra: (_json, doc) => {
-          decoded = doc?.getRoot().listSkins().length ?? -1;
+        extra: (...args: unknown[]) => {
+          calls.push(args.slice(1));
           return [];
         },
-      },
+      } as PackChecks,
     });
     expect(result.findings).toEqual([]);
-    expect(decoded).toBeGreaterThan(0);
+    expect(calls).toEqual([[undefined, 'intermediate']]);
+  });
+
+  it('judges a decoded-pack gate at the tree check only (L64)', async () => {
+    await stage(at('stage'));
+    const gated: PackChecks = {
+      ...checks,
+      extra: (_json, decoded, stage) =>
+        stage === 'intermediate' ? [] : [decoded ? 'pack gate failed' : 'pack gate: no pack'],
+    };
+    const { result } = await run(at('stage'), at('out'), { checks: gated });
+    expect(result.findings).toEqual([]);
+    const pack = await checkRuntimePack(result.gltf, diskReader(at('out')));
+    await assembleTree({
+      out: at('out'),
+      tree: at('tree'),
+      base: null,
+      gltf: result.gltf,
+      pack,
+      record: result.record,
+    });
+    const checksFor = async (target: string) => (target === 'test' ? gated : undefined);
+    expect((await checkRuntimeAssets(at('tree'), checksFor)).findings.join('\n')).toContain(
+      'pack gate failed',
+    );
   });
 
   it('writes a pack that passes every runtime check, and a tree the checker accepts', async () => {
