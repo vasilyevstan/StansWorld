@@ -207,6 +207,7 @@ LEGACY_CARDS = False  # True leaves the strand cards where 1b471ef put them (up 
 LEGACY_ROOTS = False  # True anchors each card by its vertex nearest the shell (1a1d71c: root edge up to 14.7 mm off): the card gate's control
 LEGACY_CAP1A = False  # True rebuilds the 1a1d71c lod1 hair cap (45/192/0 skin pixels in the back region): the hair cover control
 PROBE_TIP_ROOTS = False  # True records each card's TIP vertices as its roots (the closure-2 liar probe for the card gates)
+LEGACY_LOCKS = True  # True keeps the 7fbb69c lod0 lock rows (25..36 mm off the head): the lock gate's control
 LEGACY_LOWER = False  # True leaves the three lower-rung lod0 cards at their d2872cb length (tips 26.3 mm off the head): the tip gate's control
 LOWER_SCALE = 0.7  # lod0: the lower-rung cards keep this fraction of their length
 LEGACY_SNAP_RECORD = False  # True snaps the recorded root pair, not the UV-derived one (the d2872cb snap): the card gate's control
@@ -598,6 +599,8 @@ def hair_cut(front):
 
 # (elevation in degrees, azimuth from the face in degrees) rows of locks over the back and sides
 LOCK_ROWS = (58.0, 35.0, 12.0, -11.0, -36.0)
+LOD0_LOCK_ROWS = 3  # lod0 keeps the first three rows
+LOD0_SINK = 0.010  # and the lowest kept row (12 degrees) sits this much deeper in the cap (metres), so it hugs the head
 LOCK_SECTOR = (75.0, 285.0)
 
 
@@ -615,6 +618,8 @@ def lock_rows(b):
     for r, elev in enumerate(LOCK_ROWS):
         if b.level == 1 and r not in (1, 3):
             continue
+        if b.level == 2 and r >= LOD0_LOCK_ROWS and not LEGACY_LOCKS:
+            continue  # lod0: the two lowest rows (-11 and -36 degrees) hung 26..36 mm off the head as dark shards (V6)
         span = math.radians(LOCK_SECTOR[1] - LOCK_SECTOR[0])
         n = max(2, round(span * HAIR_R[0] * math.cos(math.radians(elev)) / gap))
         thetas = [LOCK_SECTOR[0] + (LOCK_SECTOR[1] - LOCK_SECTOR[0]) * (k + 0.5 * (r % 2) + 0.25) / n
@@ -652,12 +657,14 @@ def pick_dirs(n, seed, ok):
     return found
 
 
-LOCK_SIZES = []  # (half width, half length) of every back/side lock of the last build, for the hair spread gate
+LEGACY_UNIFORM = False  # True builds every back/side lock at the same size and angle (round 3): the lock spread gate's control
 WHORL = np.array([0.0, 0.45, 0.89])  # crown whorl: the back and side locks fan out from here
 
 
 def jitter(r, k):
     """Deterministic per-lock factors: length +-25 %, width +-20 %, yaw +-12 degrees (each in [-1, 1] times its bound)."""
+    if LEGACY_UNIFORM:
+        return 1.0, 1.0, 0.0
     h = [math.sin(12.9898 * k + 78.233 * r + 3.7 * j) for j in range(3)]
     return 1.0 + 0.25 * h[0], 1.0 + 0.20 * h[1], 12.0 * h[2]
 
@@ -669,7 +676,6 @@ def lock(shape, b, d, size, mat='hair', push=0.0, jit=None):
     down = shapes.unit(np.array([0.0, 0.0, -1.0]) - normal * (-normal[2]))
     if jit:
         size = (size[0] * jit[1], size[1], size[2] * jit[0])
-        LOCK_SIZES.append((size[0], size[2]))
         # swirl: turn the hanging direction away from the whorl by up to 20 degrees, plus the jitter yaw
         swirl = 20.0 * float(np.clip(2.5 * (d[0] - WHORL[0]), -1.0, 1.0)) * float(d[1] > -0.2)
         ang = math.radians(jit[2] + swirl)
@@ -723,10 +729,10 @@ def build_hair_cap(out, b, cropped):
         for d in pick_dirs(b.pick(10, 6, 3, 0), 0, lambda d: True):
             lock(sh, b, d, (0.022, 0.0085, 0.034))
         return
-    del LOCK_SIZES[:]
     for r, dirs in lock_rows(b):
         for k, d in enumerate(dirs):
-            lock(sh, b, d, (0.024, 0.0085, 0.046), push=0.003 * r, jit=jitter(r, k))
+            sink = LOD0_SINK if (b.level == 2 and r == LOD0_LOCK_ROWS - 1 and not LEGACY_LOCKS) else 0.0
+            lock(sh, b, d, (0.024, 0.0085, 0.046), push=0.003 * r - sink, jit=jitter(r, k))
     # the fringe: a scalloped row of rounded locks just above the hairline, like the locks of the crown
     count = b.pick(11, 7, 4, 0)
     for i in range(count):
@@ -1154,8 +1160,10 @@ def hand_metrics(top, side):
     return hg.hand_metrics(np.vstack(pts), tris, wrist, arm_dir(side))
 
 
-def body_scene(band):
-    """Triangles of the body, of every other opaque mesh, and of those without sleeves and mitts."""
+def body_scene(band, assets, moved=None):
+    """Triangles of the body, of every other mesh the runtime draws opaque (by page and alpha, the same filter as the hair
+    cover gate), and of those without sleeves and mitts. `moved` ('glass' or 'masked') is the liar probe: the sleeve and
+    mitt faces (tags arms, hands) are moved onto the glass page or onto masked texels of the hair page."""
     from lib import body_gate as bg
     parts = build_parts(band, [n for n in NODES if n not in ('hair_03_short_cropped', 'headwear_01_cosmonaut_dome')])
     body = parts['body']
@@ -1166,21 +1174,24 @@ def body_scene(band):
             continue
         for shape in [out.main, *out.det.values()]:
             pts = shape.points()
-            other.append(bg.fan(pts, shape.faces))
-            keep = [f for f, t in zip(shape.faces, shape.tags) if t not in ('hands', 'arms')]
+            keep_faces = [f for f, k in zip(shape.faces, occluder_mask(shape, node, assets, moved=moved)) if k]
+            if keep_faces:
+                other.append(bg.fan(pts, keep_faces))
+            keep = [f for f, t, k in zip(shape.faces, shape.tags, occluder_mask(shape, node, assets)) if t not in ('hands', 'arms') and k]
             if keep:
                 no_hands.append(bg.fan(pts, keep))
     return body_tris, np.vstack(other), np.vstack(no_hands)
 
 
-def body_visibility_report(bands=('lod1', 'lod2')):
+def body_visibility_report(assets, bands=('lod1', 'lod2')):
     """No body pixel below the collar at lod2 front and 3/4 (lod1 is reported). Controls: without sleeves and mitts
-    the body must show, and the round-3 lod2 (sleeve open at the wrist, a small gap) must show body in both views."""
+    the body must show, the round-3 lod2 (sleeve open at the wrist, a small gap) must show body in both views, and
+    sleeves and mitts moved onto the glass page or onto masked hair-page texels must show body (they are not opaque)."""
     from lib import body_gate as bg
     global LEGACY_WRIST
     bg.negative_controls()
     for band in bands:
-        body_tris, other, no_hands = body_scene(band)
+        body_tris, other, no_hands = body_scene(band, assets)
         row = []
         for view in ('front', 'threeq'):
             n = bg.worst_body_pixels(body_tris, other, view)
@@ -1192,32 +1203,40 @@ def body_visibility_report(bands=('lod1', 'lod2')):
     if 'lod2' in bands:
         LEGACY_WRIST = True
         try:
-            body_tris, other, _ = body_scene('lod2')
+            body_tris, other, _ = body_scene('lod2', assets)
         finally:
             LEGACY_WRIST = False
         old = {view: bg.worst_body_pixels(body_tris, other, view) for view in ('front', 'threeq')}
         print('BODY_GATE_CONTROL open_wrist lod2', ' '.join(f'{k}={v}' for k, v in old.items()), 'FAILS' if min(old.values()) > 0 else 'PASSES')
         assert min(old.values()) > 0, f'the open-wrist lod2 passes the body gate: {old}'
+        for moved in ('glass', 'masked'):
+            body_tris, other, _ = body_scene('lod2', assets, moved)
+            liar = {view: bg.worst_body_pixels(body_tris, other, view) for view in ('front', 'threeq')}
+            print(f'BODY_GATE_CONTROL sleeves and mitts on {moved} lod2', ' '.join(f'{k}={v}' for k, v in liar.items()), 'FAILS' if min(liar.values()) > 0 else 'PASSES')
+            assert min(liar.values()) > 0, f'sleeves and mitts that are not drawn opaque ({moved}) pass the body gate: {liar}'
 
 
-def occluder_mask(shape, node, assets, override=None):
+def occluder_mask(shape, node, assets, override=None, moved=None):
     """Per face: does the runtime draw it opaque? By the face's page and, on the alpha-tested hair page, by the painted
     page's alpha at the face's own corner UVs and centroid. `override` ('masked' or 'opaque') is the closure-2 probe:
     the hair shell's faces are moved onto the hair page with every UV in a fully masked (alpha 0) or fully opaque
-    (alpha 255) texel of the painted page."""
+    (alpha 255) texel of the painted page. `moved` ('glass' or 'masked') is the round-4 probe for the body gate: faces
+    tagged arms or hands are moved onto the glass page or onto masked hair-page texels."""
     from lib import card_gate as cg
     from lib import hair_cover_gate as hc
     alpha = assets.pages['hair']['baseColor'][..., 3]
     corners = assets.layout.corner_uvs(shape, key_of(node))
     probe_uv = None
-    if override:
-        r, c = np.argwhere(alpha == (0 if override == 'masked' else 255))[0]
+    if override or moved == 'masked':
+        r, c = np.argwhere(alpha == (255 if override == 'opaque' else 0))[0]
         probe_uv = ((c + 0.5) / alpha.shape[1], 1.0 - (r + 0.5) / alpha.shape[0])
     pages, samples = [], []
-    for mat, corner in zip(shape.mats, corners):
+    for mat, corner, tag in zip(shape.mats, corners, shape.tags):
         page, uv = atlas.page_of(mat), corner
         if override and node == 'hair_03_short' and mat != 'hair_card':
             page, uv = 'hair', [probe_uv] * len(corner)
+        if moved and tag in ('arms', 'hands'):
+            page, uv = ('glass', uv) if moved == 'glass' else ('hair', [probe_uv] * len(corner))
         pages.append(page)
         samples.append(cg.sample_page(alpha[..., None], uv, 0) if page == 'hair' else None)
     return hc.opaque_faces(pages, samples)
@@ -1362,8 +1381,11 @@ def tip_report(assets, bands=('lodH', 'lod0')):
 
     def line(tag, band, d):
         worst = max(d) * 1000 if d else 0.0
+        limit = cg.MAX_TIP * 1000
+        # over the limit: worst / limit - 1; within it: limit / worst - 1
+        margin = (worst / limit - 1 if worst > limit else limit / worst - 1) if worst else 0.0
         print(f'{tag} {band} lower_cards={len(d)} expected={cg.EXPECTED_LOWER[band]} max_tip_mm={worst:.2f} '
-              f'limit_mm={cg.MAX_TIP * 1000:.1f} margin={cg.MAX_TIP * 1000 / worst - 1 if worst else 0:+.1%}',
+              f'limit_mm={limit:.1f} {"overshoot" if worst > limit else "margin"}={margin:+.1%}',
               'FAILS' if cg.check_tips(band, d) else 'ok')
 
     for band in bands:
@@ -1473,16 +1495,79 @@ def boot_report(bands=('lod1', 'lod2')):
 
 
 def hair_gate_report(bands=('lodH', 'lod0')):
-    """Lock spread (coefficient of variation of width and length) per band; uniform round-3 locks must fail."""
+    """Lock spread (coefficient of variation of the measured width and length of every lock piece of the main hair mesh)
+    per band. Control: every lock built at one size and angle (round 3) must fail, whatever sizes were requested."""
+    global LEGACY_UNIFORM
     from lib import hair_gate as hg
     hg.negative_controls()
     for band in bands:
-        build_parts(band, ['hair_03_short'])
-        cw, cl, fails = hg.check(LOCK_SIZES)
-        uni = hg.check([(0.024, 0.046)] * len(LOCK_SIZES) if len(LOCK_SIZES) > 1 else [(1, 1)])
-        print(f'HAIR_GATE {band} locks={len(LOCK_SIZES)} cv_width={cw:.3f} cv_length={cl:.3f}', 'PASS' if not fails else 'FAIL')
-        print(f'HAIR_GATE_CONTROL uniform locks', 'FAILS' if uni[2] else 'PASSES')
-        assert not fails and uni[2], (band, fails)
+        h = build_parts(band, ['hair_03_short'])['hair_03_short']
+        sizes = hg.extents(h.main.points(), h.main.faces)
+        cw, cl, fails = hg.check(sizes)
+        LEGACY_UNIFORM = True
+        try:
+            h = build_parts(band, ['hair_03_short'])['hair_03_short']
+            uni_sizes = hg.extents(h.main.points(), h.main.faces)
+        finally:
+            LEGACY_UNIFORM = False
+        uni = hg.check(uni_sizes)
+        print(f'HAIR_GATE {band} locks={len(sizes)} cv_width={cw:.3f} cv_length={cl:.3f}', 'PASS' if not fails else 'FAIL')
+        print(f'HAIR_GATE_CONTROL uniform locks {band} locks={len(uni_sizes)} cv_width={uni[0]:.3f} cv_length={uni[1]:.3f}', 'FAILS' if uni[2] else 'PASSES')
+        assert not fails and uni[2], (band, fails, uni)
+
+
+def lock_report(bands=('lod0',)):
+    """Lock stand-off gate (lib/lock_gate.py) on the lod0 main hair mesh; the 7fbb69c locks, one lock moved 30 mm down, a
+    lock merged into the cap piece and an empty judged set must fail."""
+    global LEGACY_LOCKS
+    from lib import lock_gate as lg
+    lg.negative_controls()
+
+    def measure(band, mutate=None):
+        parts = build_parts(band, ['body', 'hair_03_short'])
+        body, h = parts['body'], parts['hair_03_short']
+        head = [f for f, t in zip(body.main.faces, body.main.tags) if t == 'head']
+        pts, faces = h.main.points().copy(), list(h.main.faces)
+        if mutate:
+            pts, faces = mutate(pts, faces)
+        return lg.stand_offs(pts, faces, body.main.points(), head), pts, faces
+
+    for band in bands:
+        offs, pts, faces = measure(band)
+        worst = max(offs) if offs else 0.0
+        pass_margin, fail_margin = lg.margins(lg.FIXED_MAX)
+        print(f'LOCK_GATE {band} locks={len(offs)} expected={lg.EXPECTED[band]} max_mm={worst * 1000:.1f} limit_mm={lg.MAX_LOCK * 1000:.1f} '
+              f'pass_margin={lg.MAX_LOCK / worst - 1:+.1%} fail_side_margin={lg.OLD_MAX / lg.MAX_LOCK - 1:+.1%}', 'ok' if not lg.check(band, offs) else 'FAIL')
+        lg.enforce(band, offs)
+        assert min(lg.MAX_LOCK / worst - 1, lg.OLD_MAX / lg.MAX_LOCK - 1) >= lg.MIN_MARGIN, (worst, lg.MAX_LOCK)
+        LEGACY_LOCKS = True
+        try:
+            old, _p, _f = measure(band)
+        finally:
+            LEGACY_LOCKS = False
+        print(f'LOCK_GATE_CONTROL 7fbb69c {band} locks={len(old)} max_mm={max(old) * 1000:.1f} limit_mm={lg.MAX_LOCK * 1000:.1f} '
+              f'over={max(old) / lg.MAX_LOCK - 1:+.1%}', 'FAILS' if lg.check(band, old) else 'PASSES')
+        assert lg.check(band, old), 'the 7fbb69c lod0 locks pass the lock gate'
+        _c, locks = lg.pieces(pts, faces)
+
+        def lower(p, f):
+            p = p.copy()
+            out = p[locks[0]] - HAIR_C
+            p[locks[0]] = p[locks[0]] + 0.03 * out / np.linalg.norm(out, axis=1, keepdims=True)
+            return p, f
+
+        moved, _p, _f = measure(band, lower)
+        print(f'LOCK_GATE_CONTROL one_lock_30mm_out {band} max_mm={max(moved) * 1000:.1f}', 'FAILS' if lg.check(band, moved) else 'PASSES')
+        assert lg.check(band, moved), 'a lock moved 30 mm off the head passes the lock gate'
+
+        def merge(p, f):
+            return p, f + [(int(_c[0]), int(locks[0][0]), int(locks[0][1]))]
+
+        merged, _p, _f = measure(band, merge)
+        print(f'LOCK_GATE_CONTROL lock_merged_into_cap {band} locks={len(merged)} expected={lg.EXPECTED[band]}', 'FAILS' if lg.check(band, merged) else 'PASSES')
+        assert lg.check(band, merged), 'a lock merged into the cap piece passes the lock gate'
+        print(f'LOCK_GATE_CONTROL empty_set {band}', 'FAILS' if lg.check(band, []) else 'PASSES')
+        assert lg.check(band, []), 'an empty judged set passes the lock gate'
 
 
 def face_gate_report(assets, bands=ALL_BANDS):
@@ -1507,17 +1592,30 @@ def face_gate_report(assets, bands=ALL_BANDS):
                 px = [layout.map_uv(f'body|{label}', uv[i]) for i in (0, k, k + 1)]
                 uvs.append([(u * size, (1.0 - v) * size) for u, v in px])
         rigs[band] = (np.array(tris), np.array(uvs))
-    for band in bands:
+    def judge(painting):
+        out = {}
+        for band in bands:
+            m = fg.measure(fg.render(painting, *rigs[band]), hair, lip, None)
+            out[band] = (m, fg.check(band, m, band in ('lod1', 'lod2')))
+        return out
+
+    from lib import png
+    exported = png.read_png(assets.paths['atlas']['baseColor'])
+    assert exported.shape[:2] == (size, size), exported.shape
+    for band, (m, fails) in judge(exported).items():
         need_nose = band in ('lod1', 'lod2')
-        m = fg.measure(fg.render(assets.faces['now'], *rigs[band]), hair, lip, None)
-        fails = fg.check(band, m, need_nose)
         print('FACE_GATE', fg.summary(band, m), 'PASS' if not fails else 'FAIL ' + '; '.join(fails))
         fg.enforce(band, m, need_nose)
-        if band in ('lod1', 'lod2'):
-            old = fg.measure(fg.render(legacy, *rigs[band]), hair, lip, None)
-            bad = fg.check(band, old, need_nose)
-            print('FACE_GATE_CONTROL round3', fg.summary(band, old), 'FAILS' if bad else 'PASSES')
-            assert bad, f'face gate control (round-3 painting) passed at {band}'
+    # liar probe: the round-3 painting written into a PNG while the in-memory snapshot is intact; the gate reads the PNG
+    probe = Path(assets.paths['atlas']['baseColor']).with_name('face_gate_liar_probe.png')
+    try:
+        png.write_png(probe, np.clip(legacy + 0.5, 0, 255).astype(np.uint8))
+        for band, (m, bad) in judge(png.read_png(probe)).items():
+            if band in ('lod1', 'lod2'):
+                print('FACE_GATE_CONTROL round3 png', fg.summary(band, m), 'FAILS' if bad else 'PASSES')
+                assert bad, f'face gate control (round-3 painting in the exported PNG) passed at {band}'
+    finally:
+        probe.unlink(missing_ok=True)
 
 
 def shape_gate_report(bands=ALL_BANDS):
@@ -1591,13 +1689,14 @@ def main():
         size = atlas.PAGES[page]
         print(f'ATLAS {page} {size}px rows_used={rows} fill={area / (size * size):.3f} density={atlas.DENSITY[page]}')
     shape_gate_report()
-    body_visibility_report()
+    body_visibility_report(assets)
     hair_cover_report(assets)
     boot_report()
     decal_report()
     card_report(assets)
     face_gate_report(assets)
     hair_gate_report()
+    lock_report()
     bare, total = measure_height(objects['lodH'])
     shell = [o for o in objects['lodH'] if 'dome' in o.name]
     shell_top = max((o.matrix_world @ mathutils.Vector(c)).z for o in shell for c in o.bound_box)
