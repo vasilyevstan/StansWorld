@@ -17,6 +17,8 @@ const MARKERS = [
   // The scene's test hooks: the camera override and the pixel read-back.
   'setCameraYaw',
   'pixelAt',
+  'drawnBodies',
+  'screenPointOf',
 ];
 
 interface BuiltChunk {

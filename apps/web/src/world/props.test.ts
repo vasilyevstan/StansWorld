@@ -1,4 +1,4 @@
-import { createTestWorld, groundY, loadWorld } from '@stansworld/world';
+import { createTestWorld, groundY, loadWorld, type Deck } from '@stansworld/world';
 import { describe, expect, it } from 'vitest';
 import {
   FIXTURE_CAPSULE_HEIGHT_M,
@@ -48,5 +48,29 @@ describe('props', () => {
       expect(slab.y1 - slab.y0).toBeCloseTo(0.3, 9);
       expect(groundY(world, d.centreX, d.centreZ)).toBe(slab.y1);
     }
+  });
+
+  it('keeps the yaw, centre and half extents of every deck', () => {
+    const decks: Deck[] = [
+      { centreX: 301, centreZ: 501, halfX: 0.5, halfZ: 12, yaw: Math.PI / 4, topY: 2.5 },
+      { centreX: 40, centreZ: 90, halfX: 3, halfZ: 7, yaw: -0.9, topY: 1 },
+    ];
+    const slabs = decksToProps(decks);
+    decks.forEach((d, i) => {
+      expect(slabs[i]).toMatchObject({
+        centreX: d.centreX,
+        centreZ: d.centreZ,
+        halfX: d.halfX,
+        halfZ: d.halfZ,
+        yaw: d.yaw,
+      });
+    });
+  });
+
+  it('draws the capsule of fixture B where that world has it', () => {
+    const b = createTestWorld('b');
+    const capsule = fixtureProps('b')[1];
+    expect(capsule).toMatchObject({ kind: 'cylinder', x: b.capsule.x, z: b.capsule.z });
+    expect([b.capsule.x, b.capsule.z]).not.toEqual([100, 300]);
   });
 });

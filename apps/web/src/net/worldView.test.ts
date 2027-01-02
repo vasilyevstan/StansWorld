@@ -221,6 +221,39 @@ describe('WorldView SLEEP orders the cell it writes', () => {
   });
 });
 
+describe('WorldView ties', () => {
+  it('orders equally near sleepers by id, whatever order the cells list them in', () => {
+    const view = new WorldView();
+    // four sleepers on the corners of a square round (50, 50), all 5 m away
+    view.apply(
+      cell(0, [sleeper(9, 55, 50), sleeper(3, 45, 50), sleeper(7, 50, 55), sleeper(5, 50, 45)]),
+      NOW,
+    );
+    expect(view.nearestSleepers(50, 50).map((s) => s.id)).toEqual([3, 5, 7, 9]);
+    expect(view.nearestSleepers(50, 50, 2).map((s) => s.id)).toEqual([3, 5]);
+  });
+
+  it('orders equally near awake players by slot, and only within range', () => {
+    const view = new WorldView();
+    view.apply(enter(4, 40, 55, 50), NOW);
+    view.apply(enter(2, 20, 45, 50), NOW);
+    view.apply(enter(3, 30, 50, 55), NOW);
+    view.apply(enter(1, 10, 50, 140), NOW);
+    expect(view.awakeInRange(50, 50, 6).map((p) => p.slot)).toEqual([2, 3, 4]);
+    expect(view.awakeInRange(50, 50, 5).map((p) => p.slot)).toEqual([2, 3, 4]);
+    expect(view.awakeInRange(50, 50, 4.9)).toEqual([]);
+    expect(view.awakeInRange(50, 50, 100).map((p) => p.slot)).toEqual([2, 3, 4, 1]);
+  });
+
+  it('measures an awake player at the last snapshot, not the drawn pose', () => {
+    const view = new WorldView();
+    view.apply(enter(1, 10, 10, 10), 10_000);
+    view.apply(update(101, 1, 100), 10_050);
+    expect(view.awakeInRange(100, 10, 1).map((p) => p.id)).toEqual([10]);
+    expect(view.awakeInRange(10, 10, 1)).toEqual([]);
+  });
+});
+
 describe('WorldView.drawRemotes', () => {
   it('draws each player at the render time and snaps a far one', () => {
     const view = new WorldView();

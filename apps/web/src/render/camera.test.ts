@@ -19,7 +19,8 @@ import {
   type Obstacles,
   type Orbit,
 } from './camera';
-import type { Prop } from '../world/props';
+import { onDeck, type Deck } from '@stansworld/world';
+import { decksToProps, type Prop } from '../world/props';
 
 const flat = (y: number, props: Prop[] = []): Obstacles => ({ props, groundAt: () => y });
 const orbit = (yaw = 0, pitch = DEFAULT_PITCH, dist = DEFAULT_DIST_M): Orbit => ({
@@ -192,6 +193,105 @@ describe('resolveCamera', () => {
     const r = resolveCamera(targetOf(100, 2, 100), orbit(0, 0.1, 6), slope);
     expect(r.position.y).toBeGreaterThanOrEqual(
       slope.groundAt(r.position.x, r.position.z) + GROUND_CLEARANCE_M - 1e-9,
+    );
+  });
+});
+
+describe('the numbers of the brief, as literals', () => {
+  it('pitches between -0.15 and 1.3 rad and zooms between 2 and 8 m', () => {
+    expect(applyLook(orbit(), 0, 1e6).pitch).toBe(1.3);
+    expect(applyLook(orbit(), 0, -1e6).pitch).toBe(-0.15);
+    expect(applyWheel(orbit(), 1e6).dist).toBe(8);
+    expect(applyWheel(orbit(), -1e6).dist).toBe(2);
+  });
+
+  it('stops 0.25 m short of what is in the way, and never nearer than 1 m', () => {
+    const wallAt = (x: number) =>
+      resolveCamera(targetOf(x, 2, 250), orbit(Math.PI / 2, 0, 5), flat(2, [wall]));
+    // the wall face (x = 204) is 2 m from the target at x = 206
+    expect(wallAt(206).distance).toBeCloseTo(1.75, 9);
+    // 0.2 m from the face the 0.25 m margin would put the camera at the target: 1 m is the floor
+    expect(wallAt(204.2).distance).toBeCloseTo(1, 9);
+  });
+
+  it('keeps 0.3 m over the ground at its own position', () => {
+    const r = resolveCamera(targetOf(100, 2, 100), orbit(0, PITCH_MIN, 5), flat(2));
+    expect(r.position.y).toBeCloseTo(2.3, 9);
+  });
+});
+
+describe('what resolveCamera reports', () => {
+  it('is not pulled in when the closest it may come is already where it wanted to be', () => {
+    // wanted 1 m away, the wall is 0.2 m away: the result is 1 m, which is not nearer than wanted
+    const r = resolveCamera(targetOf(204.2, 2, 250), orbit(Math.PI / 2, 0, 1), flat(2, [wall]));
+    expect(r.distance).toBeCloseTo(1, 9);
+    expect(r.pulledIn).toBe(false);
+  });
+
+  it('reports the distance of the position it returns, after the lift', () => {
+    const target = targetOf(100, 2, 100);
+    const r = resolveCamera(target, orbit(0, PITCH_MIN, 5), flat(2));
+    expect(r.lifted).toBe(true);
+    const actual = Math.hypot(r.position.x - 100, r.position.y - target.y, r.position.z - 100);
+    expect(r.distance).toBeCloseTo(actual, 9);
+    // not the 5 m that was wanted before the lift
+    expect(Math.abs(r.distance - 5)).toBeGreaterThan(0.005);
+  });
+});
+
+describe('segmentHit, exactly', () => {
+  it('reports the last free step on a step in the terrain, not the first blocked one', () => {
+    const step: Obstacles = { props: [], groundAt: (x) => (x >= 105 ? 10 : 0) };
+    // 40 steps of 0.25 m; the ground first blocks at x = 105 (step 20), so the hit is step 19
+    expect(segmentHit({ x: 100, y: 3, z: 0 }, { x: 110, y: 3, z: 0 }, step)).toBeCloseTo(
+      19 / 40,
+      9,
+    );
+  });
+
+  it('agrees with the world about what a turned deck contains', () => {
+    const deck: Deck = {
+      centreX: 300,
+      centreZ: 492,
+      halfX: 2.5,
+      halfZ: 20,
+      yaw: Math.PI / 6,
+      topY: 2.5,
+    };
+    const [prop] = decksToProps([deck]);
+    const obstacles = flat(-9, [prop]);
+    let checked = 0;
+    for (let x = 270; x <= 330; x += 1.7) {
+      for (let z = 470; z <= 515; z += 1.9) {
+        // a 2 mm segment through the deck's slab: a hit at 0 exactly when the world says it is on the deck
+        const hit = segmentHit({ x, y: 2.4, z }, { x: x + 0.001, y: 2.4, z: z + 0.001 }, obstacles);
+        expect(hit !== undefined, `(${x.toFixed(1)}, ${z.toFixed(1)})`).toBe(onDeck(deck, x, z));
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(500);
+  });
+
+  it('misses a box that a diagonal segment passes the corner of', () => {
+    const box: Prop = {
+      kind: 'box',
+      role: 'wall',
+      centreX: 0,
+      centreZ: 0,
+      halfX: 2,
+      halfZ: 2,
+      yaw: 0,
+      y0: 0,
+      y1: 5,
+    };
+    // it is inside the x slab for the last third and the z slab for the first third only
+    expect(
+      segmentHit({ x: -6, y: 1, z: 0 }, { x: 0, y: 1, z: 6 }, flat(-9, [box])),
+    ).toBeUndefined();
+    // the same box is hit by the diagonal through its middle
+    expect(segmentHit({ x: -6, y: 1, z: -6 }, { x: 0, y: 1, z: 0 }, flat(-9, [box]))).toBeCloseTo(
+      4 / 6,
+      9,
     );
   });
 });

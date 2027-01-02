@@ -65,6 +65,26 @@ describe('placing plates', () => {
     expect(projectToScreen(c, 100, 5, 120, W, H).y).toBeLessThan(H / 2);
   });
 
+  it('says a point is in front of the camera plane wherever it is along the view', () => {
+    const c = camera();
+    // 400 m straight ahead is past the 360 m far plane: in front, but not on screen
+    const far = projectToScreen(c, 100, 3, 500, W, H);
+    expect(far.front).toBe(true);
+    expect(far.inside).toBe(false);
+    // 0.05 m ahead of the eye is between the camera and the 0.1 m near plane
+    const close = projectToScreen(c, 100, 3, 100.05, W, H);
+    expect(close.front).toBe(true);
+    expect(close.inside).toBe(false);
+    // behind the camera
+    const behind = projectToScreen(c, 100, 3, 80, W, H);
+    expect(behind.front).toBe(false);
+    expect(behind.inside).toBe(false);
+    // on screen: in front and inside
+    const seen = projectToScreen(c, 100, 3, 120, W, H);
+    expect(seen.front).toBe(true);
+    expect(seen.inside).toBe(true);
+  });
+
   it('shows a plate in front, in range', () => {
     const [p] = placePlates([source({})], camera(), W, H);
     expect(p.text).toBe('Ada');
@@ -77,6 +97,25 @@ describe('placing plates', () => {
 
   it('hides a plate off the screen', () => {
     expect(placePlates([source({ x: 160, z: 110 })], camera(), W, H)).toEqual([]);
+  });
+
+  it('hides a plate above or below the screen', () => {
+    // 20 m ahead of a camera with a 60 degree vertical field the screen is 23 m tall
+    expect(placePlates([source({ y: 3 + 30, z: 120 })], camera(), W, H)).toEqual([]);
+    expect(placePlates([source({ y: 3 - 30, z: 120 })], camera(), W, H)).toEqual([]);
+    expect(placePlates([source({ y: 3 + 5, z: 120 })], camera(), W, H)).toHaveLength(1);
+  });
+
+  it('shows a plate at exactly its range, and not a hair beyond it', () => {
+    const c = camera();
+    const at = (kind: PlateSource['kind'], d: number) =>
+      placePlates([source({ kind, z: 100 + d, name: 'x' })], c, W, H).length;
+    expect(at('awake', 64)).toBe(1);
+    expect(at('awake', 64.001)).toBe(0);
+    expect(at('sleeper', 32)).toBe(1);
+    expect(at('sleeper', 32.001)).toBe(0);
+    expect(at('marker', 128)).toBe(1);
+    expect(at('marker', 128.001)).toBe(0);
   });
 
   it('hides a plate beyond its range, by kind', () => {
@@ -123,5 +162,21 @@ describe('the plate pool', () => {
     expect(pool.shown).toBe(1);
     pool.update([]);
     expect(pool.shown).toBe(0);
+  });
+
+  it('shows a hidden element again when it is wanted, and clears its kind when it hides', () => {
+    const pool = new PlatePool({ create: fakeElement });
+    const c = camera();
+    const one = placePlates([source({})], c, 1280, 720);
+    pool.update(one);
+    expect(pool.elements[0].hidden).toBe(false);
+    expect(pool.elements[0].dataset.plate).toBe('awake');
+    pool.update([]);
+    expect(pool.elements[0].hidden).toBe(true);
+    expect(pool.elements[0].dataset.plate).toBe('');
+    pool.update(one);
+    expect(pool.elements[0].hidden).toBe(false);
+    expect(pool.elements[0].dataset.plate).toBe('awake');
+    expect(pool.shown).toBe(1);
   });
 });

@@ -1,9 +1,18 @@
-import { Box3, type Color, type MeshLambertMaterial, Vector3 } from 'three';
+import {
+  Box3,
+  type BufferGeometry,
+  type Color,
+  type Fog,
+  type MeshLambertMaterial,
+  Vector3,
+} from 'three';
+import { onDeck, type Deck } from '@stansworld/world';
 import { describe, expect, it } from 'vitest';
+import { CameraRig } from './rig';
 import { buildScenery, propsGeometry } from './scenery';
 import { SKY_HEX, WATER_LEVEL_M } from './constants';
 import type { BoxProp, CylinderProp, Prop } from '../world/props';
-import { fixtureProps } from '../world/props';
+import { decksToProps, fixtureProps } from '../world/props';
 
 function vertices(props: Prop[]): Vector3[] {
   const g = propsGeometry(props);
@@ -118,5 +127,35 @@ describe('the scenery', () => {
     expect(box.max.z).toBeGreaterThan(0);
     expect((scene.background as Color).getHex()).toBe(SKY_HEX);
     dispose();
+  });
+
+  it('fades to the sky between 200 m and 340 m, inside the 360 m far plane of the rig', () => {
+    const { scene, dispose } = buildScenery(fixtureProps());
+    const fog = scene.fog as Fog;
+    expect([fog.near, fog.far]).toEqual([200, 340]);
+    expect(fog.color.getHex()).toBe(SKY_HEX);
+    const rig = new CameraRig();
+    expect(fog.far).toBeLessThan(rig.camera.far);
+    expect(rig.camera.fov).toBe(60);
+    dispose();
+  });
+
+  it('uploads a yawed deck of the pack on the cells the world says are on it', () => {
+    const deck: Deck = { centreX: 300, centreZ: 492, halfX: 2.5, halfZ: 20, yaw: 0.6, topY: 2.5 };
+    const g = propsGeometry(decksToProps([deck])) as BufferGeometry;
+    const position = g.getAttribute('position');
+    // the top face: vertices at the top height, their world position is on the deck (its rim, within 1 mm)
+    let tops = 0;
+    for (let i = 0; i < position.count; i++) {
+      if (Math.abs(position.getY(i) - deck.topY) > 1e-6) continue;
+      tops++;
+      const x = position.getX(i);
+      const z = -position.getZ(i);
+      const grown = { ...deck, halfX: deck.halfX + 0.001, halfZ: deck.halfZ + 0.001 };
+      expect(onDeck(grown, x, z), `(${x.toFixed(2)}, ${z.toFixed(2)})`).toBe(true);
+      const shrunk = { ...deck, halfX: deck.halfX - 0.01, halfZ: deck.halfZ - 0.01 };
+      expect(onDeck(shrunk, x, z), 'corners are on the rim, not inside').toBe(false);
+    }
+    expect(tops).toBeGreaterThanOrEqual(4);
   });
 });
