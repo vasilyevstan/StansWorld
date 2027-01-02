@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { PackChecks } from './check';
 import { checkBodyHeight } from './gates/bodyHeight';
 import { checkBodyRegions } from './gates/bodyRegions';
+import { checkHairLocks } from './gates/hairLocks';
 import { checkSubmissionClasses } from './gates/submissions';
 import type { RigContract } from './gates/rig';
 import { parseRigContract } from './gates/rigContract';
@@ -114,6 +115,7 @@ export const TARGETS: Record<string, Target> = {
           glass: 'cosmo_glass',
         }),
         ...checkBodyHeight(json, COSMONAUT_PARTS, COSMONAUT_TOTAL_HEIGHT),
+        ...checkHairLocks(json),
       ],
     },
   },
