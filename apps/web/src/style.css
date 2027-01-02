@@ -53,3 +53,100 @@ h1 {
 #app [role='alert'] {
   color: #ffd9a0;
 }
+
+[hidden] {
+  display: none !important;
+}
+
+/* The scene: the canvas fills the window, the screen floats above it, the plates between. */
+#scene {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 0;
+}
+
+#plates {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.plate {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: pre;
+  text-align: center;
+  font-size: 0.8rem;
+  line-height: 1.2;
+  padding: 0.1rem 0.4rem;
+  border-radius: 0.3rem;
+  background: rgba(10, 20, 28, 0.6);
+  color: #fff;
+  pointer-events: none;
+}
+
+.plate[data-plate='sleeper'] {
+  opacity: 0.75;
+  color: #bcd0dc;
+}
+
+.plate[data-plate='marker'] {
+  background: rgba(10, 20, 28, 0.45);
+  color: #dfe9ef;
+}
+
+body[data-scene='on'] {
+  display: block;
+  background: #9cc9e8;
+}
+
+body[data-scene='on'] main {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  text-align: left;
+}
+
+body[data-scene='on'] main h1 {
+  display: none;
+}
+
+body[data-scene='on'] #status {
+  position: fixed;
+  left: 0.75rem;
+  bottom: 0.5rem;
+  font-size: 0.75rem;
+  color: #1c2b36;
+}
+
+body[data-scene='on'] #app {
+  margin: 0;
+}
+
+body[data-scene='on'] #app button {
+  pointer-events: auto;
+}
+
+body[data-scene='on'] #app [data-screen='world'] {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  color: #10202b;
+}
+
+body[data-scene='on'] #app section[role='alert'] {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  background: rgba(8, 16, 22, 0.55);
+  color: #ffe6bd;
+  pointer-events: auto;
+}
