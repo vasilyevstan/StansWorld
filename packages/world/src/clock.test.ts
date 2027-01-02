@@ -194,6 +194,21 @@ describe('the golden table', () => {
       expect(failures).toHaveLength(1);
       expect(failures[0]).toContain(`${table.rows[index].name}: ${field} `);
     });
+    it('compares the azimuth on the circle: 359.9995 passes at north, 359.998 fails only that field', () => {
+      const index = table.rows.findIndex((r) => r.name.startsWith('summer solstice midnight'));
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(
+        Math.min(table.rows[index].azimuthDeg, 360 - table.rows[index].azimuthDeg),
+      ).toBeLessThan(1e-3);
+      const withAzimuth = (azimuthDeg: number): GoldenTable => ({
+        ...table,
+        rows: table.rows.map((r, i) => (i === index ? { ...r, azimuthDeg } : r)),
+      });
+      expect(goldenFailures(withAzimuth(360 - 0.0005), epoch)).toEqual([]);
+      const failures = goldenFailures(withAzimuth(360 - 0.002), epoch);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toContain(`${table.rows[index].name}: azimuthDeg `);
+    });
   });
 });
 
@@ -454,6 +469,9 @@ describe('worldTime: indexing', () => {
 
   it('counts a seconds difference exactly at far epochs and on fractional milliseconds', () => {
     for (const e of [8.6e15, -8.6e15]) expect(worldTime(e + 1500, e).secondOfDay).toBe(90);
+    for (const e of [8.6e15, -8.6e15]) expect(worldTime(e + 1, e).seconds).toBe(0.06);
+    expect(Math.abs(worldTime(0.1, 0).seconds - 0.006)).toBeLessThan(1e-12);
+    expect(Math.abs(worldTime(0.5, 0).seconds - 0.03)).toBeLessThan(1e-12);
     for (const e of [1e12, 1e15, -1e15]) {
       expect(worldTime(e + 1234.5, e).secondOfDay).toBeCloseTo(74.07, 9);
     }
@@ -670,6 +688,44 @@ describe('the sun: declination, hour angle, elevation, azimuth', () => {
       180.00000657339018,
       9,
     );
+  });
+
+  it('carries whole days out of any second count in the domain, exactly', () => {
+    // Integer seconds at large magnitudes so that s + 86400 is itself exact.
+    const seconds = [0.5, 1e3, 1e6, 1e9, 1e11, 1e12, 1e13, 1e15, 8.6e15 - 86_400];
+    for (const s of seconds) {
+      for (const d of [2, 100, 478]) {
+        for (const k of [1, -1]) {
+          const x = sunAt({ dayOfYear: d, secondOfDay: s + k * 86_400 });
+          const y = sunAt({ dayOfYear: d + k, secondOfDay: s });
+          const label = `s=${s} d=${d} k=${k}`;
+          expect(Math.abs(x.declinationDeg - y.declinationDeg), label).toBeLessThan(1e-9);
+          expect(Math.abs(x.elevationDeg - y.elevationDeg), label).toBeLessThan(1e-9);
+          expect(Math.abs(x.azimuthDeg - y.azimuthDeg), label).toBeLessThan(1e-9);
+          expect(Math.abs(x.direction.x - y.direction.x), label).toBeLessThan(1e-9);
+          expect(Math.abs(x.direction.y - y.direction.y), label).toBeLessThan(1e-9);
+          expect(Math.abs(x.direction.z - y.direction.z), label).toBeLessThan(1e-9);
+          const diff = x.hourAngleDeg - y.hourAngleDeg;
+          expect(Math.abs(diff - 360 * k), label).toBeLessThanOrEqual(
+            1e-12 * Math.max(1, Math.abs(x.hourAngleDeg)),
+          );
+        }
+      }
+    }
+  });
+
+  it('keeps the time of day at every dayOfYear in the domain and counts carried days exactly', () => {
+    // 8.64e15 is a multiple of 480, so the day of year is 0 and noon is t = 0.5.
+    expect(
+      Math.abs(
+        sunAt({ dayOfYear: 8.64e15, secondOfDay: 43_200 }).declinationDeg - declinationDeg(0.5),
+      ),
+    ).toBeLessThan(1e-9);
+    for (const k of [1e10, 9e10]) {
+      const sun = sunAt({ dayOfYear: 37, secondOfDay: 86_400 * k + 43_200 });
+      const reduced = Number((37n + BigInt(k)) % 480n) + 0.5;
+      expect(Math.abs(sun.declinationDeg - declinationDeg(reduced))).toBeLessThan(1e-9);
+    }
   });
 
   it('carries a second count past the day: unwrapped hour angle, the rest identical', () => {
