@@ -219,9 +219,11 @@ Each gate has a negative control in its tests: a deliberately bad input must fai
   missing, stray or used by no pack, a pack uses a file its entry does not list, or the folder holds
   an entry that is not a regular file (a link, a named pipe).
 
-Not in place yet, as planned: G4 (garment fit, M1c), G6 ("SLEEPING" legibility, M1c), G10
-(coverage and variation, M4) and the network half of G1 (one request for a shared atlas and the
-cumulative transfer, with the first client scene in M1d). The tool code itself was mutation-checked
+Not in place yet, as planned: G4 (garment fit, M1c), G6 ("SLEEPING" legibility, M1c) and G10
+(coverage and variation, M4). The network half of G1 (one request for a shared atlas) is the
+browser test T1 of M1d-c1 on the committed fixture in `tests/fixtures/assets` (two targets,
+`runtime` and `runtime_b`, that share all four atlas maps; its README has the build commands); the
+cumulative transfer is still to come. The tool code itself was mutation-checked
 in the M1b pull request: a deliberate change to it must make a test fail.
 
 ## Design notes

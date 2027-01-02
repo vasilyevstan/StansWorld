@@ -44,6 +44,19 @@ can stay on loopback. `HOST=0.0.0.0` opens both to the LAN.
   temporary SQLite file, not fakes.
 - **Local first.** Nothing here deploys anywhere. Hosting is a later decision.
 
+## Client character runtime (`apps/web/src/render/character-runtime`)
+
+Loaded as its own chunk by `scene.loadCharacterRuntime()` at the first pack, so the title and the
+scene cost none of it. It loads a pack (glTF with Meshopt geometry and KTX2 textures, decoders from
+`decoders/basis/`, copied by `vite-plugin-decoders.ts`), checks it against a plan (`plan.ts`: bands,
+one skin per band, material classes, the `STANSWORLD_tint_mask` material extension), and makes
+skinned instances that play clips. One instance is one draw call per material class
+(`merge.ts`, merged geometry cached by asset, band and part selection). Textures are fetched once per
+URL however many packs use them; the ledger (`ledger.ts`) counts their GPU bytes per format and the
+tier verdict (`tier.ts`) stops the scene with an alert when the total is over the cap. Skinned meshes
+are not frustum-culled by default, because Three.js takes their bounds from the first pose drawn.
+The test hooks (`hooks.ts`, `window.__stansworld.characters`) exist in development builds only.
+
 ## Server modules (`apps/server/src`)
 
 | Module               | Role                                                                                                                                                                                                                                                      |

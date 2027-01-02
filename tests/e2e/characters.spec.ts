@@ -26,6 +26,11 @@ const PACK_B = packUrl('runtime_b');
 const world = loadWorld(createTestWorld('a'));
 const POLL = { timeout: 25_000 };
 const MIB = 1024 * 1024;
+// `renderer.info.memory.textures` also counts what is not a map. Found by intercepting
+// texStorage2D on this Chromium: a skeleton's bone texture (8x8 RGBA32F, one per instance) and one
+// 16x16 RG16F texture three allocates on its first draw of a skinned mesh and keeps.
+const BONE_TEXTURE = 1;
+const RENDERER_ONE_OFF = 1;
 
 interface LedgerEntry {
   url: string;
@@ -248,7 +253,10 @@ test('T1 two packs of one atlas: one request per map, four textures resident, by
   ]);
   expect(byFile.sort(), 'one request per distinct map').toEqual(expected.map((f) => [f, 1]).sort());
   expect(report.textureCount, 'the ledger counts four textures').toBe(4);
-  expect(report.gpuDelta, 'renderer.info.memory.textures grew by four').toBe(4);
+  expect(
+    report.gpuDelta,
+    'renderer.info.memory.textures: four maps, a bone texture per instance',
+  ).toBe(4 + 2 * BONE_TEXTURE + RENDERER_ONE_OFF);
   expect(report.ledger.assets, 'two packs are resident').toBe(2);
 
   // Bytes: each texture's own format and the header of its file, summed; the page's total and
@@ -286,7 +294,9 @@ test('T1 control: a byte-identical copy of one map at another URL is fetched and
   });
   expect(report.requests.size, 'five distinct map URLs were fetched').toBe(5);
   expect(report.textureCount).toBe(5);
-  expect(report.gpuDelta).toBe(5);
+  expect(report.gpuDelta, 'five maps, a bone texture per instance').toBe(
+    5 + 2 * BONE_TEXTURE + RENDERER_ONE_OFF,
+  );
 });
 
 // ---- T2: skinning and clips ----------------------------------------------------------------------
@@ -454,11 +464,11 @@ test('T2 a clip that names a joint this band has lost neither throws nor warns; 
     // the control: the band that still has the hand does move it under the same clip
     const kept = await call(page, 'spawnCharacter', { pack: PACK_A, band: 'lod0', at });
     await call(page, 'seekCharacter', kept, 'wave', mid);
-    const hand = (await call(page, 'jointWorld', kept, 'j05_hand_l'))['j05_hand_l'];
-    const handRest = oracle.jointPositions('lod0', 'idle', 0)['j05_hand_l'];
-    expect(
-      Math.hypot(hand[0] - handRest[0], hand[1] - handRest[1], hand[2] - handRest[2]),
-    ).toBeGreaterThan(0.05);
+    const hand = await call(page, 'jointRotation', kept, 'j05_hand_l');
+    const handRest = oracle.jointRotation('idle', 'j05_hand_l', 0);
+    expect(angleBetween(hand, handRest), 'the hand turns under wave (radians)').toBeGreaterThan(
+      0.05,
+    );
     expect(console_, 'no warning or error reached the console').toEqual([]);
   });
 });
@@ -584,8 +594,10 @@ function residue(r: { base: Resident; end: Resident }): string[] {
   const out: string[] = [];
   if (r.end.geometries !== r.base.geometries)
     out.push(`geometries ${r.base.geometries} -> ${r.end.geometries}`);
-  if (r.end.textures !== r.base.textures)
-    out.push(`textures ${r.base.textures} -> ${r.end.textures}`);
+  if (r.end.textures !== r.base.textures + RENDERER_ONE_OFF)
+    out.push(
+      `textures ${r.base.textures} -> ${r.end.textures} (expected ${r.base.textures + RENDERER_ONE_OFF})`,
+    );
   const l = r.end.ledger;
   for (const key of ['count', 'bytes', 'assets', 'mergedGeometries', 'instances'] as const)
     if (l[key] !== 0) out.push(`ledger.${key} = ${l[key]}`);
@@ -743,7 +755,9 @@ async function slideDiff(
     oracle.jointPositions('lod0', 'slide', oracle.keyTimes('slide')[1]).j00_root[1] -
     oracle.jointPositions('lod0', 'slide', 0).j00_root[1];
   expect(lift, 'the slide clip lifts the root').toBeGreaterThan(4);
-  const view = await placeInView(page, 0.8, 3);
+  // Close to the camera (which stands five metres behind the player), so five metres of height
+  // are more than the screen: the bind sphere is below it while the posed mesh is in view.
+  const view = await placeInView(page, 0.8, -2.5);
   const at = { x: view.x, y: view.y - lift + 0.6, z: view.z };
   const id = await call(page, 'spawnCharacter', { pack: PACK_A, band: 'lod0', at, culled });
   await call(page, 'seekCharacter', id, 'slide', 0);

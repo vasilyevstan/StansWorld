@@ -44,6 +44,43 @@ const COSMONAUT_PARTS = [
 // The catalog also lists the cropped hair; it is built for the helmet but the preset does not wear it.
 const COSMONAUT_REQUIRED = [...COSMONAUT_PARTS, 'hair_03_short_cropped'];
 const COSMONAUT_BANDS = ['lodH', 'lod0', 'lod1', 'lod2'] as const;
+// The runtime fixture (docs/ART.md, tests/fixtures/README.md): two packs over one atlas.
+const RUNTIME_PARTS = [
+  'body',
+  'top_01_runtime_vest',
+  'headwear_01_runtime_cap',
+  'hair_01_runtime_cards',
+  'visor_01_runtime_glass',
+];
+const RUNTIME_RIG_LODS = {
+  lod1: ['j00_root', 'j01_spine', 'j02_head', 'j03_arm_l', 'j04_arm_r', 'j07_tail'],
+  lod2: ['j00_root', 'j01_spine', 'j02_head', 'j07_tail'],
+};
+// Measured minimums (build of the fixture): atlas 97.1, hair 285.2, glass 750.6 at lod0 and 918.6 at lodH px/m.
+const RUNTIME_DENSITY = [
+  { material: /^mat_atlas$/, min: { lodH: 80, lod0: 80, lod1: 80, lod2: 80 } },
+  { material: /^mat_hair$/, min: { lodH: 230, lod0: 230, lod1: 230 } },
+  { material: /^mat_glass$/, min: { lodH: 600, lod0: 600 } },
+];
+
+function runtimeTarget(name: string, stem: string): Target {
+  return {
+    name,
+    script: 'assets/blender/fixtures/runtime_fixture.py',
+    stem,
+    pack: `characters/${stem}`,
+    promote: false,
+    rig: 'assets/blender/fixtures/runtime.rig.json',
+    rigLods: RUNTIME_RIG_LODS,
+    checks: {
+      parts: { required: RUNTIME_PARTS, bands: COSMONAUT_BANDS },
+      composition: RUNTIME_PARTS,
+      bands: COSMONAUT_BANDS,
+      density: RUNTIME_DENSITY,
+    },
+  };
+}
+
 // Bands that carry named detail nodes; lod1 and lod2 bake only some of them into the part mesh (docs/CHARACTERS.md).
 // The bare body is 1.200 m; with the dome the character is this tall (recorded, plan 5.3).
 const COSMONAUT_TOTAL_HEIGHT = 1.262;
@@ -83,6 +120,8 @@ export const TARGETS: Record<string, Target> = {
       ],
     },
   },
+  runtime: runtimeTarget('runtime', 'runtime_a'),
+  runtime_b: runtimeTarget('runtime_b', 'runtime_b'),
   cosmonaut: {
     name: 'cosmonaut',
     script: 'assets/blender/characters/cosmonaut.py',

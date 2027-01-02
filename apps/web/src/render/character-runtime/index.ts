@@ -1,0 +1,134 @@
+import type { Object3D, WebGLRenderer } from 'three';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { Asset, loadAsset } from './asset';
+import { CharacterInstance, type InstanceOptions } from './instance';
+import { TextureLedger, type LedgerEntry } from './ledger';
+import { TexturePool } from './textures';
+import { tierVerdict, type TextureTier, type TierVerdict } from './tier';
+
+export { CharacterRuntimeError } from './errors';
+export { BANDS, type Band } from './plan';
+export { CharacterInstance, type InstanceOptions } from './instance';
+export type { TextureTier, TierVerdict } from './tier';
+
+export interface RuntimeOptions {
+  renderer: WebGLRenderer;
+  // Where instances are added.
+  parent: Object3D;
+  tier: TextureTier;
+  // The site's base URL; the basis transcoder is served from `<base>decoders/basis/`.
+  baseUrl: string;
+}
+
+export interface RuntimeStats {
+  entries: LedgerEntry[];
+  count: number;
+  bytes: number;
+  extraBytes: number;
+  format: string;
+  assets: number;
+  mergedGeometries: number;
+  instances: number;
+}
+
+// Runs one job at a time: pack loads and releases must not overlap, or a pack could free a
+// texture another pack is just then taking.
+class Serial {
+  private tail: Promise<unknown> = Promise.resolve();
+
+  run<T>(job: () => Promise<T> | T): Promise<T> {
+    const result = this.tail.then(job);
+    this.tail = result.catch(() => undefined);
+    return result;
+  }
+}
+
+// The character runtime: loads packs (each once, however many instances), makes instances,
+// advances their clips, and keeps the ledger of texture memory.
+export class CharacterRuntime {
+  readonly ledger = new TextureLedger();
+  private readonly ktx2: KTX2Loader;
+  private readonly pool: TexturePool;
+  private readonly assets = new Map<string, Asset>();
+  private readonly instances = new Set<CharacterInstance>();
+  private readonly serial = new Serial();
+
+  constructor(private readonly options: RuntimeOptions) {
+    this.ktx2 = new KTX2Loader()
+      .setTranscoderPath(`${options.baseUrl}decoders/basis/`)
+      .setWorkerLimit(2)
+      .detectSupport(options.renderer);
+    this.pool = new TexturePool(this.ktx2, this.ledger);
+  }
+
+  async spawn(pack: string, options: InstanceOptions): Promise<CharacterInstance> {
+    const asset = await this.serial.run(async () => {
+      let found = this.assets.get(pack);
+      if (!found) {
+        found = await loadAsset(pack, {
+          renderer: this.options.renderer,
+          pool: this.pool,
+          ktx2: this.ktx2,
+        });
+        this.assets.set(pack, found);
+      }
+      found.holders++;
+      return found;
+    });
+    try {
+      const instance = new CharacterInstance(asset, options, (i) => this.release(asset, i));
+      this.options.parent.add(instance.root);
+      this.instances.add(instance);
+      return instance;
+    } catch (error) {
+      await this.release(asset);
+      throw error;
+    }
+  }
+
+  // Advances every instance that is not paused.
+  update(seconds: number): void {
+    for (const instance of this.instances) if (!instance.paused) instance.update(seconds);
+  }
+
+  // Whether the textures held are inside the tier's cap.
+  verdict(): TierVerdict {
+    return tierVerdict(this.ledger.totalBytes, this.options.tier);
+  }
+
+  stats(): RuntimeStats {
+    let merged = 0;
+    for (const asset of this.assets.values()) merged += asset.mergedGeometries;
+    return {
+      entries: this.ledger.entries(),
+      count: this.ledger.count,
+      bytes: this.ledger.totalBytes,
+      extraBytes: this.ledger.extraBytes,
+      format: this.ledger.format,
+      assets: this.assets.size,
+      mergedGeometries: merged,
+      instances: this.instances.size,
+    };
+  }
+
+  async dispose(): Promise<void> {
+    for (const instance of [...this.instances]) await instance.dispose();
+    await this.serial.run(() => undefined);
+    this.pool.dispose();
+    this.ktx2.dispose();
+  }
+
+  private release(asset: Asset, instance?: CharacterInstance): Promise<void> {
+    if (instance) this.instances.delete(instance);
+    asset.holders--;
+    return this.serial.run(() => {
+      if (asset.holders > 0 || this.assets.get(asset.url) !== asset) return;
+      this.assets.delete(asset.url);
+      asset.dispose();
+    });
+  }
+}
+
+export function createCharacterRuntime(options: RuntimeOptions): CharacterRuntime {
+  return new CharacterRuntime(options);
+}

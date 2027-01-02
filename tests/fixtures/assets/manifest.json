@@ -1,0 +1,427 @@
+{
+  "files": {
+    "characters/runtime_a.bin": {
+      "bytes": 57272,
+      "sha256": "36095a51629c4e7e1de67a4348bfaac064155fd2a5dd4e88c42a150b4aad4f72"
+    },
+    "characters/runtime_a.gltf": {
+      "bytes": 43392,
+      "sha256": "699d57fb70496418252adc52301942e7d332b6b65a47c2ac4760acf94bf230a9"
+    },
+    "characters/runtime_b.bin": {
+      "bytes": 57208,
+      "sha256": "9f9d7f3bdd6211b1565b9e6873e5b6d5592f611ec012ecbfd32061d157a5d94c"
+    },
+    "characters/runtime_b.gltf": {
+      "bytes": 43373,
+      "sha256": "ee384c25025952ed121bb4906a10e7b28b160fa8bb8dad94ccbfb36635613d0a"
+    },
+    "tex/3ea521bb6920427a.ktx2": {
+      "bytes": 1490,
+      "sha256": "3ea521bb6920427a8d371ddea06dd42d2a2aaf6c8111308606251ddbfdbbce02"
+    },
+    "tex/46d4b44dcb8ec147.ktx2": {
+      "bytes": 5387,
+      "sha256": "46d4b44dcb8ec147169e17e8504492b24f95a2e94b09db1059280204eb70b247"
+    },
+    "tex/99c7e5a39ed2d217.ktx2": {
+      "bytes": 34830,
+      "sha256": "99c7e5a39ed2d2173d3b8b05fb85f8c9df3dd7ef96dcd5324d2d8136cab5c256"
+    },
+    "tex/ab85b81970596a4c.ktx2": {
+      "bytes": 25359,
+      "sha256": "ab85b81970596a4cbcb954b1e18ee94e7f1c2f6c15efa97ca3da6c7674e32486"
+    }
+  },
+  "packs": {
+    "characters/runtime_a.gltf": {
+      "density": [
+        {
+          "band": "lod0",
+          "material": "mat_atlas",
+          "node": "body_lod0",
+          "pxPerMetre": 98.7,
+          "triangles": 400
+        },
+        {
+          "band": "lod1",
+          "material": "mat_atlas",
+          "node": "body_lod1",
+          "pxPerMetre": 97.5,
+          "triangles": 200
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "body_lod2",
+          "pxPerMetre": 97.1,
+          "triangles": 168
+        },
+        {
+          "band": "lodH",
+          "material": "mat_atlas",
+          "node": "body_lodH",
+          "pxPerMetre": 98.2,
+          "triangles": 600
+        },
+        {
+          "band": "lod0",
+          "material": "mat_hair",
+          "node": "hair_01_runtime_cards_lod0",
+          "pxPerMetre": 285.2,
+          "triangles": 16
+        },
+        {
+          "band": "lod1",
+          "material": "mat_hair",
+          "node": "hair_01_runtime_cards_lod1",
+          "pxPerMetre": 285.2,
+          "triangles": 12
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "hair_01_runtime_cards_lod2",
+          "pxPerMetre": 285.2,
+          "triangles": 8
+        },
+        {
+          "band": "lodH",
+          "material": "mat_hair",
+          "node": "hair_01_runtime_cards_lodH",
+          "pxPerMetre": 285.2,
+          "triangles": 20
+        },
+        {
+          "band": "lod0",
+          "material": "mat_atlas",
+          "node": "headwear_01_runtime_cap_lod0",
+          "pxPerMetre": 289.3,
+          "triangles": 96
+        },
+        {
+          "band": "lod1",
+          "material": "mat_atlas",
+          "node": "headwear_01_runtime_cap_lod1",
+          "pxPerMetre": 291.1,
+          "triangles": 48
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "headwear_01_runtime_cap_lod2",
+          "pxPerMetre": 290,
+          "triangles": 36
+        },
+        {
+          "band": "lodH",
+          "material": "mat_atlas",
+          "node": "headwear_01_runtime_cap_lodH",
+          "pxPerMetre": 289,
+          "triangles": 144
+        },
+        {
+          "band": "lod0",
+          "material": "mat_atlas",
+          "node": "top_01_runtime_vest_lod0",
+          "pxPerMetre": 252.3,
+          "triangles": 96
+        },
+        {
+          "band": "lod1",
+          "material": "mat_atlas",
+          "node": "top_01_runtime_vest_lod1",
+          "pxPerMetre": 253.9,
+          "triangles": 48
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "top_01_runtime_vest_lod2",
+          "pxPerMetre": 252.4,
+          "triangles": 36
+        },
+        {
+          "band": "lodH",
+          "material": "mat_atlas",
+          "node": "top_01_runtime_vest_lodH",
+          "pxPerMetre": 252,
+          "triangles": 144
+        },
+        {
+          "band": "lod0",
+          "material": "mat_glass",
+          "node": "visor_01_runtime_glass_lod0",
+          "pxPerMetre": 750.6,
+          "triangles": 16
+        },
+        {
+          "band": "lod1",
+          "material": "mat_atlas",
+          "node": "visor_01_runtime_glass_lod1",
+          "pxPerMetre": 532.6,
+          "triangles": 8
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "visor_01_runtime_glass_lod2",
+          "pxPerMetre": 463,
+          "triangles": 6
+        },
+        {
+          "band": "lodH",
+          "material": "mat_glass",
+          "node": "visor_01_runtime_glass_lodH",
+          "pxPerMetre": 918.6,
+          "triangles": 24
+        }
+      ],
+      "files": [
+        "characters/runtime_a.bin",
+        "characters/runtime_a.gltf",
+        "tex/3ea521bb6920427a.ktx2",
+        "tex/46d4b44dcb8ec147.ktx2",
+        "tex/99c7e5a39ed2d217.ktx2",
+        "tex/ab85b81970596a4c.ktx2"
+      ],
+      "target": "runtime"
+    },
+    "characters/runtime_b.gltf": {
+      "density": [
+        {
+          "band": "lod0",
+          "material": "mat_atlas",
+          "node": "body_lod0",
+          "pxPerMetre": 98.7,
+          "triangles": 400
+        },
+        {
+          "band": "lod1",
+          "material": "mat_atlas",
+          "node": "body_lod1",
+          "pxPerMetre": 97.5,
+          "triangles": 200
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "body_lod2",
+          "pxPerMetre": 97.1,
+          "triangles": 168
+        },
+        {
+          "band": "lodH",
+          "material": "mat_atlas",
+          "node": "body_lodH",
+          "pxPerMetre": 98.2,
+          "triangles": 600
+        },
+        {
+          "band": "lod0",
+          "material": "mat_hair",
+          "node": "hair_01_runtime_cards_lod0",
+          "pxPerMetre": 285.2,
+          "triangles": 16
+        },
+        {
+          "band": "lod1",
+          "material": "mat_hair",
+          "node": "hair_01_runtime_cards_lod1",
+          "pxPerMetre": 285.2,
+          "triangles": 12
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "hair_01_runtime_cards_lod2",
+          "pxPerMetre": 285.2,
+          "triangles": 8
+        },
+        {
+          "band": "lodH",
+          "material": "mat_hair",
+          "node": "hair_01_runtime_cards_lodH",
+          "pxPerMetre": 285.2,
+          "triangles": 20
+        },
+        {
+          "band": "lod0",
+          "material": "mat_atlas",
+          "node": "headwear_01_runtime_cap_lod0",
+          "pxPerMetre": 268.9,
+          "triangles": 96
+        },
+        {
+          "band": "lod1",
+          "material": "mat_atlas",
+          "node": "headwear_01_runtime_cap_lod1",
+          "pxPerMetre": 271.4,
+          "triangles": 48
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "headwear_01_runtime_cap_lod2",
+          "pxPerMetre": 270.6,
+          "triangles": 36
+        },
+        {
+          "band": "lodH",
+          "material": "mat_atlas",
+          "node": "headwear_01_runtime_cap_lodH",
+          "pxPerMetre": 268.4,
+          "triangles": 144
+        },
+        {
+          "band": "lod0",
+          "material": "mat_atlas",
+          "node": "top_01_runtime_vest_lod0",
+          "pxPerMetre": 252.3,
+          "triangles": 96
+        },
+        {
+          "band": "lod1",
+          "material": "mat_atlas",
+          "node": "top_01_runtime_vest_lod1",
+          "pxPerMetre": 253.9,
+          "triangles": 48
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "top_01_runtime_vest_lod2",
+          "pxPerMetre": 252.4,
+          "triangles": 36
+        },
+        {
+          "band": "lodH",
+          "material": "mat_atlas",
+          "node": "top_01_runtime_vest_lodH",
+          "pxPerMetre": 252,
+          "triangles": 144
+        },
+        {
+          "band": "lod0",
+          "material": "mat_glass",
+          "node": "visor_01_runtime_glass_lod0",
+          "pxPerMetre": 750.6,
+          "triangles": 16
+        },
+        {
+          "band": "lod1",
+          "material": "mat_atlas",
+          "node": "visor_01_runtime_glass_lod1",
+          "pxPerMetre": 532.6,
+          "triangles": 8
+        },
+        {
+          "band": "lod2",
+          "material": "mat_atlas",
+          "node": "visor_01_runtime_glass_lod2",
+          "pxPerMetre": 463,
+          "triangles": 6
+        },
+        {
+          "band": "lodH",
+          "material": "mat_glass",
+          "node": "visor_01_runtime_glass_lodH",
+          "pxPerMetre": 918.6,
+          "triangles": 24
+        }
+      ],
+      "files": [
+        "characters/runtime_b.bin",
+        "characters/runtime_b.gltf",
+        "tex/3ea521bb6920427a.ktx2",
+        "tex/46d4b44dcb8ec147.ktx2",
+        "tex/99c7e5a39ed2d217.ktx2",
+        "tex/ab85b81970596a4c.ktx2"
+      ],
+      "target": "runtime_b"
+    }
+  },
+  "textures": {
+    "tex/3ea521bb6920427a.ktx2": {
+      "bytes": 1490,
+      "coverage": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "height": 256,
+      "levels": 9,
+      "model": "etc1s",
+      "sha256": "3ea521bb6920427a8d371ddea06dd42d2a2aaf6c8111308606251ddbfdbbce02",
+      "slot": "tintMask",
+      "sourceSha256": "25d578e047f2c319adbf1473039c6bef1a89f03b500d9f3f476247ab4916c995",
+      "std": [
+        110.418,
+        110.418,
+        110.418
+      ],
+      "width": 256
+    },
+    "tex/46d4b44dcb8ec147.ktx2": {
+      "bytes": 5387,
+      "coverage": [
+        1,
+        0.91797,
+        0
+      ],
+      "height": 256,
+      "levels": 9,
+      "model": "etc1s",
+      "sha256": "46d4b44dcb8ec147169e17e8504492b24f95a2e94b09db1059280204eb70b247",
+      "slot": "orm",
+      "sourceSha256": "81a88d546e217817281717859959a1c1543d891044fba389aa099fccccb6449b",
+      "std": [
+        25.98,
+        28.868,
+        0
+      ],
+      "width": 256
+    },
+    "tex/99c7e5a39ed2d217.ktx2": {
+      "bytes": 34830,
+      "coverage": [
+        0.49319,
+        0.49048,
+        1
+      ],
+      "height": 256,
+      "levels": 9,
+      "model": "uastc",
+      "sha256": "99c7e5a39ed2d2173d3b8b05fb85f8c9df3dd7ef96dcd5324d2d8136cab5c256",
+      "slot": "normal",
+      "sourceSha256": "b22643d5c8fd1f7667955f4ef2c4d15563ed57e0f1ccf0946a2878a3cf4d05b0",
+      "std": [
+        48.719,
+        47.79,
+        8.475
+      ],
+      "width": 256
+    },
+    "tex/ab85b81970596a4c.ktx2": {
+      "bytes": 25359,
+      "coverage": [
+        0.782,
+        0.95305,
+        1
+      ],
+      "height": 256,
+      "levels": 9,
+      "model": "etc1s",
+      "sha256": "ab85b81970596a4cbcb954b1e18ee94e7f1c2f6c15efa97ca3da6c7674e32486",
+      "slot": "baseColor",
+      "sourceSha256": "ab9f91d7847ac61d5b9bc703d31592f46e3de091c6c539f3b4b4c4bdf248f610",
+      "std": [
+        36.173,
+        28.717,
+        24.44
+      ],
+      "width": 256
+    }
+  },
+  "version": 1
+}

@@ -1,6 +1,9 @@
-import { type Group, type InstancedMesh, WebGLRenderer } from 'three';
+import { Group, type InstancedMesh, WebGLRenderer } from 'three';
 import { groundY, type World } from '@stansworld/world';
 import { fixtureProps, decksToProps, type Prop } from '../world/props';
+import type { CharacterRuntime } from './character-runtime';
+import type { CharacterHooks } from './character-runtime/hooks';
+import type { TextureTier } from './character-runtime/tier';
 import {
   PlaceholderCharacters,
   type BodyPose,
@@ -50,6 +53,11 @@ export interface RenderCounters {
   cpuP95Ms: number;
   framesRendered: number;
   drawCallsTotal: number;
+  // What the character runtime holds on the GPU: the distinct texture formats (joined by "+"),
+  // their bytes, and how many textures. Empty until a pack has loaded.
+  textureFormat: string;
+  textureBytes: number;
+  textureCount: number;
   camera: { yaw: number; pitch: number; distance: number; x: number; y: number; z: number };
 }
 
@@ -59,6 +67,8 @@ export interface SceneOptions {
   plates: HTMLElement;
   world: World;
   characters?: CharacterLayer;
+  // The device's texture tier; what the character textures may add up to. `high` when absent.
+  textureTier?: TextureTier;
 }
 
 export interface DrawnBody {
@@ -96,11 +106,18 @@ export interface Scene {
   yaw(): number;
   setActive(active: boolean): void;
   counters(): RenderCounters;
+  // The character runtime, loaded on the first call (its own chunk, with its decoders).
+  loadCharacterRuntime(): Promise<CharacterRuntime>;
   debug?: {
     setCameraYaw(rad: number): void;
     pixelAt(cssX: number, cssY: number): [number, number, number, number] | null;
     drawnBodies(): DrawnBody[];
     screenPointOf(x: number, y: number, z: number): { x: number; y: number; front: boolean };
+    // Keeps a region of the drawing buffer (CSS pixels); `diffRegion` counts the pixels of the
+    // same region that differ now.
+    captureRegion(cssX: number, cssY: number, w: number, h: number): void;
+    diffRegion(): number;
+    characters(): Promise<CharacterHooks>;
   };
   dispose(): void;
 }
@@ -123,6 +140,9 @@ export function createScene(options: SceneOptions): Scene {
   const characters = options.characters ?? new PlaceholderCharacters();
   scenery.scene.add(terrain.object);
   scenery.scene.add(characters.object);
+  const characterParent = new Group();
+  characterParent.name = 'character-runtime';
+  scenery.scene.add(characterParent);
   const rig = new CameraRig();
   const obstacles = { props, groundAt: (x: number, z: number) => groundY(world, x, z) };
   const times = new FrameTimes(120);
@@ -136,6 +156,12 @@ export function createScene(options: SceneOptions): Scene {
   });
 
   let active = false;
+  let disposed = false;
+  let halted = false;
+  let alertEl: HTMLElement | undefined;
+  let runtime: CharacterRuntime | undefined;
+  let runtimeLoad: Promise<CharacterRuntime> | undefined;
+  let hooks: Promise<CharacterHooks> | undefined;
   let width = 1;
   let height = 1;
   let framesRendered = 0;
@@ -177,6 +203,42 @@ export function createScene(options: SceneOptions): Scene {
     renderer.render(scenery.scene, rig.camera);
   };
 
+  // Shown when the character textures do not fit the device's tier; the scene stops drawing.
+  const halt = (message: string): void => {
+    halted = true;
+    const el = win.document.createElement('div');
+    el.setAttribute('role', 'alert');
+    el.textContent = message;
+    el.style.cssText =
+      'position:fixed;left:0;right:0;top:0;padding:12px 16px;background:#7a1f1f;color:#fff;z-index:10';
+    win.document.body.appendChild(el);
+    alertEl = el;
+    pool.update([]);
+  };
+
+  // The drawing buffer is cleared after it is shown, so a region is drawn and read in one task.
+  const regionOf = (cssX: number, cssY: number, w: number, h: number) => {
+    const gl = renderer.getContext();
+    const sx = gl.drawingBufferWidth / width;
+    const sy = gl.drawingBufferHeight / height;
+    const bw = Math.max(1, Math.round(w * sx));
+    const bh = Math.max(1, Math.round(h * sy));
+    return {
+      x: Math.round(cssX * sx),
+      y: gl.drawingBufferHeight - Math.round(cssY * sy) - bh,
+      w: bw,
+      h: bh,
+    };
+  };
+  const readRegion = (r: { x: number; y: number; w: number; h: number }): Uint8Array => {
+    render();
+    const out = new Uint8Array(r.w * r.h * 4);
+    const gl = renderer.getContext();
+    gl.readPixels(r.x, r.y, r.w, r.h, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    return out;
+  };
+  let kept: { region: ReturnType<typeof regionOf>; pixels: Uint8Array } | undefined;
+
   const sourcesOf = (
     bodies: readonly BodyPose[],
     f: SceneFrame,
@@ -212,8 +274,14 @@ export function createScene(options: SceneOptions): Scene {
 
   const scene: Scene = {
     frame(f) {
-      if (!active) return;
+      if (!active || halted) return;
       const started = win.performance.now();
+      runtime?.update(f.dtMs / 1000);
+      const verdict = runtime?.verdict();
+      if (verdict && !verdict.ok) {
+        halt(verdict.message);
+        return;
+      }
       if (!f.own) {
         renderer.info.reset();
         renderer.clear();
@@ -259,6 +327,9 @@ export function createScene(options: SceneOptions): Scene {
         cpuP95Ms: times.p95,
         framesRendered,
         drawCallsTotal,
+        textureFormat: runtime?.ledger.format ?? '',
+        textureBytes: runtime?.ledger.totalBytes ?? 0,
+        textureCount: runtime?.ledger.count ?? 0,
         camera: {
           yaw: state.yaw,
           pitch: state.pitch,
@@ -282,6 +353,19 @@ export function createScene(options: SceneOptions): Scene {
       }
     },
     counters: () => ({ ...last, framesRendered, drawCallsTotal }),
+    loadCharacterRuntime() {
+      runtimeLoad ??= import('./character-runtime').then((m) => {
+        if (disposed) throw new Error('the scene is disposed');
+        runtime = m.createCharacterRuntime({
+          renderer,
+          parent: characterParent,
+          tier: options.textureTier ?? 'high',
+          baseUrl: import.meta.env.BASE_URL,
+        });
+        return runtime;
+      });
+      return runtimeLoad;
+    },
     // Test hooks: absent from a production build (the guard is the one `main.ts` uses).
     debug:
       import.meta.env.DEV && import.meta.env.MODE !== 'production'
@@ -304,9 +388,42 @@ export function createScene(options: SceneOptions): Scene {
               gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
               return [out[0], out[1], out[2], out[3]];
             },
+            captureRegion(cssX, cssY, w, h) {
+              if (!active || !lastOwn) return;
+              const region = regionOf(cssX, cssY, w, h);
+              kept = { region, pixels: readRegion(region) };
+            },
+            diffRegion() {
+              if (!active || !lastOwn || !kept) return 0;
+              const now = readRegion(kept.region);
+              let differing = 0;
+              for (let i = 0; i < now.length; i += 4)
+                if (
+                  now[i] !== kept.pixels[i] ||
+                  now[i + 1] !== kept.pixels[i + 1] ||
+                  now[i + 2] !== kept.pixels[i + 2]
+                )
+                  differing++;
+              return differing;
+            },
+            characters() {
+              hooks ??= Promise.all([
+                import('./character-runtime/hooks'),
+                scene.loadCharacterRuntime(),
+              ]).then(([m, rt]) =>
+                m.createHooks(rt, {
+                  captureRegion: (x, y, w, h) => scene.debug?.captureRegion(x, y, w, h),
+                  diffRegion: () => scene.debug?.diffRegion() ?? 0,
+                }),
+              );
+              return hooks;
+            },
           }
         : undefined,
     dispose() {
+      disposed = true;
+      alertEl?.remove();
+      void runtime?.dispose();
       win.removeEventListener('resize', onResize);
       win.document.removeEventListener('mousemove', onMove);
       canvas.removeEventListener('wheel', onWheel);
@@ -336,6 +453,9 @@ function emptyCounters(): RenderCounters {
     cpuP95Ms: 0,
     framesRendered: 0,
     drawCallsTotal: 0,
+    textureFormat: '',
+    textureBytes: 0,
+    textureCount: 0,
     camera: { yaw: 0, pitch: 0, distance: 0, x: 0, y: 0, z: 0 },
   };
 }

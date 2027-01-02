@@ -63,6 +63,24 @@ describe('the committed runtime fixture', () => {
     await flipOneByte(path.join(copy, 'characters', 'runtime_a.bin'));
     expect((await judge(copy)).findings.length).toBeGreaterThan(0);
   });
+  it('is refused when an atlas map is also present as a copy under another name', async () => {
+    const first = (await readdir(path.join(copy, 'tex')))[0];
+    await cp(path.join(copy, 'tex', first), path.join(copy, 'tex', 'copy0000000000000.ktx2'));
+    expect((await judge(copy)).findings.length).toBeGreaterThan(0);
+  });
+
+  it('adds no atlas bytes for the second pack: every map is listed once, in one file', async () => {
+    const manifest = JSON.parse(await readFile(path.join(fixtureRoot, 'manifest.json'), 'utf8'));
+    const fileSizes = new Map<string, number>();
+    for (const name of await readdir(path.join(fixtureRoot, 'tex')))
+      fileSizes.set(name, (await stat(path.join(fixtureRoot, 'tex', name))).size);
+    const listed = (pack: string) =>
+      (manifest.packs[pack].files as string[]).filter((f) => f.startsWith('tex/'));
+    const a = listed('characters/runtime_a.gltf');
+    const b = listed('characters/runtime_b.gltf');
+    expect(new Set([...a, ...b]).size).toBe(fileSizes.size);
+    expect(b.filter((f) => !a.includes(f))).toEqual([]);
+  });
 });
 
 describe('what ships', () => {
