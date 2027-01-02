@@ -1518,7 +1518,8 @@ def hair_gate_report(bands=('lodH', 'lod0')):
 
 
 def lock_report(bands=('lod0',)):
-    """Lock stand-off gate (lib/lock_gate.py) on the lod0 main hair mesh; the 7fbb69c locks, one lock moved 30 mm down, a
+    """Lock stand-off gate (lib/lock_gate.py) on the lod0 main hair mesh; the 7fbb69c locks, one lock moved 30 mm outward
+    (a lock that slides down stays on the head and neck skin, so the gate correctly passes it), a
     lock merged into the cap piece and an empty judged set must fail."""
     global LEGACY_LOCKS
     from lib import lock_gate as lg
@@ -1551,13 +1552,13 @@ def lock_report(bands=('lod0',)):
         assert lg.check(band, old), 'the 7fbb69c lod0 locks pass the lock gate'
         _c, locks = lg.pieces(pts, faces)
 
-        def lower(p, f):
+        def outward(p, f):
             p = p.copy()
             out = p[locks[0]] - HAIR_C
             p[locks[0]] = p[locks[0]] + 0.03 * out / np.linalg.norm(out, axis=1, keepdims=True)
             return p, f
 
-        moved, _p, _f = measure(band, lower)
+        moved, _p, _f = measure(band, outward)
         print(f'LOCK_GATE_CONTROL one_lock_30mm_out {band} max_mm={max(moved) * 1000:.1f}', 'FAILS' if lg.check(band, moved) else 'PASSES')
         assert lg.check(band, moved), 'a lock moved 30 mm off the head passes the lock gate'
 

@@ -1,7 +1,7 @@
 {
   "version": 0,
   "bindPose": "A30",
-  "note": "Draft rig v0 (locked at M1c-3). Joint ids are stable: parents come before children. Positions are computed in assets/blender/lib/rigspec.py from the bind-pose proportions.",
+  "note": "Draft rig v0 (locked at the end of M1c-5). Joint ids are stable: parents come before children. Positions are computed in assets/blender/lib/rigspec.py from the bind-pose proportions.",
   "joints": [
     { "name": "j00_root", "parent": null },
     { "name": "j01_pelvis", "parent": "j00_root" },

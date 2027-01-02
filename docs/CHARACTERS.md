@@ -76,7 +76,7 @@ clothing slots; bytes 12 to 18 are their colourways; bytes 19 to 23 are reserved
   otherwise its archetype's preset in the same body, or the Small Cosmonaut (archetype 1) when the
   archetype is unknown.
 
-## Rig (draft v0, locked at M1c-3)
+## Rig (draft v0, locked at the end of M1c-5)
 
 One 64-joint humanoid rig serves every archetype (`assets/blender/characters/humanoid_rig.json`; positions
 are computed from the bind-pose proportions in `assets/blender/lib/rigspec.py`). Joint ids are stable and
