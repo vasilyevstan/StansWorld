@@ -27,8 +27,15 @@ season and sun with nothing on the wire. The goldens prove it in Node and in Chr
 hour, season, dayOfSeason, blend }`. Day 1 of the world is `day = 0` (the server sets the world
   start to `worldSeconds = 9 * 3600`), `dayOfYear = day mod 480` in 0..479, `secondOfDay` in
   [0, 86,400), `hour = secondOfDay / 3600`. Modulo is floor-modulo, so a client clock before the
-  epoch gives `day = -1`, `dayOfYear = 479`, `year = -1`, never a negative day of year. A non-finite
-  input throws `WorldError('bad_argument')`.
+  epoch gives `day = -1`, `dayOfYear = 479`, `year = -1`, never a negative day of year. A
+  non-finite input throws `WorldError('bad_argument')`.
+- **Input domain.** Every time-like argument (`worldTime`'s `nowMs` and `epochMs`, `declinationDeg`'s
+  `tDays`, `sunAt`'s `dayOfYear` and `secondOfDay`, `daylightHours` and `sunriseSunset`'s
+  `dayOfYear`) must be finite and within ±8.64e15, otherwise `WorldError('bad_argument')` naming the
+  argument. For every accepted input all outputs are in range (`secondOfDay` in [0, 86,400),
+  `dayOfYear` in 0..479, azimuth in [0, 360), daylight in [5, 19]). Beyond about year 1,000,000 the
+  low digits of the sun's angles lose accuracy. `worldSeconds` and `daylightHoursFor` keep their
+  finite-only checks (`daylightHoursFor` is always in [0, 24]).
 - **Seasons.** `dayOfYear` 0..119 spring, 120..239 summer, 240..359 autumn, 360..479 winter;
   `dayOfSeason` 0..119. A new season is fully present from its first instant.
 - **Seasonal blend.** `blend = { from, to, t }`. It is `t = 0`, `from == to` until fractional
@@ -47,8 +54,13 @@ hour, season, dayOfSeason, blend }`. Day 1 of the world is `day = 0` (the server
 - **Daylight.** `daylightHours(dayOfYear)` is `2 acos(-tan(phi) tan(d)) / 15` with the declination of
   that day's solar noon (a fractional day is floored, a day outside 0..479 wraps), clamped to 24 and
   0 for polar day and night (`daylightHoursFor(latitudeDeg, declinationDeg)`; 59 N never reaches
-  them). It is about 5.84 h at the winter solstice and 18.16 h at the summer one. `sunriseSunset(day)`
-  gives the geometric crossings of elevation 0, symmetric about noon. Noon elevation is 54.44 at the
+  them). It is about 5.84 h at the winter solstice and 18.16 h at the summer one.
+  `sunriseSunset(day)` returns the times at which the sun's centre is on the geometric horizon for
+  the declination of that day's solar noon (the one `daylightHours` uses): symmetric about 12:00,
+  `sunset - sunrise = daylightHours`. The declination moves during the day, so `sunAt` reads up to
+  0.072 degree from the horizon at these times and the exact crossings are up to 37 world seconds
+  away (measured over all 480 days; a start-of-day or end-of-day declination gives 0.20 degree and
+  95 s). Use `sunAt` when exact elevation matters. Noon elevation is 54.44 at the
   summer solstice and 7.56 at the winter one.
 - **Axes.** World +x east, +y up, +z north, the client's camera at yaw 0 looking along +z (the scene
   maps world (x, y, z) to (x, y, -z), `apps/web/src/render/space.ts`). `sun.direction` is the unit

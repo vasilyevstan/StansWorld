@@ -54,8 +54,20 @@ export interface WorldTime {
   blend: SeasonBlend;
 }
 
+const TIME_INPUT_LIMIT = 8.64e15;
+
 function finite(value: number, name: string): number {
   if (!Number.isFinite(value)) throw new WorldError('bad_argument', `${name} must be finite`);
+  return value;
+}
+
+// The one input domain of every time-like argument: finite and within +-8.64e15 (the range of a
+// JavaScript Date in milliseconds, about year 1,000,000 of the world). Inside it every output is
+// in range; low digits of the sun's angles degrade beyond about year 1,000,000.
+function inDomain(value: number, name: string): number {
+  if (!Number.isFinite(value) || Math.abs(value) > TIME_INPUT_LIMIT) {
+    throw new WorldError('bad_argument', `${name} must be finite and within ±8.64e15`);
+  }
   return value;
 }
 
@@ -67,11 +79,12 @@ function smoothstep(x: number): number {
   return x * x * (3 - 2 * x);
 }
 
-// The world calendar at a wall-clock instant, from nothing but (nowMs, epochMs).
+// The world calendar at a wall-clock instant, from nothing but (nowMs, epochMs). Both must be
+// finite and within +-8.64e15; every field is then in range.
 export function worldTime(nowMs: number, epochMs: number): WorldTime {
-  finite(nowMs, 'nowMs');
-  finite(epochMs, 'epochMs');
-  const seconds = finite(worldSeconds(nowMs, epochMs), 'worldSeconds');
+  inDomain(nowMs, 'nowMs');
+  inDomain(epochMs, 'epochMs');
+  const seconds = worldSeconds(nowMs, epochMs);
 
   let day = Math.floor(seconds / SECONDS_PER_DAY);
   let secondOfDay = seconds - day * SECONDS_PER_DAY;
@@ -129,23 +142,31 @@ export interface Sun {
   direction: SunDirection;
 }
 
-// Solar declination in degrees at `tDays` fractional world days since the vernal equinox.
-export function declinationDeg(tDays: number): number {
-  finite(tDays, 'tDays');
+function declination(tDays: number): number {
   return AXIAL_TILT_DEG * Math.sin((2 * Math.PI * floorMod(tDays, DAYS_PER_YEAR)) / DAYS_PER_YEAR);
 }
 
+// Solar declination in degrees at `tDays` fractional world days since the vernal equinox
+// (finite, within +-8.64e15).
+export function declinationDeg(tDays: number): number {
+  return declination(inDomain(tDays, 'tDays'));
+}
+
 // The sun for a world time. Local solar time is the world's secondOfDay: solar noon is 12:00
-// exactly (no equation of time, longitude, refraction or disc radius).
+// exactly (no equation of time, longitude, refraction or disc radius). dayOfYear and secondOfDay
+// must each be finite and within +-8.64e15; outputs are then in range. A secondOfDay outside
+// [0, 86400) is not carried into the day: it behaves as that many seconds on the given day, so
+// {d, s + 86400} equals {d + 1, s} in every field except hourAngleDeg, which stays unwrapped and
+// differs by exactly 360.
 export function sunAt(time: Pick<WorldTime, 'dayOfYear' | 'secondOfDay'>): Sun {
-  finite(time.dayOfYear, 'dayOfYear');
-  finite(time.secondOfDay, 'secondOfDay');
+  inDomain(time.dayOfYear, 'dayOfYear');
+  inDomain(time.secondOfDay, 'secondOfDay');
   const tDays = time.dayOfYear + time.secondOfDay / SECONDS_PER_DAY;
-  const declination = declinationDeg(tDays);
+  const declinationValue = declination(tDays);
   const hourAngleDeg = DEGREES_PER_HOUR * (time.secondOfDay / SECONDS_PER_HOUR - 12);
 
   const phi = LATITUDE_DEG * DEG;
-  const delta = declination * DEG;
+  const delta = declinationValue * DEG;
   const hourAngle = hourAngleDeg * DEG;
   const east = -Math.cos(delta) * Math.sin(hourAngle);
   const north =
@@ -158,7 +179,7 @@ export function sunAt(time: Pick<WorldTime, 'dayOfYear' | 'secondOfDay'>): Sun {
   if (azimuthDeg >= 360) azimuthDeg -= 360;
   const length = Math.hypot(east, north, up);
   return {
-    declinationDeg: declination,
+    declinationDeg: declinationValue,
     hourAngleDeg,
     elevationDeg: Math.atan2(up, Math.hypot(east, north)) / DEG,
     azimuthDeg,
@@ -178,20 +199,26 @@ export function daylightHoursFor(latitudeDeg: number, declination: number): numb
 }
 
 // Daylight hours of a world day (its fractional part is dropped), with the declination of that
-// day's solar noon; a day number outside 0..479 wraps around the year.
+// day's solar noon; a day number outside 0..479 wraps around the year. dayOfYear must be finite
+// and within +-8.64e15; the result is then in [5, 19] at the world's latitude.
 export function daylightHours(dayOfYear: number): number {
-  finite(dayOfYear, 'dayOfYear');
+  inDomain(dayOfYear, 'dayOfYear');
   const day = floorMod(Math.floor(dayOfYear), DAYS_PER_YEAR);
-  return daylightHoursFor(LATITUDE_DEG, declinationDeg(day + 0.5));
+  return daylightHoursFor(LATITUDE_DEG, declination(day + 0.5));
 }
 
 export interface SunriseSunset {
-  // Seconds of the solar day at which the sun crosses elevation 0, symmetric about noon.
+  // Seconds of the solar day at which the sun's centre is on the geometric horizon for the
+  // declination of that day's solar noon (the one daylightHours uses): symmetric about 12:00,
+  // so sunset - sunrise = daylightHours. Because the declination moves during the day, sunAt
+  // reads up to 0.072 degree from the horizon at these times, and the exact crossings are up to
+  // 37 world seconds away (measured over all 480 days). Use sunAt when exact elevation matters.
   sunriseSecondOfDay: number;
   sunsetSecondOfDay: number;
   daylightHours: number;
 }
 
+// Same domain as daylightHours.
 export function sunriseSunset(dayOfYear: number): SunriseSunset {
   const hours = daylightHours(dayOfYear);
   const half = (hours * SECONDS_PER_HOUR) / 2;
