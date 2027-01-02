@@ -13,14 +13,15 @@ import numpy as np
 from .shapes import Shape, ellipsoid
 
 RADII = {'up': (0.0235, 0.031, 0.0375), 'lo': (0.0235, 0.032, 0.038)}  # eyeball is (0.024, 0.024, 0.036); x < 0.024 hides the lateral rims in bind
-COARSE = {3: (1.0, 1.0, 1.0), 2: (1.0, 1.11, 1.02)}  # lod0 scales of the shell radii: y = 1 / cos(half a facet) keeps the closed lid in front of the catch-light, z keeps the eyeball covered
+COARSE = {3: (1.0, 1.0, 1.0), 2: (0.97, 1.11, 1.02)}  # lod0 scales of the shell radii: y = 1 / cos(half a facet) keeps the closed lid in front of the catch-light, z keeps the eyeball covered, x 0.97 keeps the finer facets' lateral rims out of the bind pose
 LID_OVERLAP = 5.0  # degrees the two half shells overlap at the closed seam
 LID_OPEN = {'up': 90.0, 'lo': 90.0}  # degrees the lids are turned back in bind pose
 WINDOW = (0.4911, 0.6192, 0.2574, 0.4093)  # u0, u1, v0, v1 of 72 x 72 plain-skin texels inside the head island
 LASH_WINDOW = (0.2778, 0.7222, 0.3, 0.5667)  # u0, u1, v0, v1 of 16 x 16 dark hair texels inside the brow island
 LASH = {'half_len': 0.019, 'sag': 0.002, 'centre_w': 0.0033, 'end_w': 0.0012, 'lift': 0.0003}
 LASH_SEGMENTS = {3: 32, 2: 12}
-SHELL_GRID = {3: None, 2: (7, 4)}  # (segments, rings) of a lod0 half shell; None takes the caller's grid
+SHELL_GRID = {3: None, 2: (12, 5)}  # (segments, rings) of a lod0 half shell; None takes the caller's grid; the back half is culled, so the front is twice as fine for the same triangles
+CULL = {2: 0.0}  # lod0 drops the faces whose centre lies behind the eyeball centre plane (fraction of the y radius)
 SKIN_RULES = {
     'lid_up_l': (['j22_lid_up_l'], None),
     'lid_up_r': (['j24_lid_up_r'], None),
@@ -51,6 +52,19 @@ def lid_axes(which):
     return np.array([[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]])
 
 
+def _cull_back(t, centre, y_axis, limit):
+    """Drop the faces behind the eyeball (local y beyond `limit`): they are inside the head in every pose; compact the vertices."""
+    pts = t.points()
+    keep = [i for i, f in enumerate(t.faces) if float((pts[list(f)].mean(axis=0) - np.asarray(centre)) @ y_axis) <= limit]
+    used = sorted({v for i in keep for v in t.faces[i]})
+    remap = {v: k for k, v in enumerate(used)}
+    out = Shape()
+    label = t.labels[0]
+    out.add(pts[used], [tuple(remap[v] for v in t.faces[i]) for i in keep], t.mats[0], t.tags[0], uvs=[t.uvs[i] for i in keep], label=label, size=(t.islands[label]['w'], t.islands[label]['h']))
+    out.vtags = [t.vtags[v] for v in used]
+    return out
+
+
 def lid_shells(shape, centre, side, seg, rings, head_label, head_size, level=3):
     """Both shells of one eye, mapped onto the plain-skin window of the head island."""
     u0, u1, v0, v1 = WINDOW
@@ -60,6 +74,8 @@ def lid_shells(shape, centre, side, seg, rings, head_label, head_size, level=3):
         kx, ky, kz = COARSE.get(level, (1.0, 1.0, 1.0))
         ellipsoid(t, centre, (RADII[which][0] * kx, RADII[which][1] * ky, RADII[which][2] * kz), seg, rings, 'skin', tag, axes=lid_axes(which), phi=phi, share=(head_label, head_size))
         t.uvs = [[(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v) for u, v in face] for face in t.uvs]
+        if level in CULL:
+            t = _cull_back(t, centre, lid_axes(which)[1], CULL[level] * RADII[which][1])
         shape.merge(t)
 
 
