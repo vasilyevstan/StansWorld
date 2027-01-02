@@ -56,6 +56,7 @@ export function syntheticPack(options: SyntheticOptions = {}): PlanInput {
     nodes,
     meshes,
     skins,
+    textures: [{}],
     materials: [material('mat_a'), material('mat_b')],
     animations: (options.clips ?? [{ name: 'idle', channels: 1 }]).map((clip) => ({
       name: clip.name,

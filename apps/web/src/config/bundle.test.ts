@@ -39,6 +39,7 @@ const MARKERS = [
   'captureRegion',
   'diffRegion',
   'bindSphereOf',
+  'sphereInFrustum',
 ];
 
 interface BuiltChunk {

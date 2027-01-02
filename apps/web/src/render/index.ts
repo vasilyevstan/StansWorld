@@ -1,4 +1,4 @@
-import { Group, type InstancedMesh, WebGLRenderer } from 'three';
+import { Frustum, Group, Matrix4, Sphere, Vector3, type InstancedMesh, WebGLRenderer } from 'three';
 import { groundY, type World } from '@stansworld/world';
 import { fixtureProps, decksToProps, type Prop } from '../world/props';
 import type { CharacterRuntime } from './character-runtime';
@@ -117,6 +117,8 @@ export interface Scene {
     // same region that differ now.
     captureRegion(cssX: number, cssY: number, w: number, h: number): void;
     diffRegion(): number;
+    // Whether a sphere (scene axes) touches the camera's frustum, by three's own Frustum.
+    sphereInFrustum(x: number, y: number, z: number, radius: number): boolean;
     characters(): Promise<CharacterHooks>;
   };
   dispose(): void;
@@ -406,6 +408,16 @@ export function createScene(options: SceneOptions): Scene {
                   differing++;
               return differing;
             },
+            sphereInFrustum(x, y, z, radius) {
+              rig.camera.updateMatrixWorld(true);
+              const frustum = new Frustum().setFromProjectionMatrix(
+                new Matrix4().multiplyMatrices(
+                  rig.camera.projectionMatrix,
+                  rig.camera.matrixWorldInverse,
+                ),
+              );
+              return frustum.intersectsSphere(new Sphere(new Vector3(x, y, z), radius));
+            },
             characters() {
               hooks ??= Promise.all([
                 import('./character-runtime/hooks'),
@@ -414,6 +426,7 @@ export function createScene(options: SceneOptions): Scene {
                 m.createHooks(rt, {
                   captureRegion: (x, y, w, h) => scene.debug?.captureRegion(x, y, w, h),
                   diffRegion: () => scene.debug?.diffRegion() ?? 0,
+                  sphereInFrustum: (x, y, z, r) => scene.debug?.sphereInFrustum(x, y, z, r) ?? true,
                 }),
               );
               return hooks;

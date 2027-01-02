@@ -24,6 +24,7 @@ export interface LedgerReport extends Omit<RuntimeStats, 'entries'> {
 export interface RegionProbe {
   captureRegion(x: number, y: number, w: number, h: number): void;
   diffRegion(): number;
+  sphereInFrustum(x: number, y: number, z: number, radius: number): boolean;
 }
 
 // The hooks the end-to-end tests drive the runtime with. Development and test builds only: the
@@ -44,7 +45,9 @@ export interface CharacterHooks {
   addLedgerBytes(bytes: number): Promise<void>;
   captureRegion(x: number, y: number, w: number, h: number): Promise<void>;
   diffRegion(): Promise<number>;
-  bindSphereOf(id: number): Promise<{ x: number; y: number; z: number; radius: number }>;
+  bindSphereOf(
+    id: number,
+  ): Promise<{ x: number; y: number; z: number; radius: number; inFrustum: boolean }>;
 }
 
 export function createHooks(runtime: CharacterRuntime, probe: RegionProbe): CharacterHooks {
@@ -113,7 +116,7 @@ export function createHooks(runtime: CharacterRuntime, probe: RegionProbe): Char
     async bindSphereOf(id) {
       const s = get(id).cullingSphere();
       const [x, y, z] = toScene(s.center.x, s.center.y, s.center.z).toArray();
-      return { x, y, z, radius: s.radius };
+      return { x, y, z, radius: s.radius, inFrustum: probe.sphereInFrustum(x, y, z, s.radius) };
     },
   };
 }

@@ -2,11 +2,12 @@ import type { Object3D, WebGLRenderer } from 'three';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { Asset, loadAsset } from './asset';
 import { CharacterInstance, type InstanceOptions } from './instance';
+import { CharacterRuntimeError } from './errors';
 import { TextureLedger, type LedgerEntry } from './ledger';
 import { TexturePool } from './textures';
 import { tierVerdict, type TextureTier, type TierVerdict } from './tier';
 
-export { CharacterRuntimeError } from './errors';
+export { CharacterRuntimeError };
 export { BANDS, type Band } from './plan';
 export { CharacterInstance, type InstanceOptions } from './instance';
 export type { TextureTier, TierVerdict } from './tier';
@@ -52,6 +53,9 @@ export class CharacterRuntime {
   private readonly assets = new Map<string, Asset>();
   private readonly instances = new Set<CharacterInstance>();
   private readonly serial = new Serial();
+  private readonly inFlight = new Set<Promise<CharacterInstance>>();
+  private closed = false;
+  private disposal: Promise<void> | undefined;
 
   constructor(private readonly options: RuntimeOptions) {
     this.ktx2 = new KTX2Loader()
@@ -62,7 +66,23 @@ export class CharacterRuntime {
   }
 
   async spawn(pack: string, options: InstanceOptions): Promise<CharacterInstance> {
+    if (this.closed) throw this.disposedError();
+    const work = this.spawnOpen(pack, options);
+    this.inFlight.add(work);
+    try {
+      return await work;
+    } finally {
+      this.inFlight.delete(work);
+    }
+  }
+
+  private disposedError(): CharacterRuntimeError {
+    return new CharacterRuntimeError('disposed', 'the character runtime is disposed');
+  }
+
+  private async spawnOpen(pack: string, options: InstanceOptions): Promise<CharacterInstance> {
     const asset = await this.serial.run(async () => {
+      if (this.closed) throw this.disposedError();
       let found = this.assets.get(pack);
       if (!found) {
         found = await loadAsset(pack, {
@@ -73,8 +93,21 @@ export class CharacterRuntime {
         this.assets.set(pack, found);
       }
       found.holders++;
+      if (this.closed) {
+        // Released inline: release() queues on this very job.
+        found.holders--;
+        if (found.holders <= 0 && this.assets.get(pack) === found) {
+          this.assets.delete(pack);
+          found.dispose();
+        }
+        throw this.disposedError();
+      }
       return found;
     });
+    if (this.closed) {
+      await this.release(asset);
+      throw this.disposedError();
+    }
     try {
       const instance = new CharacterInstance(asset, options, (i) => this.release(asset, i));
       this.options.parent.add(instance.root);
@@ -111,7 +144,16 @@ export class CharacterRuntime {
     };
   }
 
-  async dispose(): Promise<void> {
+  // Closes at once: a spawn from now on is refused, spawns still loading settle as `disposed` and
+  // give back what they took, and only then are the instances, the pool and the loader freed.
+  dispose(): Promise<void> {
+    this.closed = true;
+    this.disposal ??= this.finishDisposal();
+    return this.disposal;
+  }
+
+  private async finishDisposal(): Promise<void> {
+    await Promise.allSettled([...this.inFlight]);
     for (const instance of [...this.instances]) await instance.dispose();
     await this.serial.run(() => undefined);
     this.pool.dispose();

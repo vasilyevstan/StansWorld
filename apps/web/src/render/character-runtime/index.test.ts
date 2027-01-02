@@ -56,6 +56,7 @@ vi.mock('./instance', () => ({
     update() {}
     async dispose() {
       mocks.log.push('instance');
+      this.root.removeFromParent();
       await this.onDispose(this);
     }
   },

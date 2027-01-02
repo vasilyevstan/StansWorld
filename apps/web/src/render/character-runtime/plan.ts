@@ -7,7 +7,25 @@ export type Band = (typeof BANDS)[number];
 export const CLASSES = ['opaque', 'cutout', 'glass'] as const;
 export type MaterialClass = (typeof CLASSES)[number];
 
-const TINT_EXTENSION = 'STANSWORLD_tint_mask';
+export const TINT_EXTENSION = 'STANSWORLD_tint_mask';
+
+// The texture a material's tint-mask extension names, or the typed error: the extension must name
+// an integer index that is a texture of the document. One check for the plan and for the loader.
+export function tintMaskIndex(material: string, extension: unknown, textureCount: number): number {
+  const index = (extension as { tintMaskTexture?: { index?: unknown } } | null)?.tintMaskTexture
+    ?.index;
+  if (index === undefined)
+    throw new CharacterRuntimeError(
+      'missing-tint-mask',
+      `material ${material}: ${TINT_EXTENSION} names no texture`,
+    );
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= textureCount)
+    throw new CharacterRuntimeError(
+      'missing-tint-mask',
+      `material ${material}: ${TINT_EXTENSION} texture index ${String(index)} is out of range (${textureCount} textures)`,
+    );
+  return index;
+}
 
 // The part of the glTF JSON the plan reads, so it can be built from a synthetic pack as well.
 export interface PlanInput {
@@ -15,6 +33,7 @@ export interface PlanInput {
   meshes?: { primitives?: { material?: number }[] }[];
   skins?: { joints: number[] }[];
   materials?: { name?: string; alphaMode?: string; extensions?: Record<string, unknown> }[];
+  textures?: unknown[];
   animations?: { name?: string; channels?: unknown[] }[];
 }
 
@@ -118,15 +137,19 @@ export function planPack(json: PlanInput): PackPlan {
   });
 
   const tinted: string[] = [];
+  const textureCount = json.textures?.length ?? 0;
   materials.forEach((m, i) => {
     const name = m.name ?? `material ${i}`;
-    if (classOf(i, 'the pack') === 'glass') return;
-    if (!m.extensions || !(TINT_EXTENSION in m.extensions))
+    const extension = m.extensions?.[TINT_EXTENSION];
+    const glass = classOf(i, 'the pack') === 'glass';
+    if (glass && extension === undefined) return;
+    if (extension === undefined)
       throw new CharacterRuntimeError(
         'missing-tint-mask',
         `material ${name} has no ${TINT_EXTENSION}`,
       );
-    tinted.push(name);
+    tintMaskIndex(name, extension, textureCount);
+    if (!glass) tinted.push(name);
   });
 
   return { parts, bands, clips, tinted };
