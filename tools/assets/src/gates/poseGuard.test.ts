@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DecodedPack } from '../decodedPack';
-import {
-  LOD1_LID_JOINTS,
-  LOD1_LID_PER_JOINT,
-  LOD1_LID_VERTICES,
-  checkLod1Lids,
-} from './poseGuard';
+import { LOD1_LID_JOINTS, LOD1_LID_PER_JOINT, LOD1_LID_VERTICES, checkLod1Lids } from './poseGuard';
 
 const NAMES = [...LOD1_LID_JOINTS, 'j05_head', 'j30_tail_1'];
 

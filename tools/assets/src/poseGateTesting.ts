@@ -62,6 +62,8 @@ export function poseGateDocument(): Document {
     at: [number, number, number];
     joints: [string, string];
     weights: [number, number];
+    /** Stays out of every triangle: a lid patch is not part of the surface the transfer indexes. */
+    loose?: boolean;
   }
   const body: Vertex[] = [];
   for (const x of [-0.2, 0.2]) {
@@ -97,7 +99,8 @@ export function poseGateDocument(): Document {
       position.set(vertex.at, v * 3);
       jointIds.set([slot(vertex.joints[0]), slot(vertex.joints[1]), 0, 0], v * 4);
       weights.set([vertex.weights[0], vertex.weights[1], 0, 0], v * 4);
-      if (v >= 2) indices.push(v - 2, v - 1, v);
+      if (v >= 2 && ![v - 2, v - 1, v].some((i) => vertices[i].loose))
+        indices.push(v - 2, v - 1, v);
     });
     const material = doc.createMaterial(`${name}_material`).setAlphaMode(alphaMode);
     const primitive = doc
@@ -126,14 +129,34 @@ export function poseGateDocument(): Document {
     joints: ['j05_head', 'j00_root'],
     weights: [1, 0],
   }));
-  for (const band of ['lod0', 'lod1', 'lod2']) addMesh(`plate_${band}`, plate, 'OPAQUE');
+  // The lod1 lids are faces of a lod1 body mesh (L58): here the plate carries nine lid-weighted vertices per lid joint.
   const lids: Vertex[] = [];
+  // Hidden inside the plate like the real patches sit inside the head: a lid vertex far from every triangle would make the transfer's nearest search crawl.
+  const hidden: Vertex[] = [];
   for (const joint of ['j22_lid_up_l', 'j23_lid_lo_l', 'j24_lid_up_r', 'j25_lid_lo_r']) {
     const [x, y, z] = bind.get(joint)!;
-    for (const d of [0, 0.01, 0.02])
-      lids.push({ at: [x + d, y, z + d * d], joints: [joint, 'j00_root'], weights: [1, 0] });
+    for (const d of [0, 0.01, 0.02]) {
+      const at = (to: [number, number, number]): Vertex => ({
+        at: to,
+        joints: [joint, 'j00_root'],
+        weights: [1, 0],
+        loose: true,
+      });
+      lids.push(
+        at([x + d, y, z + d * d]),
+        at([x + d, y + 0.01, z + d * d]),
+        at([x + d, y - 0.01, z + d * d]),
+      );
+      hidden.push(
+        at([0.11 + d, 0.82, 0.001]),
+        at([0.11 + d, 0.83, 0.001]),
+        at([0.11 + d, 0.84, 0.001]),
+      );
+    }
   }
-  for (const band of ['lod0', 'lod1']) addMesh(`body__eyelids_${band}`, lids, 'OPAQUE');
+  for (const band of ['lod0', 'lod1', 'lod2'])
+    addMesh(`plate_${band}`, band === 'lod1' ? [...plate, ...hidden] : plate, 'OPAQUE');
+  addMesh('body__eyelids_lod0', lids, 'OPAQUE');
 
   // Height of the pelvis that puts the lowest vertex of the rolled body on the floor.
   const floorHeight = (roll: number): number => {

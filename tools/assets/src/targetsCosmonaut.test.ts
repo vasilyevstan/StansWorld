@@ -209,7 +209,7 @@ describe('the cosmonaut target wires its own gates', () => {
       const lids = doc
         .getRoot()
         .listNodes()
-        .find((n) => n.getName() === 'body__eyelids_lod1')!;
+        .find((n) => n.getName() === 'plate_lod1')!;
       const primitive = lids.getMesh()!.listPrimitives()[0];
       const joints = primitive.getAttribute('JOINTS_0')!;
       const lower = doc
@@ -218,7 +218,7 @@ describe('the cosmonaut target wires its own gates', () => {
         .listJoints()
         .findIndex((j) => j.getName() === 'j23_lid_lo_l');
       joints.setArray(Uint16Array.from(joints.getArray()!, (j) => (j === lower ? 0 : j)));
-      expect(gate(6, doc).join('\n')).toContain('no weight on j23_lid_lo_l');
+      expect(gate(6, doc).join('\n')).toContain('0 on j23_lid_lo_l');
       expect(gate(6, clipDocument())).toEqual([]);
     });
 
@@ -368,7 +368,7 @@ describe('the cosmonaut target wires its own gates', () => {
           .listNodes()
           .find((n) => n.getName() === 'j22_lid_up_l')!;
         // Lid vertices sit 0.5 m from their joint in both bands, so a 10 degree turn moves them about 87 mm.
-        for (const name of ['body__eyelids_lod0', 'body__eyelids_lod1']) {
+        for (const name of ['body__eyelids_lod0']) {
           const position = doc
             .getRoot()
             .listMeshes()
