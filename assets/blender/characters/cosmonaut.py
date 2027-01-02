@@ -19,7 +19,7 @@ import mathutils
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib import atlas, rigspec, shapes  # noqa: E402
+from lib import atlas, rigspec, shapes, lids as lids_mod  # noqa: E402
 from lib.shapes import Shape, capsule, card, disc, ellipsoid, path_tube, pillbox, stations_loft  # noqa: E402
 
 BAND_DETAIL = {'lodH': 1.0, 'lod0': 0.45, 'lod1': 0.24, 'lod2': 0.06}
@@ -87,7 +87,7 @@ def skin_rules():
         'legs': (pick('pelvis', 'thigh', 'shin', 'foot_'), None),
         'feet': (pick('shin', 'foot_', 'toe'), None),
         'boot': (pick('shin', 'foot_', 'toe'), {'j15_shin_l': 1.5, 'j19_shin_r': 1.5}),
-        'rigid_head': (['j05_head'], None),
+        'rigid_head': (['j05_head'], None), **lids_mod.SKIN_RULES,
         'hair': (['j05_head'], None),
         'pack': (['j03_spine2'], None),
         'antenna': (['j03_spine2', 'j41_antenna_1', 'j42_antenna_2'], None),
@@ -292,8 +292,8 @@ def build_body(b):
         ellipsoid(eyes, (x, ey + 0.0012, z), (0.0085, 0.005, 0.0085), S(14), R(8), 'pupil', 'rigid_head')
         ellipsoid(eyes, (x + 0.0062, ey + 0.0005, z + 0.0068), (0.0052, 0.005, 0.0052), S(10), R(6), 'eye_hi',
                   'rigid_head')
-        ellipsoid(lids, (x, cy, z), (rX * 1.07, rY * 1.20, rZ * 1.07), S(24), R(8), 'skin', 'rigid_head',
-                  phi=(37.0, 90.0))
+        lids_mod.lid_shells(lids, (x, cy, z), 'l' if s > 0 else 'r', S(24), R(8), out.marks['head'], (sh.islands[out.marks['head']]['w'], sh.islands[out.marks['head']]['h']))
+        lids_mod.lash_ribbon(lids, (x, cy, z), 'l' if s > 0 else 'r', b.level)
     brows = out.d('brows')
     for s in (1, -1):
         brow = brow_path(s)
@@ -994,7 +994,10 @@ def prepare(out_dir):
             for label, isl in shape.islands.items():
                 # An island whose surface is larger than its UV footprint is scaled up so every island reaches the density.
                 need = atlas.MIN_DENSITY.get(atlas.page_of(isl['mat']), 0.0) / atlas.DENSITY[atlas.page_of(isl['mat'])]
-                islands[f'{node}|{label}'] = dict(isl, scale=max(1.0, need / quality.get(label, 1.0)))
+                key = f'{node}|{label}'
+                if key in islands and shape.name.endswith('eyelids'):
+                    continue  # the lids share the head island and must not re-scale it
+                islands[key] = dict(isl, scale=max(1.0, need / quality.get(label, 1.0)))
     layout = atlas.Layout.pack(islands)
     faces = {}
 
