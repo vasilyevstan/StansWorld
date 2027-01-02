@@ -269,3 +269,21 @@ Height 1.2000 m bare, 1.2620 m dome shell apex, 1.2625 m composition. Atlas page
 of the page used
 (1,888 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
 or a lower density (2048² at 768 px/m holds about 7.1 m² of surface). Glass 512², 25 % used; hair 512², 1.4 %.
+
+### Clips and the sleep pose (M1c-2a)
+
+Four clips at 30 fps, LINEAR keys, rotation tracks plus a pelvis translation: `idle` 2.0 s (120 frames, two breaths
+per loop, plus a blink), `lie_down` 1.5 s (45), `sleep` 5.0 s (150, one breath per loop, lids closed) and `get_up`
+1.5 s (45). Body tracks live in `assets/blender/characters/clips.py`; the lid tracks call `lids.lid_angles(alpha)` and
+copy none of its numbers. The lying pose: pelvis at the origin, spine horizontal, head toward +X, left side down,
+pelvis on the floor within the gate band. Gates (constants in `gates/poseMotion.ts` `POSE_LIMITS`, each with a
+control that fails it): gate 1 track structure; gate 2 seams at most 1.0 mm and any-phase joins (lids excluded) idle
+to lie_down 45 mm, sleep to get_up 20 mm; gate 3 torso surface peak to peak, idle p95 in [6.3, 24] mm, sleep p95 at
+least 2.7 mm, sleep/idle at most 0.66, breath period ratio at least 1.8; gate 4 lowest visible and opaque vertex in
+[-2, +3] mm at every key of the lying clips and the pelvis within 20 mm of its origin in all four; gate 5 the
+optimised clips against the export; gate 6 eye visibility and the lod1 lid guard; gate 7 lod1 p95 at most 7.6 mm, lod2
+p95 at most 6.6 mm, p99 at most 20 mm (bind-pose surface transfer); gate 9 spine within 20 degrees of horizontal, arm
+fraction at least 0.80, head within 20 degrees of +X. E1 (the Blender-derived pose fixture) and E2 (the pack against
+Blender's depsgraph, with Blender's weights at most 0.5 mm, with the pack's 8-bit weights within the E2b ceilings)
+run under `assets:verify` for the cosmonaut (`verifiesPoseFixture`, `verifiesPoseOracle`); CI has no Blender and runs
+only their unit tests. Remapping a joint that no clip moves is not observable until M1c-5.

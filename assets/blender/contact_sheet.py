@@ -34,8 +34,8 @@ NECK_Z = 0.77  # top of the suit collar
 STRIP_SPACING = 1.0
 DIST_ALIAS = {'fargrey': 'far'}
 # A pose sheet frames the lying figure (about 1 m long, head toward +X), so its crops are landscape.
-POSE_FOCUS = (0.33, 0.0, 0.14)
-POSE_DISTANCES = {'close': (1.5, 1080, 440, 1), 'mid': (8.0, 200, 100, 4), 'far': (40.0, 48, 32, 12)}
+POSE_FOCUS = (0.05, 0.0, 0.14)
+POSE_DISTANCES = {'close': (1.8, 1440, 540, 1), 'mid': (8.0, 200, 100, 4), 'far': (40.0, 48, 32, 12)}
 POSE_VIEWS = {'front': 0.0, 'threeq': 40.0, 'back': 180.0, 'top': None}
 STRIP_TILES = 8
 STRIP_FOCUS = (0.25, 0.0, 0.6)
@@ -51,6 +51,29 @@ def place_pose_camera(cam, lights, look, view, distance, focus):
     contact.aim(cam, focus)
 
 
+def lowest_vertex(arm, meshes, clip, frame):
+    """Lowest world z (mm) of each mesh's evaluated vertices, the floor at z = 0."""
+    clips.use_clip(arm, clip, frame)
+    graph = bpy.context.evaluated_depsgraph_get()
+    lows = []
+    for o in meshes:
+        ev = o.evaluated_get(graph)
+        m = ev.to_mesh()
+        z = [(ev.matrix_world @ v.co).z for v in m.vertices]
+        ev.to_mesh_clear()
+        if z:
+            lows.append((min(z), o.name))
+    low = min(lows)
+    return 1000 * low[0], low[1]
+
+
+def print_lowest(arm, meshes, band, spec):
+    for item in spec.split(','):
+        clip, _, frame = item.partition(':')
+        mm, name = lowest_vertex(arm, meshes, clip, int(frame or 0))
+        print(f'LOWEST {band} {clip} f{frame or 0}: {mm:+.2f} mm ({name})')
+
+
 def pose_sheets(args, out, assets, cam, lights, look, digest, short, nodes):
     """`--pose clip:frame` renders the posed character per band; `--pose-strip clip` renders STRIP_TILES frames of a clip."""
     strip = bool(args.pose_strip)
@@ -63,6 +86,8 @@ def pose_sheets(args, out, assets, cam, lights, look, digest, short, nodes):
                 o.visible_shadow = False
         clips.author(arm, [o for o in built[band] if o.type == 'MESH'])
         arm.hide_render = True
+        if args.lowest:
+            print_lowest(arm, [o for o in built[band] if o.type == 'MESH'], band, args.lowest)
         if strip:
             frames = [round(i * clips.FRAMES[clip] / (STRIP_TILES - 1)) for i in range(STRIP_TILES)]
             tiles = []
@@ -128,6 +153,7 @@ def main():
         p.add_argument('--skincheck', action='store_true')
         p.add_argument('--pose', default='')  # clip:frame, e.g. sleep:0
         p.add_argument('--pose-strip', default='')  # a clip name: STRIP_TILES frames of it
+        p.add_argument('--lowest', default='sleep:0,lie_down:22,lie_down:33')  # clip:frame list; prints the lowest vertex per band
         p.add_argument('--noshadow', default='eyes,eyelids,brows')  # detail nodes that do not cast in the sheet rig
         p.add_argument('--sun-angle', type=float, default=4.0)  # degrees; the game has one coarse sun shadow
 

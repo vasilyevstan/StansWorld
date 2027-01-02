@@ -60,7 +60,9 @@ environment or starts anything.
 - `npm run assets:verify [-- <target>]` (Blender, `ktx`, scratch folder) is G7: it builds twice and
   compares every hash, then damages copies of the result four ways (a flipped byte in a buffer, a
   missing texture, a stray file, a stray link to a buffer) and requires the checker to reject each.
-  Both run folders are kept when anything is found.
+  Both run folders are kept when anything is found. For a target with `verifiesPoseOracle` it also runs
+  `pose_oracle.py` in Blender on the pack it just built and compares the client evaluator with the depsgraph (E2);
+  that adds about a minute.
 - `npm run assets:rig-baseline -- <target>` (Blender, scratch folder) writes the frozen rig
   contract of a fresh export, formatted like the rest of the repository, so a review can diff it.
   The export must itself be a valid contract (a skin without inverse bind matrices, or a LOD that
