@@ -21,6 +21,11 @@ export interface OracleReport {
   matchWorstMm: number;
   /** Pack vertices whose best coincident oracle vertex still has clearly different weights. */
   unmatchedByLabel: number;
+  /** Pack vertices with more than one oracle vertex within 0.1 mm, decided by the weight tie-break. */
+  tieBroken: number;
+  /** Largest Blender weight mass on joints the pack vertex does not use, and how many vertices lose more than 0.002. */
+  omittedMax: number;
+  omittedCount: number;
   /** Where the largest error is, for diagnosis. */
   worstVertex: string;
   perClip: Record<string, OracleStats>;
@@ -80,7 +85,7 @@ function matchVertices(
   positions: Float32Array,
   oracleWeights?: Weights[],
   pack?: Weights[],
-): { index: number[]; distanceMm: number[]; unlabelled: number } {
+): { index: number[]; distanceMm: number[]; unlabelled: number; tieBroken: number; omittedMax: number; omittedCount: number } {
   const grid = new Map<string, number[]>();
   const key = (x: number, y: number, z: number) =>
     `${Math.floor(x / CELL)},${Math.floor(y / CELL)},${Math.floor(z / CELL)}`;
@@ -93,6 +98,9 @@ function matchVertices(
   const index: number[] = [];
   const distanceMm: number[] = [];
   let unlabelled = 0;
+  let tieBroken = 0;
+  let omittedMax = 0;
+  let omittedCount = 0;
   for (let v = 0; v < positions.length / 3; v++) {
     const [x, y, z] = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
     const [cx, cy, cz] = [Math.floor(x / CELL), Math.floor(y / CELL), Math.floor(z / CELL)];
@@ -105,6 +113,7 @@ function matchVertices(
           }
     const anyD = Math.min(Infinity, ...near.map((n) => n.d));
     const coincident = near.filter((n) => n.d <= anyD + 1e-4);
+    if (coincident.length > 1) tieBroken++;
     let pick = coincident[0];
     if (oracleWeights && pack && coincident.length > 0) {
       let bestGap = Infinity;
@@ -113,11 +122,105 @@ function matchVertices(
         if (gap < bestGap) [pick, bestGap] = [c, gap];
       }
       if (bestGap > WEIGHT_GAP) unlabelled++;
+      let omitted = 0;
+      for (const [name, w] of Object.entries(oracleWeights[pick.o])) if (!(name in pack[v])) omitted += w;
+      omittedMax = Math.max(omittedMax, omitted);
+      if (omitted > 0.002) omittedCount++;
     }
     index.push(pick ? pick.o : -1);
     distanceMm.push(pick ? pick.d * 1000 : Infinity);
   }
-  return { index, distanceMm, unlabelled };
+  return { index, distanceMm, unlabelled, tieBroken, omittedMax, omittedCount };
+}
+
+export interface CompareOptions {
+  tolerance?: number;
+  /**
+   * 'pack' evaluates the pack's own weights (E2b); 'blender' a copy with Blender's float weights on the same four
+   * joints, renormalised (E2a as first ruled); 'blenderFull' every Blender weight, the joints the pack dropped included
+   * (the evaluator is linear in the weights, so the kept and the dropped joints are posed separately and added).
+   */
+  weights?: 'pack' | 'blender' | 'blenderFull';
+  /** Re-quantise the pack's weights to this many bits and renormalise (a bad control for E2b). */
+  requantBits?: number;
+  /** Evaluate this many frames late (a liar for E2a). */
+  timeShiftFrames?: number;
+}
+
+/** The pack twice: its own four joints with Blender's weights, and the joints Blender weights but the pack dropped. */
+function blenderFullPacks(
+  pack: DecodedPack,
+  bound: { name: string; primitive: number; index: number[] }[],
+  oracle: PoseOracle,
+): [DecodedPack, DecodedPack] {
+  const copy = () =>
+    pack.meshes.map((mesh) => ({
+      ...mesh,
+      primitives: mesh.primitives.map((primitive) => ({
+        ...primitive,
+        joints: Uint16Array.from(primitive.joints),
+        weights: Float32Array.from(primitive.weights),
+      })),
+    }));
+  const kept = copy();
+  const dropped = copy();
+  const at = new Map(kept.map((mesh, i) => [mesh.name, i]));
+  for (const { name, primitive, index } of bound) {
+    const mesh = at.get(name)!;
+    const skin = pack.skins[pack.meshes[mesh].skin];
+    const slot = new Map(skin.joints.map((n, i) => [pack.nodes[n].name, i]));
+    const blender = oracle.objects[name].weights!;
+    const a = kept[mesh].primitives[primitive];
+    const b = dropped[mesh].primitives[primitive];
+    const names = skin.joints.map((n) => pack.nodes[n].name);
+    for (let v = 0; v < index.length; v++) {
+      const used = new Set<string>();
+      for (let k = 0; k < 4; k++) {
+        const joint = names[a.joints[v * 4 + k]];
+        if (a.weights[v * 4 + k] > 0) used.add(joint);
+        a.weights[v * 4 + k] = a.weights[v * 4 + k] > 0 ? (blender[index[v]][joint] ?? 0) : 0;
+      }
+      const extra = Object.entries(blender[index[v]]).filter(([joint]) => !used.has(joint));
+      for (let k = 0; k < 4; k++) {
+        const [joint, w] = extra[k] ?? ['', 0];
+        b.joints[v * 4 + k] = slot.get(joint) ?? 0;
+        b.weights[v * 4 + k] = w;
+      }
+    }
+  }
+  return [{ ...pack, meshes: kept }, { ...pack, meshes: dropped }];
+}
+
+/** A copy of the pack whose weights are replaced per matched vertex; the evaluator itself is not touched. */
+function withWeights(
+  pack: DecodedPack,
+  bound: { name: string; primitive: number; index: number[] }[],
+  oracle: PoseOracle,
+  options: CompareOptions,
+): DecodedPack {
+  const meshes = pack.meshes.map((mesh) => ({
+    ...mesh,
+    primitives: mesh.primitives.map((primitive) => ({ ...primitive, weights: Float32Array.from(primitive.weights) })),
+  }));
+  const at = new Map(meshes.map((mesh, i) => [mesh.name, i]));
+  for (const { name, primitive, index } of bound) {
+    const mesh = meshes[at.get(name)!];
+    const { joints, weights } = mesh.primitives[primitive];
+    const names = pack.skins[mesh.skin].joints.map((n) => pack.nodes[n].name);
+    const blender = oracle.objects[name].weights;
+    for (let v = 0; v < index.length; v++) {
+      const next = [0, 0, 0, 0];
+      for (let k = 0; k < 4; k++) {
+        const own = weights[v * 4 + k];
+        if (options.weights === 'blender' && blender) next[k] = blender[index[v]][names[joints[v * 4 + k]]] ?? 0;
+        else if (options.requantBits) next[k] = Math.round(own * (2 ** options.requantBits - 1)) / (2 ** options.requantBits - 1);
+        else next[k] = own;
+      }
+      const sum = next.reduce((a, b) => a + b, 0);
+      if (sum > 0) for (let k = 0; k < 4; k++) weights[v * 4 + k] = next[k] / sum;
+    }
+  }
+  return { ...pack, meshes };
 }
 
 /**
@@ -128,8 +231,9 @@ function matchVertices(
 export function compareToOracle(
   pack: DecodedPack,
   oracle: PoseOracle,
-  tolerance = ORACLE_TOLERANCE_MM,
+  options: CompareOptions = {},
 ): OracleReport {
+  const tolerance = options.tolerance ?? ORACLE_TOLERANCE_MM;
   const findings: string[] = [];
   // A packed pack stores quantised positions with the scale in the inverse bind matrices, so the rest position of a vertex is the bind pose the evaluator computes (joint rest transforms times inverse bind); a wrong bind pose shows up as vertices that match nothing.
   const restPose = evaluatePose(pack, null, 0);
@@ -138,6 +242,9 @@ export function compareToOracle(
   let matchWorst = 0;
   let vertices = 0;
   let unmatchedByLabel = 0;
+  let tieBroken = 0;
+  let omittedMax = 0;
+  let omittedCount = 0;
   for (const [name, object] of Object.entries(oracle.objects)) {
     const at = meshes.get(name);
     if (at === undefined) {
@@ -149,13 +256,16 @@ export function compareToOracle(
       const packLabels = skin
         ? packWeights(primitive.joints, primitive.weights, skin.joints.map((n) => pack.nodes[n].name))
         : undefined;
-      const { index, distanceMm, unlabelled } = matchVertices(
+      const { index, distanceMm, unlabelled, tieBroken: ties, omittedMax: om, omittedCount: oc } = matchVertices(
         object.rest,
         restPose[at].positions[p],
         object.weights,
         packLabels,
       );
       unmatchedByLabel += unlabelled;
+      tieBroken += ties;
+      omittedMax = Math.max(omittedMax, om);
+      omittedCount += oc;
       const worst = Math.max(0, ...distanceMm);
       matchWorst = Math.max(matchWorst, worst);
       vertices += index.length;
@@ -173,6 +283,9 @@ export function compareToOracle(
     }
   }
 
+  const evalPack = options.weights === 'blender' || options.requantBits ? withWeights(pack, bound, oracle, options) : pack;
+  const [keptPack, droppedPack] =
+    options.weights === 'blenderFull' ? blenderFullPacks(pack, bound, oracle) : [evalPack, null];
   const perClip: Record<string, OracleStats> = {};
   const perMesh: Record<string, number> = {};
   let worstVertex = { mm: 0, where: '' };
@@ -181,10 +294,16 @@ export function compareToOracle(
   for (const [clip, frames] of Object.entries(oracle.frames)) {
     const errors: number[] = [];
     for (const frame of frames) {
-      const posed = evaluatePose(pack, clip, frame / 30);
+      const at30 = (frame + (options.timeShiftFrames ?? 0)) / 30;
+      const posed = evaluatePose(keptPack, clip, at30);
+      const extra = droppedPack ? evaluatePose(droppedPack, clip, at30) : null;
       for (const { name, primitive, index } of bound) {
         const mesh = posed[meshes.get(name)!];
-        const positions = mesh.positions[primitive];
+        const positions = Float32Array.from(mesh.positions[primitive]);
+        if (extra) {
+          const more = extra[meshes.get(name)!].positions[primitive];
+          for (let i = 0; i < positions.length; i++) positions[i] += more[i];
+        }
         const expected = oracle.objects[name].clips[clip][String(frame)];
         const rest = oracle.objects[name].rest;
         for (let v = 0; v < index.length; v++) {
@@ -215,5 +334,26 @@ export function compareToOracle(
       `E2: an oracle taken with no action assigned is ${bindPose.p99.toFixed(3)} mm (p99) from the evaluator, it cannot tell a pose from none`,
     );
   }
-  return { vertices, matchWorstMm: matchWorst, unmatchedByLabel, worstVertex: worstVertex.where, perClip, perMesh, overall, bindPose, findings };
+  return { vertices, matchWorstMm: matchWorst, unmatchedByLabel, tieBroken, omittedMax, omittedCount, worstVertex: worstVertex.where, perClip, perMesh, overall, bindPose, findings };
+}
+
+/**
+ * E2b ceilings (GA14): the geometric means, to two significant digits, of the shipped verdict (max 1.198 mm, worst
+ * per-clip p99 0.568 mm) and the same pack with its weights re-quantised to 6 bits (max 3.235 mm, worst per-clip p99 1.557 mm).
+ */
+export const E2B_MAX_MM = 2.0;
+export const E2B_P99_MM = 0.94;
+
+/** Judges a pack-weights report against the E2b ceilings. */
+export function judgeE2b(report: OracleReport): string[] {
+  const findings: string[] = [];
+  if (!(report.overall.max <= E2B_MAX_MM)) {
+    findings.push(`E2b: the pack's skinning is ${report.overall.max.toFixed(3)} mm from Blender (at most ${E2B_MAX_MM})`);
+  }
+  for (const [clip, s] of Object.entries(report.perClip)) {
+    if (!(s.p99 <= E2B_P99_MM)) {
+      findings.push(`E2b: ${clip} p99 is ${s.p99.toFixed(3)} mm from Blender (at most ${E2B_P99_MM})`);
+    }
+  }
+  return findings;
 }

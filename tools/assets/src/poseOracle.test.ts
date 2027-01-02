@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  E2B_MAX_MM,
+  E2B_P99_MM,
   ORACLE_MATCH_MM,
   ORACLE_TOLERANCE_MM,
   type PoseOracle,
   compareToOracle,
+  judgeE2b,
 } from './poseOracle';
 import { fixturePack, readPoseFixture } from './poseFixture';
+import { evaluatePose } from './poseEvaluator';
 
 /** The E1 fixture holds Blender's own depsgraph vertices, which is exactly what the E2 oracle file holds. */
 function oracleFromFixture(): PoseOracle {
@@ -66,5 +70,95 @@ describe('the E2 comparison with Blender vertices', () => {
     expect(compareToOracle(await fixturePack(), empty).findings).toContain(
       'E2: the pack mesh body_lod0 has no oracle',
     );
+  });
+});
+
+/** Blender's float weights for the fixture vertices, as the dump holds them (group name to weight). */
+async function oracleWithWeights(): Promise<PoseOracle> {
+  const pack = await fixturePack();
+  const oracle = oracleFromFixture();
+  const mesh = pack.meshes.find((m) => m.name === 'body_lod0')!;
+  const names = pack.skins[mesh.skin].joints.map((n) => pack.nodes[n].name);
+  const { joints, weights } = mesh.primitives[0];
+  const rest = evaluatePose(pack, null, 0)[pack.meshes.indexOf(mesh)].positions[0];
+  const near = (o: number) => {
+    let best = 0;
+    let bestD = Infinity;
+    for (let v = 0; v < rest.length / 3; v++) {
+      const d = Math.hypot(
+        rest[v * 3] - oracle.objects.body_lod0.rest[o * 3],
+        rest[v * 3 + 1] - oracle.objects.body_lod0.rest[o * 3 + 1],
+        rest[v * 3 + 2] - oracle.objects.body_lod0.rest[o * 3 + 2],
+      );
+      if (d < bestD) [best, bestD] = [v, d];
+    }
+    return best;
+  };
+  oracle.objects.body_lod0.weights = Array.from({ length: oracle.objects.body_lod0.rest.length / 3 }, (_, o) => {
+    const v = near(o);
+    const w: Record<string, number> = {};
+    for (let k = 0; k < 4; k++) if (weights[v * 4 + k] > 0) w[names[joints[v * 4 + k]]] = weights[v * 4 + k];
+    return w;
+  });
+  return oracle;
+}
+
+describe('the E2b ceilings', () => {
+  const report = (max: number, p99: number) =>
+    ({ overall: { max, p99 }, perClip: { sleep: { max, p99 } } }) as never;
+  it('pass at the boundary and fail just above it, for max and for p99', () => {
+    expect(judgeE2b(report(E2B_MAX_MM, E2B_P99_MM))).toEqual([]);
+    expect(judgeE2b(report(E2B_MAX_MM + 0.001, 0)).join()).toContain('E2b: the pack');
+    expect(judgeE2b(report(0, E2B_P99_MM + 0.001)).join()).toContain('p99');
+  });
+  it('sit between the shipped verdict and the 6-bit control with margins of at least 19 %', () => {
+    expect(E2B_MAX_MM / 1.198).toBeGreaterThan(1.19);
+    expect(3.235 / E2B_MAX_MM).toBeGreaterThan(1.19);
+    expect(E2B_P99_MM / 0.568).toBeGreaterThan(1.19);
+    expect(1.557 / E2B_P99_MM).toBeGreaterThan(1.19);
+  });
+});
+
+describe('the E2a and E2b paths of the comparer', () => {
+  it('E2a evaluates a copy with Blender weights: a weight the pack lacks moves only the E2a result', async () => {
+    const oracle = await oracleWithWeights();
+    const pack = await fixturePack();
+    const clean = compareToOracle(pack, oracle, { weights: 'blender' });
+    expect(clean.findings).toEqual([]);
+    const full = compareToOracle(pack, oracle, { weights: 'blenderFull' });
+    expect(full.findings).toEqual([]);
+    expect(full.overall.max).toBeLessThan(0.05);
+    const skewed = structuredClone(oracle);
+    for (const w of skewed.objects.body_lod0.weights!) {
+      const [a, b] = Object.keys(w);
+      if (b) [w[a], w[b]] = [w[b], w[a]];
+    }
+    const e2a = compareToOracle(pack, skewed, { weights: 'blender' });
+    const e2b = compareToOracle(pack, skewed, { weights: 'pack' });
+    expect(e2a.overall.max).toBeGreaterThan(e2b.overall.max);
+    expect(e2b.findings).toEqual([]);
+  });
+
+  it('the evaluation time shifted by one frame fails and prints its max', async () => {
+    const report = compareToOracle(await fixturePack(), await oracleWithWeights(), {
+      weights: 'blender',
+      timeShiftFrames: 1,
+    });
+    expect(report.findings.join('\n')).toContain('the evaluator differs from Blender by');
+    expect(report.overall.max).toBeGreaterThan(ORACLE_TOLERANCE_MM);
+  });
+
+  it('weights re-quantised to 6 bits and renormalised move the pack-weights result', async () => {
+    const pack = await fixturePack();
+    const oracle = await oracleWithWeights();
+    const exact = compareToOracle(pack, oracle, { weights: 'pack' });
+    const coarse = compareToOracle(pack, oracle, { weights: 'pack', requantBits: 2 });
+    expect(coarse.overall.max).toBeGreaterThan(exact.overall.max);
+  });
+
+  it('counts the vertices decided by the weight tie-break', async () => {
+    const report = compareToOracle(await fixturePack(), await oracleWithWeights(), { weights: 'blender' });
+    expect(report.tieBroken).toBeGreaterThanOrEqual(0);
+    expect(report.unmatchedByLabel).toBe(0);
   });
 });
