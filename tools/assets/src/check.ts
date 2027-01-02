@@ -34,16 +34,22 @@ export interface PackChecks {
   density: DensityRule[];
   /**
    * Target-specific gates on the glTF JSON (each lives in its own file under `gates/`). The second
-   * argument is the pack as the loader decoded it; a target whose gates need it must fail when it is missing.
+   * argument is the pack as the loader decoded it and is present only at the `'pack'` stage (the tree
+   * check); a target whose gates need it must fail when it is missing. `optimise` calls the hook once
+   * on the float-weight intermediate with the stage `'intermediate'` and no document: gates calibrated
+   * on the 8-bit pack run only at the `'pack'` stage.
    */
-  extra?: (json: GltfJson, decoded?: Document) => string[];
+  extra?: (json: GltfJson, decoded?: Document, stage?: CheckStage) => string[];
 }
+
+export type CheckStage = 'pack' | 'intermediate';
 
 /** G3, G2, G8 (bindings) and the structural half of G5 on glTF JSON; the same function runs at build time and in CI. */
 export function checkPackStructure(
   json: GltfJson,
   checks: PackChecks,
   decoded?: Document,
+  stage: CheckStage = 'pack',
 ): string[] {
   const counts = measureTriangles(json, checks.composition, checks.bands);
   return [
@@ -51,7 +57,7 @@ export function checkPackStructure(
     ...judgeTriangles(counts, checks.bands),
     ...checkMaterialBindings(json),
     ...checkRigStructure(json, checks.rig),
-    ...(checks.extra?.(json, decoded) ?? []),
+    ...(checks.extra?.(json, decoded, stage) ?? []),
   ];
 }
 

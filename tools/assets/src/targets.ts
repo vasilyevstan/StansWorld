@@ -117,7 +117,7 @@ export const TARGETS: Record<string, Target> = {
         { material: /^cosmo_glass$/, min: { lodH: 300, lod0: 300, lod1: 300, lod2: 300 } },
         { material: /^cosmo_hair$/, min: { lodH: 1400, lod0: 1400, lod1: 1400, lod2: 1400 } },
       ],
-      extra: (json, decoded) => [
+      extra: (json, decoded, stage) => [
         ...checkBodyRegions(json, COSMONAUT_BANDS),
         ...checkSubmissionClasses(json, COSMONAUT_PARTS, COSMONAUT_BANDS, {
           atlas: 'cosmo_atlas',
@@ -126,7 +126,8 @@ export const TARGETS: Record<string, Target> = {
         }),
         ...checkBodyHeight(json, COSMONAUT_PARTS, COSMONAUT_TOTAL_HEIGHT),
         ...checkHairLocks(json),
-        ...checkPoseGates(decoded),
+        // The pose limits were measured on the 8-bit pack: never judged on the float intermediate (L64).
+        ...(stage === 'intermediate' ? [] : checkPoseGates(decoded)),
       ],
     },
   },

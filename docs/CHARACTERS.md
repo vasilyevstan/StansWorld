@@ -286,4 +286,7 @@ p95 at most 6.6 mm, p99 at most 20 mm (bind-pose surface transfer); gate 9 spine
 fraction at least 0.80, head within 20 degrees of +X. E1 (the Blender-derived pose fixture) and E2 (the pack against
 Blender's depsgraph, with Blender's weights at most 0.5 mm, with the pack's 8-bit weights within the E2b ceilings)
 run under `assets:verify` for the cosmonaut (`verifiesPoseFixture`, `verifiesPoseOracle`); CI has no Blender and runs
-only their unit tests. Remapping a joint that no clip moves is not observable until M1c-5.
+only their unit tests. The pose gates (1 to 7 and 9, the lod1 guard included) run only on the decoded optimised pack,
+in the tree check (`assets:check`, and the end of `assets:build`); `optimise` calls the `extra` hook once on the
+float-weight intermediate with the stage `'intermediate'` and no decoded document, where only the M1c-1 gates run.
+Remapping a joint that no clip moves is not observable until M1c-5.
