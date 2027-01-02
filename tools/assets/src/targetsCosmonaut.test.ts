@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { checkParts } from './gates/parts';
 import type { GltfJson } from './gltfJson';
 import { characterJson } from './testing';
@@ -50,6 +50,9 @@ function cosmonautPack(): GltfJson {
 const nodeNamed = (json: GltfJson, name: string) => json.nodes!.find((n) => n.name === name)!;
 const materialsOf = (json: GltfJson) =>
   (json as { materials: { alphaMode?: string; name: string }[] }).materials;
+
+// Every `extra` call on the fixture pack now includes the eye gate (about 5 s), so a test makes a few calls.
+vi.setConfig({ testTimeout: 60_000 });
 
 describe('the cosmonaut target wires its own gates', () => {
   it('is not promoted, so CI never builds a cosmonaut pack (these tests are its only pin)', () => {
@@ -210,6 +213,30 @@ describe('the cosmonaut target wires its own gates', () => {
       expect(gate(9, doc).length).toBeGreaterThan(0);
       expect(gate(9, clipDocument())).toEqual([]);
     });
+
+    it('gate 6: closed lids, the blink and the eye meshes are judged on the decoded pack (L62, L67)', () => {
+      const still = (joints: string[], clip: string) => (doc: Document) =>
+        joints.forEach((joint) =>
+          edit(doc, clip, joint, 'rotation', (v) =>
+            v.forEach((_, i) => (v[i] = i % 4 === 3 ? 1 : 0)),
+          ),
+        );
+      const lids = ['j22_lid_up_l', 'j23_lid_lo_l', 'j24_lid_up_r', 'j25_lid_lo_r'];
+      const sleeping = clipDocument();
+      still(lids, 'sleep')(sleeping);
+      expect(gate(6, sleeping).join('\n')).toContain('gate 6: closed, sleep');
+      const staring = clipDocument();
+      still(lids, 'idle')(staring);
+      expect(gate(6, staring).join('\n')).toContain('gate 6: blink');
+      const blind = clipDocument();
+      blind
+        .getRoot()
+        .listNodes()
+        .find((n) => n.getName() === 'body__eyes_lod0')!
+        .setName('body__eyes_gone');
+      expect(gate(6, blind).join('\n')).toContain('eye mesh');
+      expect(gate(6, clipDocument())).toEqual([]);
+    }, 60_000);
 
     it('gate 2: a sleep loop that does not close', () => {
       const doc = clipDocument();
@@ -376,14 +403,6 @@ describe('the cosmonaut target wires its own gates', () => {
 
       it('gate 2: a lid-only edit of the same size does not fail the join', () => {
         const doc = clipDocument();
-        const idle = doc
-          .getRoot()
-          .listAnimations()
-          .find((a) => a.getName() === 'idle')!;
-        const lid = doc
-          .getRoot()
-          .listNodes()
-          .find((n) => n.getName() === 'j22_lid_up_l')!;
         // Lid vertices sit 0.5 m from their joint in both bands, so a 10 degree turn moves them about 87 mm.
         for (const name of ['body__eyelids_lod0']) {
           const position = doc
@@ -396,30 +415,15 @@ describe('the cosmonaut target wires its own gates', () => {
             Float32Array.from(position.getArray()!, (v, i) => (i % 3 === 1 ? v + 0.5 : v)),
           );
         }
-        const times = idle.listSamplers()[0].getInput()!;
-        const out = new Float32Array(times.getCount() * 4);
-        for (let k = 0; k < times.getCount(); k++) {
-          const half = k === 10 ? (10 * Math.PI) / 360 : 0;
-          out.set([Math.sin(half), 0, 0, Math.cos(half)], k * 4);
-        }
-        const sampler = doc
-          .createAnimationSampler()
-          .setInterpolation('LINEAR')
-          .setInput(times)
-          .setOutput(
-            doc.createAccessor().setType('VEC4').setArray(out).setBuffer(times.getBuffer()),
-          );
-        idle
-          .addSampler(sampler)
-          .addChannel(
-            doc
-              .createAnimationChannel()
-              .setTargetNode(lid)
-              .setTargetPath('rotation')
-              .setSampler(sampler),
-          );
-        // Every gate, so a finding of gate 1 that stops the motion gates cannot pass this test vacuously.
-        expect(extra(cosmonautPack(), doc)).toEqual([]);
+        // The idle key after the blink (frame 72) turns the lid 10 degrees instead of resting.
+        edit(doc, 'idle', 'j22_lid_up_l', 'rotation', (v) => {
+          const half = (10 * Math.PI) / 360;
+          v.set([Math.sin(half), 0, 0, Math.cos(half)], 3 * 4);
+        });
+        // Every gate but the eye gate (the moved lids are no longer in front of the eyes), so a finding of
+        // gate 1 that stops the motion gates cannot pass this test vacuously.
+        expect(extra(cosmonautPack(), doc).filter((f) => !f.startsWith('gate 6:'))).toEqual([]);
+        expect(gate(6, doc).length).toBeGreaterThan(0);
       });
     });
   });

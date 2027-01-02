@@ -33,10 +33,10 @@ export function poseGateDocument(): Document {
     ['j05_head', 'j03_spine2', [0, 0.3, 0]],
     ['j07_upper_arm_l', 'j03_spine2', [0.2, 0, 0]],
     ['j11_upper_arm_r', 'j03_spine2', [-0.2, 0, 0]],
-    ['j22_lid_up_l', 'j05_head', [0.03, 0.05, 0.1]],
-    ['j23_lid_lo_l', 'j05_head', [0.03, 0.03, 0.1]],
-    ['j24_lid_up_r', 'j05_head', [-0.03, 0.05, 0.1]],
-    ['j25_lid_lo_r', 'j05_head', [-0.03, 0.03, 0.1]],
+    ['j22_lid_up_l', 'j05_head', [0.03, 0.04, 0.1]],
+    ['j23_lid_lo_l', 'j05_head', [0.03, 0.04, 0.1]],
+    ['j24_lid_up_r', 'j05_head', [-0.03, 0.04, 0.1]],
+    ['j25_lid_lo_r', 'j05_head', [-0.03, 0.04, 0.1]],
   ];
   const nodes = new Map<string, Node>();
   const bind = new Map<string, [number, number, number]>();
@@ -90,7 +90,12 @@ export function poseGateDocument(): Document {
       weights: [1, 0],
     });
   }
-  const addMesh = (name: string, vertices: Vertex[], alphaMode: 'OPAQUE' | 'BLEND') => {
+  const addMesh = (
+    name: string,
+    vertices: Vertex[],
+    alphaMode: 'OPAQUE' | 'BLEND',
+    twoSided = false,
+  ) => {
     const position = new Float32Array(vertices.length * 3);
     const jointIds = new Uint16Array(vertices.length * 4);
     const weights = new Float32Array(vertices.length * 4);
@@ -99,8 +104,11 @@ export function poseGateDocument(): Document {
       position.set(vertex.at, v * 3);
       jointIds.set([slot(vertex.joints[0]), slot(vertex.joints[1]), 0, 0], v * 4);
       weights.set([vertex.weights[0], vertex.weights[1], 0, 0], v * 4);
-      if (v >= 2 && ![v - 2, v - 1, v].some((i) => vertices[i].loose))
+      if (v >= 2 && ![v - 2, v - 1, v].some((i) => vertices[i].loose)) {
         indices.push(v - 2, v - 1, v);
+        // The eye rasteriser culls back faces: a strip alternates its winding, so the eye and lids are two-sided.
+        if (twoSided) indices.push(v - 2, v, v - 1);
+      }
     });
     const material = doc.createMaterial(`${name}_material`).setAlphaMode(alphaMode);
     const primitive = doc
@@ -134,7 +142,6 @@ export function poseGateDocument(): Document {
   // Hidden inside the plate like the real patches sit inside the head: a lid vertex far from every triangle would make the transfer's nearest search crawl.
   const hidden: Vertex[] = [];
   for (const joint of ['j22_lid_up_l', 'j23_lid_lo_l', 'j24_lid_up_r', 'j25_lid_lo_r']) {
-    const [x, y, z] = bind.get(joint)!;
     for (const d of [0, 0.01, 0.02]) {
       const at = (to: [number, number, number]): Vertex => ({
         at: to,
@@ -142,11 +149,6 @@ export function poseGateDocument(): Document {
         weights: [1, 0],
         loose: true,
       });
-      lids.push(
-        at([x + d, y, z + d * d]),
-        at([x + d, y + 0.01, z + d * d]),
-        at([x + d, y - 0.01, z + d * d]),
-      );
       hidden.push(
         at([0.11 + d, 0.82, 0.001]),
         at([0.11 + d, 0.83, 0.001]),
@@ -154,9 +156,52 @@ export function poseGateDocument(): Document {
       );
     }
   }
+  // The lod0 eye: a 12 mm quad on the head at each pivot, and the lids: curved sheets 14 mm in front of it that
+  // turn about the eye centre (about x) and reach 68 to 150 degrees above (upper) or below (lower) its axis.
+  const separator = (joint: string): Vertex[] =>
+    [0, 1].map(() => ({
+      at: [0, 0, 0],
+      joints: [joint, 'j00_root'],
+      weights: [1, 0],
+      loose: true,
+    }));
+  const eyes: Vertex[] = [];
+  for (const [joint, head] of [
+    ['j22_lid_up_l', 'j05_head'],
+    ['j24_lid_up_r', 'j05_head'],
+  ]) {
+    const [cx, cy, cz] = bind.get(joint)!;
+    for (const [dx, dy] of [
+      [-0.006, -0.006],
+      [0.006, -0.006],
+      [-0.006, 0.006],
+      [0.006, 0.006],
+    ])
+      eyes.push({ at: [cx + dx, cy + dy, cz], joints: [head, 'j00_root'], weights: [1, 0] });
+    eyes.push(...separator(head));
+  }
+  for (const [joint, sign] of [
+    ['j22_lid_up_l', 1],
+    ['j23_lid_lo_l', -1],
+    ['j24_lid_up_r', 1],
+    ['j25_lid_lo_r', -1],
+  ] as const) {
+    const [cx, cy, cz] = bind.get(joint)!;
+    for (let k = 0; k <= 10; k++) {
+      const elevation = ((60 + (60 * k) / 10) * Math.PI) / 180;
+      for (const dx of [-0.028, 0.028])
+        lids.push({
+          at: [cx + dx, cy + sign * 0.017 * Math.sin(elevation), cz + 0.017 * Math.cos(elevation)],
+          joints: [joint, 'j00_root'],
+          weights: [1, 0],
+        });
+    }
+    lids.push(...separator(joint));
+  }
   for (const band of ['lod0', 'lod1', 'lod2'])
     addMesh(`plate_${band}`, band === 'lod1' ? [...plate, ...hidden] : plate, 'OPAQUE');
-  addMesh('body__eyelids_lod0', lids, 'OPAQUE');
+  addMesh('body__eyes_lod0', eyes, 'OPAQUE', true);
+  addMesh('body__eyelids_lod0', lids, 'OPAQUE', true);
 
   // Height of the pelvis that puts the lowest vertex of the rolled body on the floor.
   const floorHeight = (roll: number): number => {
@@ -177,11 +222,16 @@ export function poseGateDocument(): Document {
     for (let f = 0; f <= frames; f += step) keyFrames.push(f);
     const times = Float32Array.from(keyFrames, (f) => f / 30);
     const animation = doc.createAnimation(name);
-    const track = (node: string, path: 'rotation' | 'translation', output: number[][]) => {
+    const track = (
+      node: string,
+      path: 'rotation' | 'translation',
+      output: number[][],
+      at: Float32Array<ArrayBuffer> = times,
+    ) => {
       const sampler = doc
         .createAnimationSampler()
         .setInterpolation('LINEAR')
-        .setInput(accessor('SCALAR', times))
+        .setInput(accessor('SCALAR', at))
         .setOutput(
           accessor(path === 'rotation' ? 'VEC4' : 'VEC3', Float32Array.from(output.flat())),
         );
@@ -224,6 +274,39 @@ export function poseGateDocument(): Document {
       'rotation',
       keyFrames.map((f) => aboutX(breath(f))),
     );
+    // Lids: open when awake apart from one blink, closing in lie_down, shut asleep, opening in get_up.
+    const closing: [frame: number, alpha: number][] =
+      name === 'idle'
+        ? [
+            [0, 0],
+            [64, 0],
+            [68, 0.9],
+            [72, 0],
+            [frames, 0],
+          ]
+        : name === 'sleep'
+          ? [
+              [0, 1],
+              [frames, 1],
+            ]
+          : Array.from({ length: frames / 5 + 1 }, (_, k): [number, number] => [
+              k * 5,
+              // The lids hold still for the first ten frames of the opening end, as the real lid keys do (lid_angles).
+              Math.max(0, ((name === 'lie_down' ? k * 5 : frames - k * 5) - 10) / 35),
+            ]);
+    const lidTimes = Float32Array.from(closing, ([f]) => f / 30);
+    for (const [joint, sign] of [
+      ['j22_lid_up_l', 1],
+      ['j23_lid_lo_l', -1],
+      ['j24_lid_up_r', 1],
+      ['j25_lid_lo_r', -1],
+    ] as const)
+      track(
+        joint,
+        'rotation',
+        closing.map(([, alpha]) => aboutX((sign * 61 * alpha * Math.PI) / 180)),
+        lidTimes,
+      );
   }
   return doc;
 }
