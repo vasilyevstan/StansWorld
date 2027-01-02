@@ -7,6 +7,8 @@ import {
   type PoseOracle,
   compareToOracle,
   judgeE2b,
+  judgeOracle,
+  oracleLiars,
 } from './poseOracle';
 import { fixturePack, readPoseFixture } from './poseFixture';
 import { evaluatePose } from './poseEvaluator';
@@ -166,5 +168,43 @@ describe('the E2a and E2b paths of the comparer', () => {
     });
     expect(report.tieBroken).toBeGreaterThanOrEqual(0);
     expect(report.unmatchedByLabel).toBe(0);
+  });
+});
+
+describe('the E2 verdict that assets:verify prints and fails on (GA14)', () => {
+  it('passes the real Blender vertices of the fixture', async () => {
+    expect(judgeOracle(await fixturePack(), await oracleWithWeights())).toEqual([]);
+  });
+
+  it('fails an evaluator that is 1 mm off in one vertex, and names E2a', async () => {
+    const oracle = await oracleWithWeights();
+    oracle.objects.body_lod0.clips.linear['6'][4] += 0.001;
+    expect(judgeOracle(await fixturePack(), oracle).join('\n')).toContain('E2a');
+  });
+
+  it('fails a pack whose weights are far from Blender, and names E2b', async () => {
+    const oracle = await oracleWithWeights();
+    for (const w of oracle.objects.body_lod0.weights!) {
+      const [a, b] = Object.keys(w);
+      if (b) [w[a], w[b]] = [w[b], w[a]];
+    }
+    expect(judgeOracle(await fixturePack(), oracle).join('\n')).toMatch(/E2a|E2b/);
+  });
+
+  it('says so when a liar does not separate: the bind pose, the late frame and the 6-bit weights each get a finding', async () => {
+    const still = await oracleWithWeights();
+    const findings = oracleLiars(await fixturePack(), still);
+    // The fixture's weights are coarse enough that 6 bits change nothing, so that control cannot separate here.
+    expect(findings.join('\n')).toContain('6 bits');
+    expect(findings.join('\n')).not.toContain('bind pose');
+    expect(findings.join('\n')).not.toContain('one frame');
+    const flat = structuredClone(still);
+    const object = flat.objects.body_lod0;
+    for (const [clip, frames] of Object.entries(flat.frames)) {
+      flat.frames[clip] = [frames[0]];
+      object.rest = object.clips[clip][String(frames[0])];
+    }
+    const none = oracleLiars(await fixturePack(), flat);
+    expect(none.join('\n')).toContain('bind pose');
   });
 });

@@ -424,3 +424,47 @@ export function judgeE2b(report: OracleReport): string[] {
   }
   return findings;
 }
+
+const NO_SEPARATION = 'cannot tell a pose from none';
+
+/**
+ * The E2 verdict (GA14): E2a, the evaluator against Blender with Blender's own weights on every joint (max and p99 at
+ * most ORACLE_TOLERANCE_MM), and E2b, the pack's 8-bit weights against the E2b ceilings.
+ */
+export function judgeOracle(pack: DecodedPack, oracle: PoseOracle): string[] {
+  const a = compareToOracle(pack, oracle, { weights: 'blenderFull' });
+  const findings = a.findings
+    .filter((finding) => !finding.includes(NO_SEPARATION))
+    .map((finding) => finding.replace(/^E2:/, 'E2a:'));
+  if (!(a.overall.p99 <= ORACLE_TOLERANCE_MM)) {
+    findings.push(
+      `E2a: the evaluator's p99 is ${a.overall.p99.toFixed(3)} mm from Blender (at most ${ORACLE_TOLERANCE_MM})`,
+    );
+  }
+  findings.push(...judgeE2b(compareToOracle(pack, oracle, { weights: 'pack' })));
+  return findings;
+}
+
+/** Liars through the same calls: each must be rejected, or the verdict above cannot tell what it claims to. */
+export function oracleLiars(pack: DecodedPack, oracle: PoseOracle): string[] {
+  const findings: string[] = [];
+  const a = compareToOracle(pack, oracle, { weights: 'blenderFull' });
+  if (a.findings.some((finding) => finding.includes(NO_SEPARATION))) {
+    findings.push(
+      'E2a: the bind pose liar is not rejected; the oracle cannot tell a pose from none',
+    );
+  }
+  const late = compareToOracle(pack, oracle, { weights: 'blenderFull', timeShiftFrames: 1 });
+  if (!(late.overall.max > ORACLE_TOLERANCE_MM)) {
+    findings.push(
+      `E2a: an evaluation one frame late is ${late.overall.max.toFixed(3)} mm from Blender, within ${ORACLE_TOLERANCE_MM}; E2a cannot tell a shift in time`,
+    );
+  }
+  const coarse = compareToOracle(pack, oracle, { weights: 'pack', requantBits: 6 });
+  if (judgeE2b(coarse).length === 0) {
+    findings.push(
+      'E2b: weights re-quantised to 6 bits pass the ceilings; E2b cannot separate them',
+    );
+  }
+  return findings;
+}

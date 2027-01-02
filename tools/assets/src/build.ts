@@ -14,6 +14,7 @@ import { optimise } from './optimise';
 import { checkPipelineFidelity } from './gates/poseFidelity';
 import { repoRoot, runtimeAssetsDir } from './paths';
 import { verifyPoseFixture } from './poseFixtureVerify';
+import { verifyPoseOracle } from './poseOracleVerify';
 import { assembleTree, promoteTree } from './release';
 import { type BuildEnvironment, preflight } from './scratch';
 import { type Target, checksForTarget, loadChecks } from './targets';
@@ -148,6 +149,11 @@ export async function verifyTarget(
   const second = await buildTarget(target, environment, { promote: false, keep: true });
   const findings = [...first.findings, ...second.findings];
   if (target.verifiesPoseFixture) findings.push(...(await verifyPoseFixture(environment)));
+  if (target.verifiesPoseOracle && first.findings.length === 0) {
+    findings.push(
+      ...(await verifyPoseOracle(environment, path.join(first.tree, `${target.pack}.gltf`))),
+    );
+  }
   try {
     if (first.manifest && second.manifest) {
       findings.push(...compareBuilds(first.manifest, second.manifest));

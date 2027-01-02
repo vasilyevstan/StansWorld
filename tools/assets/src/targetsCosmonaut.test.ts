@@ -140,6 +140,8 @@ describe('the cosmonaut target wires its own gates', () => {
   // Only assets:verify re-derives the E1 fixture and CI never runs it, so this flag is its one guard.
   it('asks assets:verify to re-derive the E1 pose fixture', () => {
     expect(TARGETS.cosmonaut.verifiesPoseFixture).toBe(true);
+    expect(TARGETS.cosmonaut.verifiesPoseOracle).toBe(true);
+    expect(TARGETS.fixture.verifiesPoseOracle).toBeUndefined();
     expect(TARGETS.cosmonaut.checksClipFidelity).toBe(true);
     expect(TARGETS.fixture.verifiesPoseFixture).toBeUndefined();
   });

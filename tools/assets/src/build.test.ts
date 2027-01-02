@@ -21,6 +21,7 @@ import type { RgbaImage } from './maps';
 import { type MapSlot, MaterialsError } from './materials';
 import { snapshot } from './packTesting';
 import { verifyPoseFixture } from './poseFixtureVerify';
+import { verifyPoseOracle } from './poseOracleVerify';
 import { testContract } from './rigTesting';
 import { type BuildEnvironment, PreflightError } from './scratch';
 import { MAPS, exportedDocument, png, stage } from './stageTesting';
@@ -80,6 +81,8 @@ vi.mock('./verify', async (importOriginal) => {
 
 // The fixture re-derivation runs Blender on its own script; only the wiring is tested here.
 vi.mock('./poseFixtureVerify', () => ({ verifyPoseFixture: vi.fn(async () => []) }));
+// The same for the E2 oracle: Blender runs its own script on the pack the verify build just made.
+vi.mock('./poseOracleVerify', () => ({ verifyPoseOracle: vi.fn(async () => []) }));
 
 // Gate 5 is the real function, wrapped so that a test can see its arguments and make it report.
 vi.mock('./gates/poseFidelity', async (importOriginal) => {
@@ -160,6 +163,7 @@ beforeEach(async () => {
   vi.mocked(encodeKtx2).mockClear();
   vi.mocked(undetectedMutations).mockClear();
   vi.mocked(verifyPoseFixture).mockClear();
+  vi.mocked(verifyPoseOracle).mockClear();
   vi.mocked(checkPipelineFidelity).mockClear();
 });
 
@@ -459,6 +463,19 @@ describe('verifyTarget', () => {
 
     expect(verifyPoseFixture).toHaveBeenCalledTimes(1);
     expect(findings).toEqual(['the pose fixture is stale']);
+  });
+
+  it('runs the E2 oracle on the first build for a target that asks for it, and fails on a finding', async () => {
+    expect(await verifyTarget(target, environment())).toEqual([]);
+    expect(verifyPoseOracle).not.toHaveBeenCalled();
+
+    vi.mocked(verifyPoseOracle).mockResolvedValueOnce(['E2a: the evaluator differs from Blender']);
+    const findings = await verifyTarget({ ...target, verifiesPoseOracle: true }, environment());
+
+    expect(verifyPoseOracle).toHaveBeenCalledTimes(1);
+    const [, packFile] = vi.mocked(verifyPoseOracle).mock.calls[0];
+    expect(packFile).toMatch(/tree[\\/]characters[\\/]fixture\.gltf$/);
+    expect(findings).toEqual(['E2a: the evaluator differs from Blender']);
   });
 
   it('reports two builds of the same sources that differ, and keeps both run folders', async () => {
