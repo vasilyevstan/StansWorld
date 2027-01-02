@@ -110,7 +110,7 @@ def lash_ribbon(shape, centre, side, level, brows, brow_label):
     shape.add(verts, faces, 'hair', f'lid_up_{side}', uvs=uvs, label=brow_label, size=(isl['w'], isl['h']))
 
 
-LOD1_COLS = (-18.0, 2.2, 20.0)  # mm from the eye centre, outward positive; the middle column follows the slanted crease between two lod1 skin facets
+LOD1_COLS = (-27.5, 2.2, 20.0)  # mm from the eye centre, outward positive; the painted iris reaches -26.6 inward on the right eye's stretched lod1 UVs; the middle column follows the slanted crease between two lod1 skin facets
 LOD1_CREASE = (2.4, 0.105)  # the crease column sits at dx = 2.4 + 0.105 * h (the meridian edge of the lod1 head grid)
 LOD1_SEAM = (-0.5, -0.5, 3.0)  # mm, per column: the height where the two halves meet at the closed key (higher outboard, where the skin falls away and a hidden sheet must start higher)
 LOD1_ROWS = {'up': (None, 9.0, 20.0), 'lo': (-20.0, -9.0, None)}

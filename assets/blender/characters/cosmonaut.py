@@ -1712,6 +1712,98 @@ def measure_height(objects):
     return high - low, high_all - min(low, low_all)
 
 
+LID_JOINTS = {'l': ('j22_lid_up_l', 'j23_lid_lo_l'), 'r': ('j24_lid_up_r', 'j25_lid_lo_r')}
+
+
+def lid1_gate_report(assets, arm, objects):
+    """Gate 6b: painted-eye pixels visible in the front view of the posed lod1 head, closed against open. Every control
+    goes through the same measuring call (`count`) and changes only the pose, the patch faces or the patch weights."""
+    from lib import lid_gate as lg
+    from lib import png
+    obj = next(o for o in objects['lod1'] if o.name.startswith('body_'))
+    exported = png.read_png(assets.paths['atlas']['baseColor'])
+    size = exported.shape[0]
+    colours = [atlas.rgb(atlas.CLASSES[k][0]) for k in ('iris', 'pupil', 'eye_hi')]
+    groups = {g.index: g.name for g in obj.vertex_groups}
+    lid_names = {j for pair in LID_JOINTS.values() for j in pair}
+    weights = [{groups[g.group]: g.weight for g in v.groups} for v in obj.data.vertices]
+    patch_faces = {p.index for p in obj.data.polygons if all(lid_names & set(weights[i]) for i in p.vertices)}
+    heads = rigspec.joint_positions()
+
+    def pose(up, lo):
+        for pb in arm.pose.bones:
+            pb.matrix_basis = mathutils.Matrix.Identity(4)
+        bpy.context.view_layer.update()
+        for side, (ju, jl) in LID_JOINTS.items():
+            for name, deg in ((ju, up), (jl, -lo)):
+                head = mathutils.Vector(heads[name][0])
+                rot = mathutils.Matrix.Translation(head) @ mathutils.Matrix.Rotation(math.radians(deg), 4, 'X') @ mathutils.Matrix.Translation(-head)
+                arm.pose.bones[name].matrix = rot @ arm.pose.bones[name].matrix
+        bpy.context.view_layer.update()
+
+    def count(up, lo, drop=False):
+        pose(up, lo)
+        ev = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        mesh = ev.to_mesh()
+        mesh.calc_loop_triangles()
+        pts = np.array([tuple(obj.matrix_world @ v.co) for v in mesh.vertices])
+        uv = np.array([tuple(d.uv) for d in mesh.uv_layers[0].data])
+        tris, uvs = [], []
+        for t in mesh.loop_triangles:
+            if drop and t.polygon_index in patch_faces:
+                continue
+            tris.append(pts[list(t.vertices)])
+            uvs.append(np.stack([uv[i] * size * np.array([1.0, -1.0]) + np.array([0.0, size]) for i in t.loops]))
+        ev.to_mesh_clear()
+        tris, uvs = np.array(tris), np.array(uvs)
+        return sum(lg.visible_eye_pixels(exported, tris, uvs, colours, s) for s in ('l', 'r'))
+
+    def regroup(fn):
+        patch_verts = {i for p in obj.data.polygons if p.index in patch_faces for i in p.vertices}
+        saved = {i: weights[i] for i in patch_verts}
+        for i, w in saved.items():
+            for g in obj.vertex_groups:
+                g.remove([i])
+            for name, value in fn(w).items():
+                obj.vertex_groups[name].add([i], value, 'REPLACE')
+        return saved
+
+    def restore(saved):
+        for i, w in saved.items():
+            for g in obj.vertex_groups:
+                g.remove([i])
+            for name, value in w.items():
+                obj.vertex_groups[name].add([i], value, 'REPLACE')
+
+    closed = lids_mod.PATH_KEYS[-1]
+    opened = count(0, 0)
+    assert opened >= lg.OPEN_MIN, f'GATE_6B open count {opened} under {lg.OPEN_MIN}: the painted eye is not visible at lod1 open'
+    rows = {'shipped closed': count(*closed), 'patches removed': count(*closed, drop=True),
+            'upper only': count(closed[0], 0), 'lid keys (60,63)': count(60.0, 63.0), 'lid keys (75,70)': count(75.0, 70.0)}
+
+    up_to = {'j23_lid_lo_l': 'j22_lid_up_l', 'j25_lid_lo_r': 'j24_lid_up_r'}
+    saved = regroup(lambda w: {up_to.get(j, j): v for j, v in w.items()})
+    rows['lower weighted to upper'] = count(*closed)
+    restore(saved)
+    saved = regroup(lambda w: {'j05_head': 1.0})
+    rows['weights left on j05'] = count(*closed)
+    restore(saved)
+    print(f'GATE_6B raw {opened} {rows}', flush=True)
+    again = count(*closed)
+    assert again == rows['shipped closed'], f'GATE_6B control restore changed the shipped count: {again} vs {rows["shipped closed"]}; rows {rows}'
+    pose(0, 0)
+
+    print(f'GATE_6B open {opened} px (min {lg.OPEN_MIN}); patch faces {len(patch_faces)}')
+    shipped = rows['shipped closed'] / opened
+    assert shipped <= lg.LIMIT, f'GATE_6B closed {rows["shipped closed"]} px = {shipped:.1%} of open, limit {lg.LIMIT:.0%}'
+    for name, n in rows.items():
+        frac = n / opened
+        side = 'under' if frac <= lg.LIMIT else 'over'
+        print(f'GATE_6B {name}: {n} px = {frac:.1%} of open ({side} the {lg.LIMIT:.0%} limit; margin {frac / lg.LIMIT - 1:+.0%})')
+    for name in ('patches removed', 'upper only', 'lower weighted to upper', 'weights left on j05'):
+        assert rows[name] / opened > lg.LIMIT * 1.19, f'GATE_6B control "{name}" does not fail the limit with a 19 % margin: {rows[name]} px'
+
+
 def main():
     from lib import cli, export, scene
     args = cli.parse_args(lambda parser: parser.add_argument('--out', required=True))
@@ -1735,6 +1827,7 @@ def main():
     decal_report()
     card_report(assets)
     face_gate_report(assets)
+    lid1_gate_report(assets, arm, objects)
     hair_gate_report()
     lock_report()
     bare, total = measure_height(objects['lodH'])
