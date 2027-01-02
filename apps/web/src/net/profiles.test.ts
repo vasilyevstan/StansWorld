@@ -11,6 +11,23 @@ const want = (from: number, count: number, revision = 1): Wanted[] =>
   Array.from({ length: count }, (_, i) => ({ id: from + i, revision }));
 
 describe('ProfileCache', () => {
+  it('lists every cached profile (all), the newest revision of each id', () => {
+    const cache = new ProfileCache();
+    expect(cache.all()).toEqual([]);
+    cache.store(profile(5, 1));
+    cache.store(profile(2, 3));
+    cache.store(profile(2, 1));
+    expect(
+      cache
+        .all()
+        .map((p) => [p.id, p.revision])
+        .sort((a, b) => a[0] - b[0]),
+    ).toEqual([
+      [2, 3],
+      [5, 1],
+    ]);
+  });
+
   it('keeps the newest revision of an id', () => {
     const cache = new ProfileCache();
     cache.store(profile(1, 3));

@@ -20,6 +20,10 @@ export class ProfileCache {
     return this.byId.get(id);
   }
 
+  all(): Profile[] {
+    return [...this.byId.values()];
+  }
+
   // True when the cache holds this revision or a newer one.
   has(id: number, revision: number): boolean {
     const held = this.byId.get(id);

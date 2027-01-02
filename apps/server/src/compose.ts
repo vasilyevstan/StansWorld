@@ -11,7 +11,8 @@ import { Room } from './room';
 import { openStore, type Store } from './store';
 
 export interface ComposeOptions {
-  config: Pick<ServerConfig, 'inactiveTtlMs' | 'maxAwake' | 'allowedOrigins'>;
+  config: Pick<ServerConfig, 'inactiveTtlMs' | 'maxAwake' | 'allowedOrigins'> &
+    Partial<Pick<ServerConfig, 'idleSleepMs' | 'graceMs'>>;
   clock: Clock;
   dbPath: string;
   catalog?: Catalog;
@@ -50,7 +51,12 @@ export function compose(options: ComposeOptions): Composed {
     world,
     capsule: world.capsule,
     ttlMs: config.inactiveTtlMs,
-    config: { maxAwake: config.maxAwake },
+    config: {
+      maxAwake: config.maxAwake,
+      // Only what was given: an undefined would override the room's default.
+      ...(config.idleSleepMs === undefined ? {} : { idleSleepMs: config.idleSleepMs }),
+      ...(config.graceMs === undefined ? {} : { graceMs: config.graceMs }),
+    },
     limiters,
     log,
   });
