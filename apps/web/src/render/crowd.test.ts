@@ -222,6 +222,13 @@ describe('the awake bodies are the wanted ones', () => {
     expect(p.markers).toEqual([]);
   });
 
+  it('does not count a remote that is not wanted into a marker through its sleeper record', () => {
+    const p = plan([sleeper(7, 105, 100)], [], { remotes: [remote(7, 104, 100)], ...OWN });
+    expect(p.awake).toEqual([]);
+    expect(p.drawn).toEqual([]);
+    expect(p.markers).toEqual([]);
+  });
+
   it('puts the awake bodies in the order they are wanted', () => {
     const p = plan([], [5, 3, 9], {
       remotes: [remote(9, 1, 1), remote(3, 2, 2), remote(5, 3, 3), remote(4, 4, 4)],
@@ -326,6 +333,8 @@ describe('the frame the character layer receives', () => {
       [3, true],
     ]);
     expect(bodies[0]).toMatchObject({ x: 100, z: 100, heading: 64 });
+    expect(bodies[1]).toMatchObject({ x: 103, z: 100 });
+    expect(bodies[2]).toMatchObject({ x: 104, z: 104 });
     expect(frame.groundAt(0, 0)).toBe(2);
   });
 
