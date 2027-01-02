@@ -1,7 +1,7 @@
-// The file name sorts after world.spec.ts on purpose. One server and one database serve every spec,
-// a spawn comes from the character id, and world.spec.ts looks at what lies around its spawns;
-// the characters made here would move those ids and put its players among the sleepers and props
-// of earlier tests (seen on CI run 53259555196: three world tests failed).
+// This file runs in its own project, on its own server and data directory (playwright.config.ts):
+// one server and one database for every spec would give a spawn, which comes from the character
+// id, to the players of world.spec.ts that depends on how many characters this file made first
+// (CI run 53259555196: three world tests failed with the characters made here in front of them).
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -142,6 +142,8 @@ async function joinWorld(browser: Browser, name: string) {
   const page = await context.newPage();
   const console_: string[] = [];
   page.on('console', (m) => {
+    // The browser's own performance notes about a pixel read are not the runtime's warnings.
+    if (/GL Driver Message .*GPU stall due to ReadPixels/.test(m.text())) return;
     if (m.type() === 'warning' || m.type() === 'error') console_.push(`${m.type()}: ${m.text()}`);
   });
   page.on('pageerror', (e) => console_.push(`pageerror: ${e.message}`));
@@ -195,14 +197,17 @@ async function withPlayer<T>(
   } finally {
     const leave = p.page.getByRole('button', { name: 'Back to title' });
     if (await leave.isVisible().catch(() => false)) await leave.click().catch(() => undefined);
-    await removeCharacter(p.context, name);
+    await removeCharacter(p.context, name, new URL(p.page.url()).origin);
     await p.context.close();
   }
 }
 
-// The server outlives the file: a character left asleep (or awake in its grace) would be seen
-// by, or crowd out, the tests of the next file. Waits until it sleeps, then deletes it.
-async function removeCharacter(context: BrowserContext, name: string): Promise<void> {
+// Waits until the character sleeps on the server, so its awake slot is free, then deletes it.
+async function removeCharacter(
+  context: BrowserContext,
+  name: string,
+  origin: string,
+): Promise<void> {
   const mine = async () => {
     const res = await context.request.get('/api/me');
     const body = (await res.json()) as {
@@ -218,7 +223,7 @@ async function removeCharacter(context: BrowserContext, name: string): Promise<v
     .toBe('asleep');
   const c = await mine();
   const res = await context.request.delete(`/api/characters/${c!.id}`, {
-    headers: { origin: 'http://127.0.0.1:5401' },
+    headers: { origin },
   });
   expect(res.status(), `deleting ${name}`).toBe(204);
 }
