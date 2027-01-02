@@ -281,8 +281,13 @@ control that fails it): gate 1 track structure; gate 2 seams at most 1.0 mm and 
 to lie_down 45 mm, sleep to get_up 20 mm; gate 3 torso surface peak to peak, idle p95 in [6.3, 24] mm, sleep p95 at
 least 2.7 mm, sleep/idle at most 0.66, breath period ratio at least 1.8; gate 4 lowest visible and opaque vertex in
 [-2, +3] mm at every key of the lying clips and the pelvis within 20 mm of its origin in all four; gate 5 the
-optimised clips against the export; gate 6 eye visibility and the lod1 lid guard; gate 7 lod1 p95 at most 7.6 mm, lod2
-p95 at most 6.6 mm, p99 at most 20 mm (bind-pose surface transfer); gate 9 spine within 20 degrees of horizontal, arm
+optimised clips against the export; gate 6 eye visibility (`gates/poseEyes.ts`, `poseEyeGate.ts`: the lod0 eye rasterised
+in five head-relative views, each lid pose against the open reference: closed at most 8.9 % in sleep, at the end of
+lie_down and at the start of get_up; one idle blink of 3 to 15 frames reaching at most 30 %; lie_down and get_up
+monotone within 2 points; at least 5,000 open reference pixels per view, none skipped) and the lod1 lid guard (four lid
+joints, 36 = 4 x 9 lid-weighted lod1 vertices, no lid weight elsewhere); gate 7 lod1 p95 at most 7.6 mm, lod2
+p95 at most 6.6 mm, p99 at most 20 mm (bind-pose surface transfer; lod1 is judged without its lid-weighted vertices, the
+all-vertices figure is printed beside it); gate 9 spine within 20 degrees of horizontal, arm
 fraction at least 0.80, head within 20 degrees of +X. E1 (the Blender-derived pose fixture) and E2 (the pack against
 Blender's depsgraph, with Blender's weights at most 0.5 mm, with the pack's 8-bit weights within the E2b ceilings)
 run under `assets:verify` for the cosmonaut (`verifiesPoseFixture`, `verifiesPoseOracle`); CI has no Blender and runs
