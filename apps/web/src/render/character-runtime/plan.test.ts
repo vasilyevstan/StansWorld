@@ -127,6 +127,12 @@ describe('planPack: the tint-mask reference', () => {
     return pack;
   };
 
+  it('refuses a reference in a document with no textures array', () => {
+    const pack = withExtension({ tintMaskTexture: { index: 0 } });
+    delete pack.textures;
+    expect(codeOf(() => planPack(pack))).toBe('missing-tint-mask');
+  });
+
   it('accepts a valid reference at either end of the texture list', () => {
     expect(
       codeOf(() => planPack(withExtension({ tintMaskTexture: { index: 0 } }))),

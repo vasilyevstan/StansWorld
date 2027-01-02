@@ -33,6 +33,18 @@ describe('textureBytes', () => {
     expect(() => textureBytes('BC7', 4, 0, 1)).toThrow(CharacterRuntimeError);
   });
 
+  it('refuses a texture with no mip levels instead of counting it as zero bytes', () => {
+    const ledger = new TextureLedger();
+    let caught: unknown;
+    try {
+      ledger.acquire('z', { format: 'BC7', width: 16, height: 16, levels: 0 });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CharacterRuntimeError);
+    expect((caught as CharacterRuntimeError).code).toBe('unknown-format');
+  });
+
   it('uses the published block sizes for one 4x4 block', () => {
     const block = (format: string) => textureBytes(format, 4, 4, 1);
     expect([block('BC3'), block('ETC2_RGBA'), block('ETC1')]).toEqual([16, 16, 8]);

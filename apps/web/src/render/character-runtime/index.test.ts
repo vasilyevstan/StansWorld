@@ -246,6 +246,56 @@ describe('CharacterRuntime.dispose', () => {
     ]);
   });
 
+  it('a dispose landing between a finished job and the spawn continuation settles the spawn as disposed and frees what it took', async () => {
+    const { parent, runtime } = make();
+    let done: Promise<void> | undefined;
+    let held = 0;
+    const asset = {
+      url: 'a',
+      mergedGeometries: 0,
+      get holders() {
+        return held;
+      },
+      set holders(value: number) {
+        held = value;
+        // Queued inside the job's last synchronous stretch: it runs after the job has returned
+        // and before the spawn continues.
+        if (value === 1 && !done)
+          queueMicrotask(() => {
+            done = runtime.dispose();
+          });
+      },
+      dispose: () => {
+        mocks.log.push('asset a');
+      },
+    };
+    const spawned = code(runtime.spawn('a', {} as never));
+    await tick();
+    mocks.loads[0].finish(asset);
+    await tick();
+    expect(done, 'the dispose ran in the window').toBeDefined();
+    await done;
+    expect(await spawned).toBe('disposed');
+    expect(closedState(runtime, parent)).toEqual(EMPTY);
+    expect(mocks.log.filter((e) => e === 'asset a')).toHaveLength(1);
+    expect(mocks.log.indexOf('asset a')).toBeLessThan(mocks.log.indexOf('pool'));
+  });
+
+  it('a spawn after dispose() is refused without waiting for a load still in flight', async () => {
+    const { runtime } = make();
+    const first = code(runtime.spawn('a', {} as never));
+    await tick();
+    const done = runtime.dispose();
+    const second = await Promise.race([
+      code(runtime.spawn('b', {} as never)),
+      tick().then(() => 'still waiting'),
+    ]);
+    expect(second).toBe('disposed');
+    mocks.loads[0].finish(pack('a'));
+    await done;
+    expect(await first).toBe('disposed');
+  });
+
   it('does nothing in update() once closed', async () => {
     const { runtime } = make();
     await runtime.dispose();

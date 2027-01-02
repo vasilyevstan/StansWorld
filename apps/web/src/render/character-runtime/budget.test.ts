@@ -66,6 +66,6 @@ describe('checkBudget', () => {
   it('has the limits the brief names', () => {
     expect(BUDGET_LIMITS.entryBytes).toBe(450 * KB);
     expect(BUDGET_LIMITS.totalBytes).toBe(2048 * KB);
-    expect(BUDGET_LIMITS.runtimeBytes).toBeGreaterThan(0);
+    expect(BUDGET_LIMITS.runtimeBytes).toBe(78 * KB);
   });
 });
