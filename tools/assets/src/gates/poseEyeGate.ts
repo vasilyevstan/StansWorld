@@ -8,7 +8,7 @@ import { clipFrames } from './poseMeasure';
  */
 export const EYE_LIMITS = {
   /** C1: sleep, the last lie_down frame and the first get_up frame. */
-  closed: 0.079,
+  closed: 0.089,
   /** C2: a frame below this shows lid movement (frames that equal the reference read exactly 1). */
   blinkBelow: 0.99,
   blinkMin: 3,

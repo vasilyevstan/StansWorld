@@ -93,11 +93,7 @@ describe('viewBasis', () => {
   it('is right handed: right x up = dir', () => {
     const b = viewBasis([0, 1, 0], [0, 0, 1], 30, 20);
     const [r, u] = [b.right, b.up];
-    const cross = [
-      r[1] * u[2] - r[2] * u[1],
-      r[2] * u[0] - r[0] * u[2],
-      r[0] * u[1] - r[1] * u[0],
-    ];
+    const cross = [r[1] * u[2] - r[2] * u[1], r[2] * u[0] - r[0] * u[2], r[0] * u[1] - r[1] * u[0]];
     cross.forEach((v, i) => expect(v).toBeCloseTo(b.dir[i], 9));
   });
 });
@@ -116,6 +112,32 @@ describe('withPivotShift', () => {
   it('leaves the rest pose where it was, so only the turning changes', () => {
     const before = evaluatePose(pack, null, 0);
     const after = evaluatePose(shifted, null, 0);
+    before.forEach((mesh, m) =>
+      mesh.positions.forEach((p, i) =>
+        p.forEach((v, k) => expect(after[m].positions[i][k]).toBeCloseTo(v, 5)),
+      ),
+    );
+  });
+
+  it('keeps the rest pose on a pack whose mesh units are not metres (meshopt quantisation)', () => {
+    const quantised: typeof pack = {
+      ...pack,
+      meshes: pack.meshes.map((mesh) => ({
+        ...mesh,
+        primitives: mesh.primitives.map((prim) => ({
+          ...prim,
+          positions: prim.positions.map((v) => v * 1.6),
+        })),
+      })),
+      skins: pack.skins.map((skin) => {
+        const inverseBind = Float64Array.from(skin.inverseBind);
+        for (let j = 0; j < inverseBind.length; j += 16)
+          for (let c = 0; c < 12; c++) inverseBind[j + c] /= 1.6;
+        return { ...skin, inverseBind };
+      }),
+    };
+    const before = evaluatePose(quantised, null, 0);
+    const after = evaluatePose(withPivotShift(quantised, [0, 0.01, 0]), null, 0);
     before.forEach((mesh, m) =>
       mesh.positions.forEach((p, i) =>
         p.forEach((v, k) => expect(after[m].positions[i][k]).toBeCloseTo(v, 5)),

@@ -90,11 +90,7 @@ export function rasterise(
   const depth = new Float32Array(size * size).fill(Number.NEGATIVE_INFINITY);
   const scale = 1000 / pixelMm;
   const project = (p: Vec): Vec => {
-    const d: Vec = [
-      p[0] - camera.centre[0],
-      p[1] - camera.centre[1],
-      p[2] - camera.centre[2],
-    ];
+    const d: Vec = [p[0] - camera.centre[0], p[1] - camera.centre[1], p[2] - camera.centre[2]];
     return [
       dot(d, camera.right) * scale + size / 2,
       dot(d, camera.up) * scale + size / 2,
@@ -210,7 +206,11 @@ export class EyeProbe {
           const v = (k: number): Vec => [pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]];
           let tag = TAG_OTHER;
           if (eye) {
-            const x = (primitive.positions[ia * 3] + primitive.positions[ib * 3] + primitive.positions[ic * 3]) / 3;
+            const x =
+              (primitive.positions[ia * 3] +
+                primitive.positions[ib * 3] +
+                primitive.positions[ic * 3]) /
+              3;
             tag = x > 0 ? TAG_EYE_L : TAG_EYE_R;
           }
           const tri = { a: v(ia), b: v(ib), c: v(ic), tag };
@@ -328,8 +328,32 @@ export function withPivotShift(pack: DecodedPack, delta: Vec): DecodedPack {
     const inverseBind = Float64Array.from(skin.inverseBind);
     skin.joints.forEach((joint, j) => {
       if (!lids.has(joint)) return;
-      const shift = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -delta[0], -delta[1], -delta[2], 1]);
-      const next = multiply(inverseBind.subarray(j * 16, j * 16 + 16) as Mat4, shift, new Float64Array(16));
+      // The mesh space of a meshopt-quantised pack is scaled: the IBM's linear part carries the unit.
+      const o = j * 16;
+      const unit = Math.hypot(inverseBind[o], inverseBind[o + 1], inverseBind[o + 2]) || 1;
+      const shift = new Float64Array([
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -delta[0] / unit,
+        -delta[1] / unit,
+        -delta[2] / unit,
+        1,
+      ]);
+      const next = multiply(
+        inverseBind.subarray(j * 16, j * 16 + 16) as Mat4,
+        shift,
+        new Float64Array(16),
+      );
       inverseBind.set(next, j * 16);
     });
     return { ...skin, inverseBind };
