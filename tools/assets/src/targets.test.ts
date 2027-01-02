@@ -55,11 +55,15 @@ describe('findTarget', () => {
   });
 
   it.each([undefined, ''])('asks for a target when given %j', (name) => {
-    expect(() => findTarget(name)).toThrow(/^a target is required; targets: fixture, cosmonaut$/);
+    expect(() => findTarget(name)).toThrow(
+      /^a target is required; targets: fixture, runtime, runtime_b, cosmonaut$/,
+    );
   });
 
   it('names the target it does not know and lists the ones it does', () => {
-    expect(() => findTarget('nope')).toThrow('unknown target "nope"; targets: fixture, cosmonaut');
+    expect(() => findTarget('nope')).toThrow(
+      'unknown target "nope"; targets: fixture, runtime, runtime_b, cosmonaut',
+    );
   });
 
   it.each(inherited)('does not mistake the inherited name %s for a target', (name) => {

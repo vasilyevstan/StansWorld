@@ -1,4 +1,5 @@
 import { defineConfig, loadEnv } from 'vite';
+import { basisDecoders } from './vite-plugin-decoders';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '../..', '');
@@ -6,6 +7,7 @@ export default defineConfig(({ mode }) => {
   const serverHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const target = `http://${serverHost}:${env.PORT || 3400}`;
   return {
+    plugins: [basisDecoders()],
     server: {
       host,
       port: Number(env.WEB_PORT || 5400),
@@ -26,7 +28,8 @@ export default defineConfig(({ mode }) => {
       },
       proxy: { '/api': target, '/ws': { target, ws: true } },
     },
-    build: { outDir: '../../dist/web', emptyOutDir: true },
+    // The scene's chunk (Three.js) is large by nature and loads after the title; the entry stays small.
+    build: { outDir: '../../dist/web', emptyOutDir: true, chunkSizeWarningLimit: 700 },
     // `vite preview` serves the production build for the e2e check; same proxy as the dev server.
     preview: {
       host,

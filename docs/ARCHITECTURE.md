@@ -44,6 +44,31 @@ can stay on loopback. `HOST=0.0.0.0` opens both to the LAN.
   temporary SQLite file, not fakes.
 - **Local first.** Nothing here deploys anywhere. Hosting is a later decision.
 
+## Client character runtime (`apps/web/src/render/character-runtime`)
+
+Loaded as its own chunk by `scene.loadCharacterRuntime()` at the first pack, so the title and the
+scene cost none of it. It loads a pack (glTF with Meshopt geometry and KTX2 textures, decoders from
+`decoders/basis/`, copied by `vite-plugin-decoders.ts`), checks it against a plan (`plan.ts`: bands,
+one skin per band, material classes, the `STANSWORLD_tint_mask` material extension), and makes
+skinned instances that play clips. One instance is one draw call per material class
+(`merge.ts`, merged geometry cached by asset, band and part selection). Textures are fetched once per
+URL however many packs use them; the ledger (`ledger.ts`) counts their GPU bytes per format and the
+tier verdict (`tier.ts`) stops the scene with an alert when the total is over the cap. Skinned meshes
+are not frustum-culled by default, because Three.js takes their bounds from the first pose drawn.
+The test hooks (`hooks.ts`, `window.__stansworld.characters`) exist in development builds only.
+
+Lifecycle guarantees: a spawn owns its pack holder until the instance exists, then the instance
+does, and the holder goes back exactly once. `dispose()` (runtime, instance, asset, texture lease
+and pool) is idempotent from its first instruction, so a listener that disposes again gets the same
+promise, and total: every step and item runs, and the first error is rethrown as the same object.
+A throwing or re-entering `childadded`/`childremoved` or texture `dispose` listener cannot leave a
+holder, texture hold, ghost mesh or invisible band behind (`setBand` always finishes, then rethrows).
+Two hand-offs are left unguarded on purpose: `hooks.ts` `disposeAll` and the error of the teardown
+after a failed build in the instance constructor. Unsupported: a listener on an instance's own root
+that calls `setBand` on that same instance during its swap (both bands stay drawn).
+Nothing is attached to an instance after its `dispose()` was called. Every `dispose()` (runtime,
+instance, asset, lease, pool) is idempotent and total.
+
 ## Server modules (`apps/server/src`)
 
 | Module               | Role                                                                                                                                                                                                                                                      |
