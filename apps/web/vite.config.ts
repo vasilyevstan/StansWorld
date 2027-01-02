@@ -26,7 +26,8 @@ export default defineConfig(({ mode }) => {
       },
       proxy: { '/api': target, '/ws': { target, ws: true } },
     },
-    build: { outDir: '../../dist/web', emptyOutDir: true },
+    // The scene's chunk (Three.js) is large by nature and loads after the title; the entry stays small.
+    build: { outDir: '../../dist/web', emptyOutDir: true, chunkSizeWarningLimit: 700 },
     // `vite preview` serves the production build for the e2e check; same proxy as the dev server.
     preview: {
       host,

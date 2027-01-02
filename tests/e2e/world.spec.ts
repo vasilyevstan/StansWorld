@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { decodeServerFrame, encodeServerFrame } from '@stansworld/protocol';
-import { createTestWorld, isWalkable, loadWorld } from '@stansworld/world';
+import { createTestWorld, groundY, isWalkable, loadWorld } from '@stansworld/world';
 import type { Snapshot } from '../../apps/web/src/debug/snapshot';
 import { HEADING_TOLERANCE_STEPS, headingGapSteps, pickWalk, type Walk } from './pose';
 
@@ -602,6 +602,391 @@ test('Back to title leads to Title from Full, Disconnected and Outdated', async 
     await b.context.close();
     await c.context.close();
     await d.context.close();
+  }
+});
+
+// The scene (M2b-1c). Every check reads what the renderer has: the drawing buffer (pixelAt), the
+// uploaded instance matrices (bodies), the renderer's own counters, and the plate elements in the DOM.
+type Rgba = [number, number, number, number];
+type Counters3 = {
+  drawCalls: number;
+  triangles: number;
+  chunksDrawn: number;
+  characters: number;
+  sleepers: number;
+  ownLying: boolean;
+  platesShown: number;
+  framesRendered: number;
+  drawCallsTotal: number;
+  camera: { yaw: number; pitch: number; distance: number; x: number; y: number; z: number };
+};
+type Body = { mesh: string; x: number; y: number; z: number; upY: number };
+type RenderWin = {
+  __stansworld: {
+    render: {
+      counters(): Counters3 | undefined;
+      setCameraYaw(rad: number): void;
+      project(x: number, y: number, z: number): { x: number; y: number; front: boolean };
+      pixelAt(x: number, y: number): Rgba | null;
+      bodies(): Body[];
+    };
+  };
+};
+const counters3 = (page: Page) =>
+  page.evaluate(() => (window as unknown as RenderWin).__stansworld.render.counters());
+const bodies = (page: Page) =>
+  page.evaluate(() => (window as unknown as RenderWin).__stansworld.render.bodies());
+const pixelAt = (page: Page, x: number, y: number) =>
+  page.evaluate(
+    ([px, py]) => (window as unknown as RenderWin).__stansworld.render.pixelAt(px, py),
+    [x, y],
+  );
+const project = (page: Page, x: number, y: number, z: number) =>
+  page.evaluate(
+    ([px, py, pz]) => (window as unknown as RenderWin).__stansworld.render.project(px, py, pz),
+    [x, y, z],
+  );
+const setYaw = (page: Page, rad: number) =>
+  page.evaluate((r) => (window as unknown as RenderWin).__stansworld.render.setCameraYaw(r), rad);
+const colourGap = (a: Rgba, b: Rgba) =>
+  Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+const SKY: Rgba = [0x9c, 0xc9, 0xe8, 255];
+const ground = (x: number, z: number) => groundY(world, x, z);
+
+// Turns the camera to face `at` (the controls have no aim-at, a test only needs the yaw).
+async function faceTowards(page: Page, at: { x: number; z: number }) {
+  const me = await own(page);
+  await setYaw(page, Math.atan2(at.x - me.x, at.z - me.z));
+}
+
+// Holds `key` (with Shift) until the own position satisfies `done`, then lets go.
+async function holdUntil(
+  page: Page,
+  key: string,
+  done: (p: { x: number; z: number }) => boolean,
+  what: string,
+  run = true,
+) {
+  if (run) await page.keyboard.down('ShiftLeft');
+  await page.keyboard.down(key);
+  try {
+    await expect
+      .poll(
+        async () =>
+          done(await own(page))
+            ? 'arrived'
+            : `not yet: ${JSON.stringify(await own(page))} (${what})`,
+        {
+          timeout: 50_000,
+        },
+      )
+      .toBe('arrived');
+  } finally {
+    await page.keyboard.up(key);
+    if (run) await page.keyboard.up('ShiftLeft');
+  }
+}
+
+test('the scene draws: sky above, terrain below, the own body where the server has it, no GL errors', async ({
+  browser,
+}) => {
+  const { context, page } = await newPlayer(browser, 'Vera');
+  const errors: string[] = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error' || (/three|webgl/i.test(m.text()) && m.type() !== 'warning')) {
+      errors.push(m.text());
+    }
+  });
+  page.on('pageerror', (e) => errors.push(String(e)));
+  try {
+    await expect(page.locator('#scene')).toBeHidden();
+    await enter(page, 'Vera');
+    await expect(page.locator('#scene')).toBeVisible();
+    await expect(page.locator('body')).toHaveAttribute('data-scene', 'on');
+    await expect
+      .poll(async () => {
+        const c = await counters3(page);
+        const standing = (await bodies(page)).filter((b) => b.mesh === 'standing');
+        return c && c.drawCalls > 0 && c.triangles > 0 && standing.length === 1
+          ? 'drawn'
+          : `counters ${JSON.stringify(c)}, standing bodies ${standing.length}`;
+      }, POLL)
+      .toBe('drawn');
+
+    const { height, width } = page.viewportSize()!;
+    const top = await pixelAt(page, width / 2, 3);
+    const bottom = await pixelAt(page, width / 2, height - 5);
+    expect(top).not.toBeNull();
+    expect(colourGap(top!, SKY)).toBeLessThan(4);
+    expect(bottom).not.toBeNull();
+    // the terrain is green: more green than red or blue, and not the sky
+    expect(bottom![1]).toBeGreaterThan(bottom![0]);
+    expect(bottom![1]).toBeGreaterThan(bottom![2]);
+    expect(colourGap(bottom!, SKY)).toBeGreaterThan(60);
+
+    // The body the renderer uploaded is the own body, standing, on the ground the server walks on.
+    const me = await own(page);
+    const uploaded = (await bodies(page)).filter((b) => b.mesh === 'standing');
+    expect(uploaded).toHaveLength(1);
+    expect(Math.hypot(uploaded[0].x - me.x, uploaded[0].z - me.z)).toBeLessThan(TOLERANCE_M);
+    expect(uploaded[0].upY).toBeGreaterThan(0.99);
+    expect(Math.abs(uploaded[0].y - (ground(me.x, me.z) + 0.6))).toBeLessThan(0.02);
+    const c = (await counters3(page))!;
+    expect(c.camera.y).toBeGreaterThan(ground(c.camera.x, c.camera.z) + 0.3 - 1e-3);
+    expect(errors).toEqual([]);
+    await leave(page);
+  } finally {
+    await context.close();
+  }
+});
+
+test('another player is drawn as a body with a nameplate above it, at the projected point', async ({
+  browser,
+}) => {
+  const a = await newPlayer(browser, 'Lena');
+  const b = await newPlayer(browser, 'Otto');
+  try {
+    await enter(a.page, 'Lena');
+    await enter(b.page, 'Otto');
+    await expect
+      .poll(async () => (await remotes(a.page)).map((r) => r.name), POLL)
+      .toEqual(['Otto']);
+    const otto = () => remotes(a.page).then((r) => r[0]);
+    // Face him, and wait until he is on screen in front of the camera.
+    await expect
+      .poll(async () => {
+        const o = await otto();
+        await faceTowards(a.page, o);
+        const at = await project(a.page, o.x, ground(o.x, o.z) + 0.6, o.z);
+        const { width, height } = a.page.viewportSize()!;
+        return at.front && at.x > 0 && at.x < width && at.y > 0 && at.y < height
+          ? 'visible'
+          : `projected at ${JSON.stringify(at)}`;
+      }, POLL)
+      .toBe('visible');
+    const o = await otto();
+
+    // the plate: one for him, reading his name, its anchor (bottom centre) at the projected point
+    const plate = a.page.locator(`[data-plate=awake][data-id="${o.id}"]`);
+    await expect(plate).toBeVisible();
+    await expect(plate).toHaveText('Otto');
+    await expect
+      .poll(async () => {
+        const box = await plate.boundingBox();
+        const at = await project(a.page, o.x, ground(o.x, o.z) + 1.55, o.z);
+        if (!box) return 'no box';
+        const dx = box.x + box.width / 2 - at.x;
+        const dy = box.y + box.height - at.y;
+        return Math.hypot(dx, dy) < 2
+          ? 'anchored'
+          : `plate is off by (${dx.toFixed(1)}, ${dy.toFixed(1)}) px`;
+      }, POLL)
+      .toBe('anchored');
+
+    // the body: the drawing buffer at his projected centre is neither sky nor terrain
+    const centre = await project(a.page, o.x, ground(o.x, o.z) + 0.6, o.z);
+    const px = (await pixelAt(a.page, centre.x, centre.y))!;
+    const { width, height } = a.page.viewportSize()!;
+    const bottom = (await pixelAt(a.page, width / 2, height - 5))!;
+    expect(colourGap(px, SKY)).toBeGreaterThan(60);
+    expect(colourGap(px, bottom)).toBeGreaterThan(40);
+    const drawn = (await bodies(a.page)).filter((x) => x.mesh === 'standing');
+    expect(drawn.some((d) => Math.hypot(d.x - o.x, d.z - o.z) < TOLERANCE_M)).toBe(true);
+    await leave(a.page);
+    await leave(b.page);
+  } finally {
+    await a.context.close();
+    await b.context.close();
+  }
+});
+
+test('a sleeper lies on the ground with a SLEEPING plate, and the sleeper sees themselves lying', async ({
+  browser,
+}) => {
+  const a = await newPlayer(browser, 'Ines');
+  const b = await newPlayer(browser, 'Juno');
+  try {
+    await enter(b.page, 'Juno');
+    await enter(a.page, 'Ines', { idle: true });
+    const where = await own(a.page);
+    await untilState(a.page, 'asleep');
+
+    // Ines, asleep: her own body is the lying one, and the counters say so
+    await expect
+      .poll(async () => {
+        // Sleepers of earlier tests lie on the ground too: pick the body at her spot.
+        const lying = (await bodies(a.page)).filter(
+          (x) => x.mesh === 'lying' && Math.hypot(x.x - where.x, x.z - where.z) < TOLERANCE_M,
+        );
+        const c = await counters3(a.page);
+        return lying.length === 1 && c?.ownLying && Math.abs(lying[0].upY) < 0.01
+          ? 'lying'
+          : `lying ${JSON.stringify(lying)}, counters ownLying ${c?.ownLying}`;
+      }, POLL)
+      .toBe('lying');
+
+    // Juno sees her lying, at the ground, with the plate
+    const sleeper = () => sleepers(b.page).then((s) => s.find((x) => x.name === 'Ines'));
+    await expect.poll(async () => (await sleeper()) !== undefined, POLL).toBe(true);
+    const s = (await sleeper())!;
+    expect(distance(s, where)).toBeLessThan(RESUME_TOLERANCE_M);
+    await expect
+      .poll(async () => {
+        await faceTowards(b.page, s);
+        const lying = (await bodies(b.page)).filter(
+          (x) => x.mesh === 'lying' && Math.hypot(x.x - s.x, x.z - s.z) < TOLERANCE_M,
+        );
+        if (lying.length !== 1) return `lying bodies: ${JSON.stringify(lying)}`;
+        const l = lying[0];
+        if (Math.abs(l.upY) > 0.01) return `not lying flat: upY ${l.upY}`;
+        if (Math.abs(l.y - (ground(s.x, s.z) + 0.3)) > 0.02) return `lying at y ${l.y}`;
+        return Math.hypot(l.x - s.x, l.z - s.z) < TOLERANCE_M ? 'lying' : `lying at ${l.x},${l.z}`;
+      }, POLL)
+      .toBe('lying');
+    const plate = b.page.locator(`[data-plate=sleeper][data-id="${s.id}"]`);
+    await expect(plate).toBeVisible();
+    await expect(plate).toHaveText('Ines\nSLEEPING · zzz');
+    await expect
+      .poll(async () => (await bodies(b.page)).filter((x) => x.mesh === 'standing').length, POLL)
+      .toBe(1);
+
+    await leave(a.page);
+    await leave(b.page);
+  } finally {
+    await a.context.close();
+    await b.context.close();
+  }
+});
+
+test('the scene is right-handed for the player: +x is screen-right, D raises x, and the camera turns W', async ({
+  browser,
+}) => {
+  const { context, page } = await newPlayer(browser, 'Hana');
+  try {
+    await enter(page, 'Hana');
+    const start = await own(page);
+    // a point 30 m ahead of the camera at yaw 0, on the ground
+    const ahead = { x: start.x, z: start.z + 30 };
+    const screenX = async () => (await project(page, ahead.x, ground(ahead.x, ahead.z), ahead.z)).x;
+    await expect
+      .poll(async () => (await counters3(page))?.framesRendered ?? 0, POLL)
+      .toBeGreaterThan(2);
+    const before = await screenX();
+    // Two readings of the renderer's projection at yaw 0: the point 10 m to +x of the one ahead
+    // is to the right of it on the screen.
+    const rightOf = await project(page, ahead.x + 10, ground(ahead.x + 10, ahead.z), ahead.z);
+    expect(rightOf.x).toBeGreaterThan(before + 5);
+
+    // the key that moves along x at yaw 0 and is walkable (chosen from the world)
+    const east =
+      isWalkable(world, start.x + 3, start.z) && isWalkable(world, start.x + 1.5, start.z);
+    const key = east ? 'KeyD' : 'KeyA';
+    const sign = east ? 1 : -1;
+    await page.keyboard.down(key);
+    await expect.poll(async () => ((await own(page)).x - start.x) * sign, POLL).toBeGreaterThan(2);
+    await page.keyboard.up(key);
+    const moved = await own(page);
+    expect(Math.sign(moved.x - start.x)).toBe(sign);
+    await expect
+      .poll(async () => {
+        const after = await screenX();
+        // moving to the player's right (+x) moves a fixed point left on the screen
+        return (after - before) * sign < -3 ? 'moved' : `screen x went from ${before} to ${after}`;
+      }, POLL)
+      .toBe('moved');
+
+    // camera turned a quarter turn: W now goes along +x (or -x for the other quarter)
+    await setYaw(page, (sign * Math.PI) / 2);
+    await expect
+      .poll(async () => (await counters3(page))!.camera.yaw, POLL)
+      .toBeCloseTo((sign * Math.PI) / 2, 5);
+    const here = await own(page);
+    const room = isWalkable(world, here.x + sign * 3, here.z);
+    await page.keyboard.down('KeyW');
+    await expect
+      .poll(async () => ((await own(page)).x - here.x) * sign, POLL)
+      .toBeGreaterThan(room ? 2 : 0.3);
+    await page.keyboard.up('KeyW');
+    await leave(page);
+  } finally {
+    await context.close();
+  }
+});
+
+test('the camera stays above the ground at the shore and pulls in at the wall', async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const { context, page } = await newPlayer(browser, 'Wade');
+  try {
+    await enter(page, 'Wade');
+    const lowest = async () => {
+      const c = (await counters3(page))!;
+      return c.camera.y - ground(c.camera.x, c.camera.z);
+    };
+    // Out of the capsule's way, east towards the wall, with the camera behind on the east side
+    // (yaw -90°: W goes -x, S goes +x): the camera reaches the wall first.
+    await setYaw(page, -Math.PI / 2);
+    await expect
+      .poll(async () => (await counters3(page))!.camera.yaw, POLL)
+      .toBeCloseTo(-Math.PI / 2, 5);
+    await holdUntil(page, 'KeyS', (p) => p.x > 185, 'towards the wall', true);
+    await holdUntil(page, 'KeyS', (p) => p.x > 197, 'to the wall', false);
+    await expect
+      .poll(async () => {
+        const c = (await counters3(page))!;
+        const me = await own(page);
+        // Short of the wall the camera stops 0.25 m in front of its face; within 1.25 m of it the
+        // camera keeps the 1 m minimum, which can be inside the wall.
+        const limit = Math.max(200, me.x + 1) + 0.02;
+        if (c.camera.distance >= 4)
+          return `camera still ${c.camera.distance.toFixed(2)} m from the target`;
+        if (c.camera.x > limit)
+          return `camera at x ${c.camera.x.toFixed(2)} is beyond ${limit.toFixed(2)} (wall at 200, player at ${me.x.toFixed(2)})`;
+        return 'pulled in';
+      }, POLL)
+      .toBe('pulled in');
+    expect(await lowest()).toBeGreaterThan(0.3 - 1e-3);
+
+    // Back west, then north to the water: the camera trails behind, over the ramp into the lake.
+    await setYaw(page, 0);
+    await expect.poll(async () => (await counters3(page))!.camera.yaw, POLL).toBeCloseTo(0, 5);
+    await holdUntil(page, 'KeyA', (p) => p.x < 120, 'west of the wall');
+    await holdUntil(page, 'KeyW', (p) => p.z > 484, 'to the shore');
+    let least = Infinity;
+    for (let i = 0; i < 20; i++) least = Math.min(least, await lowest());
+    expect(least).toBeGreaterThan(0.3 - 1e-3);
+    await leave(page);
+  } finally {
+    await context.close();
+  }
+});
+
+test('Back to title hides the canvas and the scene stops drawing', async ({ browser }) => {
+  const { context, page } = await newPlayer(browser, 'Rita');
+  try {
+    await enter(page, 'Rita');
+    await expect
+      .poll(async () => (await counters3(page))?.drawCallsTotal ?? 0, POLL)
+      .toBeGreaterThan(0);
+    await leave(page);
+    await expect(page.locator('#scene')).toBeHidden();
+    await expect(page.locator('body')).toHaveAttribute('data-scene', 'off');
+    await expect(page.locator('#plates')).toBeHidden();
+    const frames = async () => (await counters3(page))!.drawCallsTotal;
+    const stopped = await frames();
+    // ten display frames go by and nothing is drawn
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          let n = 0;
+          const tick = () => (++n < 10 ? requestAnimationFrame(tick) : done());
+          requestAnimationFrame(tick);
+        }),
+    );
+    expect(await frames()).toBe(stopped);
+  } finally {
+    await context.close();
   }
 });
 
