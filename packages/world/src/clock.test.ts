@@ -711,6 +711,7 @@ describe('the sun: declination, hour angle, elevation, azimuth', () => {
     const days = [
       0.5,
       123.25,
+      0.123456,
       1e9 + 0.5,
       1e12 + 0.123456,
       4e15 + 0.5,
