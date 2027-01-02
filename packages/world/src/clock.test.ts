@@ -134,6 +134,66 @@ describe('the golden table', () => {
       };
       expect(goldenFailures(wrong, epoch).length).toBeGreaterThan(10);
     });
+
+    // One tamper per compared field (read from goldenFailures): each alone, in one row only.
+    const otherSeason = (s: string) => (s === 'winter' ? 'spring' : 'winter');
+    const tampers: [string, (r: GoldenTable['rows'][number]) => GoldenTable['rows'][number]][] = [
+      ['year', (r) => ({ ...r, year: r.year + 1 })],
+      ['dayOfYear', (r) => ({ ...r, dayOfYear: r.dayOfYear + 1 })],
+      ['season', (r) => ({ ...r, season: otherSeason(r.season) as typeof r.season })],
+      ['dayOfSeason', (r) => ({ ...r, dayOfSeason: r.dayOfSeason + 1 })],
+      ['secondOfDay', (r) => ({ ...r, secondOfDay: r.secondOfDay + 2 * GOLDEN_TIME_TOLERANCE })],
+      [
+        'blend.from',
+        (r) => ({
+          ...r,
+          blend: { ...r.blend, from: otherSeason(r.blend.from) as typeof r.season },
+        }),
+      ],
+      [
+        'blend.to',
+        (r) => ({ ...r, blend: { ...r.blend, to: otherSeason(r.blend.to) as typeof r.season } }),
+      ],
+      [
+        'blend.t',
+        (r) => ({ ...r, blend: { ...r.blend, t: r.blend.t + 2 * GOLDEN_TIME_TOLERANCE } }),
+      ],
+      [
+        'declinationDeg',
+        (r) => ({ ...r, declinationDeg: r.declinationDeg + 2 * GOLDEN_ANGLE_TOLERANCE_DEG }),
+      ],
+      [
+        'elevationDeg',
+        (r) => ({ ...r, elevationDeg: r.elevationDeg + 2 * GOLDEN_ANGLE_TOLERANCE_DEG }),
+      ],
+      [
+        'azimuthDeg',
+        (r) => ({ ...r, azimuthDeg: (r.azimuthDeg + 2 * GOLDEN_ANGLE_TOLERANCE_DEG) % 360 }),
+      ],
+      [
+        'daylightHours',
+        (r) => ({ ...r, daylightHours: r.daylightHours + 2 * GOLDEN_TIME_TOLERANCE }),
+      ],
+    ];
+
+    it('compares every field: one tamper row per field, 12 fields', () => {
+      const compared = readFileSync(new URL('./clock.golden.ts', import.meta.url), 'utf8').match(
+        /check\(\s*'[A-Za-z.]+'/g,
+      );
+      expect(tampers.length).toBe(compared?.length);
+      expect(tampers.length).toBe(12);
+    });
+
+    it.each(tampers)('a tampered %s fails that field in that row only', (field, tamper) => {
+      const index = 7;
+      const wrong: GoldenTable = {
+        ...table,
+        rows: table.rows.map((r, i) => (i === index ? tamper(r) : r)),
+      };
+      const failures = goldenFailures(wrong, epoch);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toContain(`${table.rows[index].name}: ${field} `);
+    });
   });
 });
 
@@ -256,7 +316,147 @@ describe('worldTime: indexing', () => {
     }
     expect(() => worldTime(NaN, epoch)).toThrow(/bad_argument: nowMs/);
     expect(() => worldTime(epoch, NaN)).toThrow(/bad_argument: epochMs/);
-    expect(() => worldTime(1e308, -1e308)).toThrow(/bad_argument: worldSeconds/);
+    expect(() => worldTime(1e308, -1e308)).toThrow(/bad_argument: nowMs must be finite and within/);
+  });
+
+  describe('the input domain: +-8.64e15 on every time-like argument', () => {
+    const LIMIT = 8.64e15;
+    const inRange = (t: ReturnType<typeof worldTime>) => {
+      expect(Number.isInteger(t.day)).toBe(true);
+      expect(Number.isInteger(t.dayOfYear)).toBe(true);
+      expect(t.dayOfYear).toBeGreaterThanOrEqual(0);
+      expect(t.dayOfYear).toBeLessThan(480);
+      expect(t.secondOfDay).toBeGreaterThanOrEqual(0);
+      expect(t.secondOfDay).toBeLessThan(86_400);
+      expect(t.hour).toBeGreaterThanOrEqual(0);
+      expect(t.hour).toBeLessThan(24);
+      expect(t.blend.t).toBeGreaterThanOrEqual(0);
+      expect(t.blend.t).toBeLessThanOrEqual(1);
+      const s = sunAt(t);
+      expect(s.azimuthDeg).toBeGreaterThanOrEqual(0);
+      expect(s.azimuthDeg).toBeLessThan(360);
+      const [x, y, z] = [s.direction.x, s.direction.y, s.direction.z];
+      expect(Math.abs(Math.hypot(x, y, z) - 1)).toBeLessThan(1e-12);
+      expect(Number.isFinite(s.elevationDeg)).toBe(true);
+      expect(Number.isFinite(s.declinationDeg)).toBe(true);
+      const d = daylightHours(t.dayOfYear);
+      expect(d).toBeGreaterThanOrEqual(5);
+      expect(d).toBeLessThanOrEqual(19);
+    };
+
+    it('accepts the limit itself: all four corners of worldTime are finite and in range', () => {
+      for (const now of [LIMIT, -LIMIT]) {
+        for (const e of [LIMIT, -LIMIT]) inRange(worldTime(now, e));
+      }
+    });
+
+    it('accepts the limit on sunAt, declinationDeg, daylightHours and sunriseSunset', () => {
+      for (const v of [LIMIT, -LIMIT]) {
+        expect(Number.isFinite(declinationDeg(v))).toBe(true);
+        const s = sunAt({ dayOfYear: v, secondOfDay: v });
+        expect(s.azimuthDeg).toBeGreaterThanOrEqual(0);
+        expect(s.azimuthDeg).toBeLessThan(360);
+        expect(Math.abs(Math.hypot(s.direction.x, s.direction.y, s.direction.z) - 1)).toBeLessThan(
+          1e-12,
+        );
+        const d = daylightHours(v);
+        expect(d).toBeGreaterThanOrEqual(5);
+        expect(d).toBeLessThanOrEqual(19);
+        const r = sunriseSunset(v);
+        expect(r.sunriseSecondOfDay).toBeGreaterThan(0);
+        expect(r.sunsetSecondOfDay).toBeLessThan(86_400);
+      }
+    });
+
+    it('rejects anything beyond it, naming the argument', () => {
+      const beyond = [LIMIT + 1, -(LIMIT + 1), 1e300, -1e300, Number.MAX_VALUE, -Number.MAX_VALUE];
+      for (const v of beyond) {
+        expect(() => worldTime(v, epoch)).toThrow(/bad_argument: nowMs/);
+        expect(() => worldTime(epoch, v)).toThrow(/bad_argument: epochMs/);
+        expect(() => declinationDeg(v)).toThrow(/bad_argument: tDays/);
+        expect(() => sunAt({ dayOfYear: v, secondOfDay: 0 })).toThrow(/bad_argument: dayOfYear/);
+        expect(() => sunAt({ dayOfYear: 0, secondOfDay: v })).toThrow(/bad_argument: secondOfDay/);
+        expect(() => daylightHours(v)).toThrow(/bad_argument: dayOfYear/);
+        expect(() => sunriseSunset(v)).toThrow(/bad_argument: dayOfYear/);
+        expect(() => worldTime(v, epoch)).toThrow(WorldError);
+      }
+    });
+
+    it('keeps every output in range over a seeded sweep of magnitudes 1 to 8.64e15', () => {
+      let seed = 123456789;
+      const next = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 2 ** 32;
+      };
+      for (let i = 0; i < 400; i++) {
+        const v = 10 ** (next() * Math.log10(LIMIT)) * (next() < 0.5 ? -1 : 1) + next();
+        const clamped = Math.max(-LIMIT, Math.min(LIMIT, v));
+        inRange(worldTime(clamped, 0));
+        inRange(worldTime(0, clamped));
+        const s = sunAt({ dayOfYear: clamped, secondOfDay: Math.abs(clamped) % 86_400 });
+        expect(s.azimuthDeg).toBeGreaterThanOrEqual(0);
+        expect(s.azimuthDeg).toBeLessThan(360);
+        const d = daylightHours(clamped);
+        expect(d).toBeGreaterThanOrEqual(5);
+        expect(d).toBeLessThanOrEqual(19);
+      }
+    });
+
+    it('keeps daylightHoursFor finite-only and always in [0, 24]', () => {
+      for (const lat of [-1e300, -90, 0, 59, 90, 1e300]) {
+        for (const dec of [-1e300, -23.44, 0, 23.44, 1e300]) {
+          const h = daylightHoursFor(lat, dec);
+          expect(Number.isNaN(h)).toBe(false);
+          expect(h).toBeGreaterThanOrEqual(0);
+          expect(h).toBeLessThanOrEqual(24);
+        }
+      }
+    });
+
+    it('still treats NaN and infinities as before, and -0 as 0', () => {
+      for (const bad of [NaN, Infinity, -Infinity]) {
+        expect(() => declinationDeg(bad)).toThrow(/bad_argument: tDays/);
+        expect(() => worldTime(bad, epoch)).toThrow(/bad_argument: nowMs/);
+      }
+      expect(declinationDeg(-0)).toBe(declinationDeg(0));
+      expect(daylightHours(-0)).toBe(daylightHours(0));
+      expect(worldTime(-0, 0).dayOfYear).toBe(0);
+      expect(worldTime(-0, 0).secondOfDay).toBe(0);
+    });
+  });
+
+  it('pins the far-negative instants exactly (half a second into the day)', () => {
+    for (const k of [1, 479, 480, 481, 1e6, 1e9]) {
+      const t = worldTime(at(-(k * 86_400 + 0.5), 0), 0);
+      const day = -k - 1;
+      expect(t.day).toBe(day);
+      expect(t.dayOfYear).toBe(((day % 480) + 480) % 480);
+      expect(t.year).toBe(Math.floor(day / 480));
+      expect(t.secondOfDay).toBe(86_399.5);
+    }
+  });
+
+  it('pins the negative-year boundaries', () => {
+    const cases: [number, number, number][] = [
+      [-1, -1, 479],
+      [-479, -1, 1],
+      [-480, -1, 0],
+      [-481, -2, 479],
+      [-959, -2, 1],
+      [-960, -2, 0],
+      [-961, -3, 479],
+    ];
+    for (const [day, year, dayOfYear] of cases) {
+      const t = worldTime(at(dayStart(day), 0), 0);
+      expect([t.day, t.year, t.dayOfYear]).toEqual([day, year, dayOfYear]);
+    }
+  });
+
+  it('counts a seconds difference exactly at far epochs and on fractional milliseconds', () => {
+    for (const e of [8.6e15, -8.6e15]) expect(worldTime(e + 1500, e).secondOfDay).toBe(90);
+    for (const e of [1e12, 1e15, -1e15]) {
+      expect(worldTime(e + 1234.5, e).secondOfDay).toBeCloseTo(74.07, 9);
+    }
   });
 
   it('is deterministic and pure', () => {
@@ -449,6 +649,48 @@ describe('the sun: declination, hour angle, elevation, azimuth', () => {
     }
   });
 
+  it('moves the azimuth through 180 strictly and two-sided around noon, at a linear rate', () => {
+    for (const d of [0, 120, 360]) {
+      const az = (s: number) => sunAt({ dayOfYear: d, secondOfDay: s }).azimuthDeg;
+      expect(az(43_200 - 0.001)).toBeLessThan(az(43_200 - 1e-6));
+      expect(az(43_200 - 1e-6)).toBeLessThan(180);
+      expect(az(43_200 + 1e-6)).toBeGreaterThan(180);
+      expect(az(43_200 + 1e-6)).toBeLessThan(az(43_200 + 0.001));
+      for (const sign of [-1, 1]) {
+        const big = Math.abs(az(43_200 + sign * 0.001) - 180);
+        const small = Math.abs(az(43_200 + sign * 1e-6) - 180);
+        expect(Math.abs(big / (small * 1000) - 1)).toBeLessThan(0.01);
+      }
+    }
+    expect(sunAt({ dayOfYear: 120, secondOfDay: 43_200 - 0.001 }).azimuthDeg).toBeCloseTo(
+      179.99999342660982,
+      9,
+    );
+    expect(sunAt({ dayOfYear: 120, secondOfDay: 43_200 + 0.001 }).azimuthDeg).toBeCloseTo(
+      180.00000657339018,
+      9,
+    );
+  });
+
+  it('carries a second count past the day: unwrapped hour angle, the rest identical', () => {
+    const pairs: [[number, number], [number, number], number][] = [
+      [[100, 3600 + 86_400], [101, 3600], 360],
+      [[100, 3600 - 86_400], [99, 3600], -360],
+      [[479, 90_000], [480, 3600], 360],
+    ];
+    for (const [a, b, shift] of pairs) {
+      const x = sunAt({ dayOfYear: a[0], secondOfDay: a[1] });
+      const y = sunAt({ dayOfYear: b[0], secondOfDay: b[1] });
+      expect(x.hourAngleDeg - y.hourAngleDeg).toBe(shift);
+      expect(x.declinationDeg).toBeCloseTo(y.declinationDeg, 9);
+      expect(x.elevationDeg).toBeCloseTo(y.elevationDeg, 9);
+      expect(x.azimuthDeg).toBeCloseTo(y.azimuthDeg, 9);
+      expect(x.direction.x).toBeCloseTo(y.direction.x, 9);
+      expect(x.direction.y).toBeCloseTo(y.direction.y, 9);
+      expect(x.direction.z).toBeCloseTo(y.direction.z, 9);
+    }
+  });
+
   it('keeps the azimuth below 360 even at the very end of the day (a full 86,400 seconds)', () => {
     const end = sunAt({ dayOfYear: 120, secondOfDay: 86_400 });
     expect(end.azimuthDeg).toBeGreaterThanOrEqual(0);
@@ -587,22 +829,89 @@ describe('daylight, sunrise and sunset', () => {
     }
   });
 
-  it('puts sunrise and sunset symmetrically about noon, and the sun at 0 elevation there', () => {
-    for (const d of [0, 100, 120, 240, 360, 401]) {
+  it('puts sunrise and sunset symmetrically about noon, with sunset - sunrise = daylightHours (all 480 days)', () => {
+    for (let d = 0; d < 480; d++) {
       const s = sunriseSunset(d);
       expect(s.sunriseSecondOfDay + s.sunsetSecondOfDay).toBeCloseTo(86_400, 6);
       expect(s.sunsetSecondOfDay - s.sunriseSecondOfDay).toBeCloseTo(s.daylightHours * 3600, 6);
       expect(s.daylightHours).toBe(daylightHours(d));
-      for (const second of [s.sunriseSecondOfDay, s.sunsetSecondOfDay]) {
-        const el = sunAtWs(dayStart(d, second)).elevationDeg;
-        expect(Math.abs(el)).toBeLessThan(0.1);
-      }
       expect(sunAtWs(dayStart(d, s.sunriseSecondOfDay + 1800)).elevationDeg).toBeGreaterThan(0);
       expect(sunAtWs(dayStart(d, s.sunriseSecondOfDay - 1800)).elevationDeg).toBeLessThan(0);
     }
     const winter = sunriseSunset(360);
     expect(winter.sunriseSecondOfDay / 3600).toBeCloseTo(12 - 5.8422 / 2, 3);
     expect(winter.sunsetSecondOfDay / 3600).toBeCloseTo(12 + 5.8422 / 2, 3);
+  });
+
+  describe('how far the returned times are from the sun crossing the horizon', () => {
+    // The declination moves during the day, so the noon-declination times are not the exact
+    // crossings of sunAt. Measured worst over 480 days: 0.07197 degree and 36.54 world seconds;
+    // a start-of-day or end-of-day declination gives 0.1998 degree and 95.4 s.
+    const MAX_ELEVATION_DEG = 0.12;
+    const MAX_SHIFT_SECONDS = 60;
+
+    const elevationAt = (d: number, s: number) =>
+      sunAt({ dayOfYear: d, secondOfDay: s }).elevationDeg;
+    // Bisection on sunAt (oracle) within two world hours of the returned time.
+    function exactCrossing(d: number, near: number, rising: boolean): number {
+      let lo = near - 7200;
+      let hi = near + 7200;
+      for (let i = 0; i < 100; i++) {
+        const mid = (lo + hi) / 2;
+        if (elevationAt(d, mid) > 0 === rising) hi = mid;
+        else lo = mid;
+      }
+      return (lo + hi) / 2;
+    }
+    function worst(times: (d: number) => { rise: number; set: number }) {
+      let elevation = 0;
+      let shift = 0;
+      for (let d = 0; d < 480; d++) {
+        const { rise, set } = times(d);
+        elevation = Math.max(
+          elevation,
+          Math.abs(elevationAt(d, rise)),
+          Math.abs(elevationAt(d, set)),
+        );
+        shift = Math.max(
+          shift,
+          Math.abs(exactCrossing(d, rise, true) - rise),
+          Math.abs(exactCrossing(d, set, false) - set),
+        );
+      }
+      return { elevation, shift };
+    }
+    const withDeclinationAt = (offset: number) => (d: number) => {
+      const half = (daylightHoursFor(LATITUDE_DEG, declinationDeg(d + offset)) * 3600) / 2;
+      return { rise: 43_200 - half, set: 43_200 + half };
+    };
+
+    it('is within the measured limits on all 480 days', () => {
+      const shipped = worst((d) => {
+        const s = sunriseSunset(d);
+        return { rise: s.sunriseSecondOfDay, set: s.sunsetSecondOfDay };
+      });
+      expect(shipped.elevation).toBeLessThan(MAX_ELEVATION_DEG);
+      expect(shipped.shift).toBeLessThan(MAX_SHIFT_SECONDS);
+      // The worst values themselves, so a drift shows up as a number.
+      expect(shipped.elevation).toBeCloseTo(0.07197, 4);
+      expect(shipped.shift).toBeCloseTo(36.54, 1);
+    });
+
+    it('separates the noon declination from a start-of-day or end-of-day one', () => {
+      expect(MAX_ELEVATION_DEG / 0.07197).toBeGreaterThan(1.19);
+      expect(0.1998 / MAX_ELEVATION_DEG).toBeGreaterThan(1.19);
+      expect(MAX_SHIFT_SECONDS / 36.54).toBeGreaterThan(1.19);
+      expect(95.4 / MAX_SHIFT_SECONDS).toBeGreaterThan(1.19);
+      for (const offset of [0, 1]) {
+        const control = worst(withDeclinationAt(offset));
+        expect(control.elevation).toBeGreaterThan(MAX_ELEVATION_DEG);
+        expect(control.shift).toBeGreaterThan(MAX_SHIFT_SECONDS);
+      }
+      const noon = worst(withDeclinationAt(0.5));
+      expect(noon.elevation).toBeLessThan(MAX_ELEVATION_DEG);
+      expect(noon.shift).toBeLessThan(MAX_SHIFT_SECONDS);
+    });
   });
 
   it('is below the horizon outside daylight and above inside it (each of 480 days)', () => {
