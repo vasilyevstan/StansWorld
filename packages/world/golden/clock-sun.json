@@ -1,0 +1,577 @@
+{
+  "epochMs": 1800000000000,
+  "latitudeDeg": 59.0,
+  "axialTiltDeg": 23.44,
+  "rows": [
+    {
+      "name": "world start: spring day 1, 09:00",
+      "offsetMs": 540000,
+      "worldSeconds": 32400.0,
+      "year": 0,
+      "dayOfYear": 0,
+      "season": "spring",
+      "dayOfSeason": 0,
+      "secondOfDay": 32400.0,
+      "blend": {
+        "from": "spring",
+        "to": "spring",
+        "t": 0.0
+      },
+      "declinationDeg": 0.11506036885947289,
+      "elevationDeg": 21.46344419992671,
+      "azimuthDeg": 130.55375591245058,
+      "daylightHours": 12.034043218560443
+    },
+    {
+      "name": "equinox sunrise: day 0",
+      "offsetMs": 359000,
+      "worldSeconds": 21540.0,
+      "year": 0,
+      "dayOfYear": 0,
+      "season": "spring",
+      "dayOfSeason": 0,
+      "secondOfDay": 21540.0,
+      "blend": {
+        "from": "spring",
+        "to": "spring",
+        "t": 0.0
+      },
+      "declinationDeg": 0.07649400923790445,
+      "elevationDeg": -0.06319086428052756,
+      "azimuthDeg": 89.74631074701247,
+      "daylightHours": 12.034043218560443
+    },
+    {
+      "name": "equinox noon: day 0",
+      "offsetMs": 720000,
+      "worldSeconds": 43200.0,
+      "year": 0,
+      "dayOfYear": 0,
+      "season": "spring",
+      "dayOfSeason": 0,
+      "secondOfDay": 43200.0,
+      "blend": {
+        "from": "spring",
+        "to": "spring",
+        "t": 0.0
+      },
+      "declinationDeg": 0.15341334595472755,
+      "elevationDeg": 31.15341334595473,
+      "azimuthDeg": 180.0,
+      "daylightHours": 12.034043218560443
+    },
+    {
+      "name": "summer solstice noon: day 120",
+      "offsetMs": 173520000,
+      "worldSeconds": 10411200.0,
+      "year": 0,
+      "dayOfYear": 120,
+      "season": "summer",
+      "dayOfSeason": 0,
+      "secondOfDay": 43200.0,
+      "blend": {
+        "from": "summer",
+        "to": "summer",
+        "t": 0.0
+      },
+      "declinationDeg": 23.43949795420719,
+      "elevationDeg": 54.439497954207184,
+      "azimuthDeg": 180.0,
+      "daylightHours": 18.157796969624215
+    },
+    {
+      "name": "summer solstice midnight: day 120",
+      "offsetMs": 172800000,
+      "worldSeconds": 10368000.0,
+      "year": 0,
+      "dayOfYear": 120,
+      "season": "summer",
+      "dayOfSeason": 0,
+      "secondOfDay": 0.0,
+      "blend": {
+        "from": "summer",
+        "to": "summer",
+        "t": 0.0
+      },
+      "declinationDeg": 23.44,
+      "elevationDeg": -7.559999999999996,
+      "azimuthDeg": 6.494119667125784e-15,
+      "daylightHours": 18.157796969624215
+    },
+    {
+      "name": "summer solstice sunrise: day 120",
+      "offsetMs": 172975250,
+      "worldSeconds": 10378515.0,
+      "year": 0,
+      "dayOfYear": 120,
+      "season": "summer",
+      "dayOfSeason": 0,
+      "secondOfDay": 10515.0,
+      "blend": {
+        "from": "summer",
+        "to": "summer",
+        "t": 0.0
+      },
+      "declinationDeg": 23.439970256241185,
+      "elevationDeg": -0.0008747766256323502,
+      "azimuthDeg": 39.43260436889432,
+      "daylightHours": 18.157796969624215
+    },
+    {
+      "name": "summer solstice sunset: day 120",
+      "offsetMs": 174064750,
+      "worldSeconds": 10443885.0,
+      "year": 0,
+      "dayOfYear": 120,
+      "season": "summer",
+      "dayOfSeason": 0,
+      "secondOfDay": 75885.0,
+      "blend": {
+        "from": "summer",
+        "to": "summer",
+        "t": 0.0
+      },
+      "declinationDeg": 23.438450882065485,
+      "elevationDeg": -0.002294285339289175,
+      "azimuthDeg": 320.5668538812576,
+      "daylightHours": 18.157796969624215
+    },
+    {
+      "name": "autumn equinox sunset: day 240",
+      "offsetMs": 346679000,
+      "worldSeconds": 20800740.0,
+      "year": 0,
+      "dayOfYear": 240,
+      "season": "autumn",
+      "dayOfSeason": 0,
+      "secondOfDay": 64740.0,
+      "blend": {
+        "from": "autumn",
+        "to": "autumn",
+        "t": 0.0
+      },
+      "declinationDeg": -0.22990489990876758,
+      "elevationDeg": -0.0683083762365397,
+      "azimuthDeg": 269.66729901451254,
+      "daylightHours": 11.965956781439555
+    },
+    {
+      "name": "winter solstice noon: day 360",
+      "offsetMs": 519120000,
+      "worldSeconds": 31147200.0,
+      "year": 0,
+      "dayOfYear": 360,
+      "season": "winter",
+      "dayOfSeason": 0,
+      "secondOfDay": 43200.0,
+      "blend": {
+        "from": "winter",
+        "to": "winter",
+        "t": 0.0
+      },
+      "declinationDeg": -23.43949795420719,
+      "elevationDeg": 7.5605020457928065,
+      "azimuthDeg": 180.0,
+      "daylightHours": 5.8422030303757815
+    },
+    {
+      "name": "winter solstice sunrise: day 360",
+      "offsetMs": 518944750,
+      "worldSeconds": 31136685.0,
+      "year": 0,
+      "dayOfYear": 360,
+      "season": "winter",
+      "dayOfSeason": 0,
+      "secondOfDay": 32685.0,
+      "blend": {
+        "from": "winter",
+        "to": "winter",
+        "t": 0.0
+      },
+      "declinationDeg": -23.439712608790707,
+      "elevationDeg": 0.001115489418354764,
+      "azimuthDeg": 140.56730376402692,
+      "daylightHours": 5.8422030303757815
+    },
+    {
+      "name": "winter solstice sunset: day 360",
+      "offsetMs": 519295250,
+      "worldSeconds": 31157715.0,
+      "year": 0,
+      "dayOfYear": 360,
+      "season": "winter",
+      "dayOfSeason": 0,
+      "secondOfDay": 53715.0,
+      "blend": {
+        "from": "winter",
+        "to": "winter",
+        "t": 0.0
+      },
+      "declinationDeg": -23.439223813380163,
+      "elevationDeg": 0.0015721572725077846,
+      "azimuthDeg": 219.43287052144112,
+      "daylightHours": 5.8422030303757815
+    },
+    {
+      "name": "last instant of spring (119/120)",
+      "offsetMs": 172799999,
+      "worldSeconds": 10367999.94,
+      "year": 0,
+      "dayOfYear": 119,
+      "season": "spring",
+      "dayOfSeason": 119,
+      "secondOfDay": 86399.94,
+      "blend": {
+        "from": "spring",
+        "to": "summer",
+        "t": 0.9999999999999899
+      },
+      "declinationDeg": 23.44,
+      "elevationDeg": -7.559999999740008,
+      "azimuthDeg": 359.99976861946993,
+      "daylightHours": 18.157796969624215
+    },
+    {
+      "name": "first second of summer (119/120)",
+      "offsetMs": 172800050,
+      "worldSeconds": 10368003.0,
+      "year": 0,
+      "dayOfYear": 120,
+      "season": "summer",
+      "dayOfSeason": 0,
+      "secondOfDay": 3.0,
+      "blend": {
+        "from": "summer",
+        "to": "summer",
+        "t": 0.0
+      },
+      "declinationDeg": 23.439999999997582,
+      "elevationDeg": -7.5599993500320775,
+      "azimuthDeg": 0.011569026472482891,
+      "daylightHours": 18.157796969624215
+    },
+    {
+      "name": "last instant of summer (239/240)",
+      "offsetMs": 345599999,
+      "worldSeconds": 20735999.94,
+      "year": 0,
+      "dayOfYear": 239,
+      "season": "summer",
+      "dayOfSeason": 119,
+      "secondOfDay": 86399.94,
+      "blend": {
+        "from": "summer",
+        "to": "autumn",
+        "t": 0.9999999999999899
+      },
+      "declinationDeg": 2.130756163438513e-7,
+      "elevationDeg": -30.999999786596664,
+      "azimuthDeg": 359.99970834165134,
+      "daylightHours": 12.034043218560443
+    },
+    {
+      "name": "first second of autumn (239/240)",
+      "offsetMs": 345600050,
+      "worldSeconds": 20736003.0,
+      "year": 0,
+      "dayOfYear": 240,
+      "season": "autumn",
+      "dayOfSeason": 0,
+      "secondOfDay": 3.0,
+      "blend": {
+        "from": "autumn",
+        "to": "autumn",
+        "t": 0.0
+      },
+      "declinationDeg": -1.0653780639564668e-5,
+      "elevationDeg": -31.000009834483972,
+      "azimuthDeg": 0.014582919010946965,
+      "daylightHours": 11.965956781439555
+    },
+    {
+      "name": "last instant of autumn (359/360)",
+      "offsetMs": 518399999,
+      "worldSeconds": 31103999.94,
+      "year": 0,
+      "dayOfYear": 359,
+      "season": "autumn",
+      "dayOfSeason": 119,
+      "secondOfDay": 86399.94,
+      "blend": {
+        "from": "autumn",
+        "to": "winter",
+        "t": 0.9999999999999899
+      },
+      "declinationDeg": -23.44,
+      "elevationDeg": -54.43999999955683,
+      "azimuthDeg": 359.9996055932537,
+      "daylightHours": 5.8422030303757815
+    },
+    {
+      "name": "first second of winter (359/360)",
+      "offsetMs": 518400050,
+      "worldSeconds": 31104003.0,
+      "year": 0,
+      "dayOfYear": 360,
+      "season": "winter",
+      "dayOfSeason": 0,
+      "secondOfDay": 3.0,
+      "blend": {
+        "from": "winter",
+        "to": "winter",
+        "t": 0.0
+      },
+      "declinationDeg": -23.439999999997582,
+      "elevationDeg": -54.43999889207082,
+      "azimuthDeg": 0.01972033701493849,
+      "daylightHours": 5.8422030303757815
+    },
+    {
+      "name": "last instant of the year (479/0)",
+      "offsetMs": 691199999,
+      "worldSeconds": 41471999.94,
+      "year": 0,
+      "dayOfYear": 479,
+      "season": "winter",
+      "dayOfSeason": 119,
+      "secondOfDay": 86399.94,
+      "blend": {
+        "from": "winter",
+        "to": "spring",
+        "t": 0.9999999999999899
+      },
+      "declinationDeg": -2.130756192144234e-7,
+      "elevationDeg": -31.000000212747892,
+      "azimuthDeg": 359.99970834165003,
+      "daylightHours": 11.965956781439555
+    },
+    {
+      "name": "first second of the next year (479/0)",
+      "offsetMs": 691200050,
+      "worldSeconds": 41472003.0,
+      "year": 1,
+      "dayOfYear": 0,
+      "season": "spring",
+      "dayOfSeason": 0,
+      "secondOfDay": 3.0,
+      "blend": {
+        "from": "spring",
+        "to": "spring",
+        "t": 0.0
+      },
+      "declinationDeg": 1.0653780642381688e-5,
+      "elevationDeg": -30.999988526922877,
+      "azimuthDeg": 0.014582915752360408,
+      "daylightHours": 12.034043218560443
+    },
+    {
+      "name": "spring blend start: season day 108",
+      "offsetMs": 155520000,
+      "worldSeconds": 9331200.0,
+      "year": 0,
+      "dayOfYear": 108,
+      "season": "spring",
+      "dayOfSeason": 108,
+      "secondOfDay": 0.0,
+      "blend": {
+        "from": "spring",
+        "to": "summer",
+        "t": 0.0
+      },
+      "declinationDeg": 23.15141470355003,
+      "elevationDeg": -7.848585296449965,
+      "azimuthDeg": 6.512655050511002e-15,
+      "daylightHours": 18.057934982396503
+    },
+    {
+      "name": "spring blend just after start: day 108, 12:00",
+      "offsetMs": 156240000,
+      "worldSeconds": 9374400.0,
+      "year": 0,
+      "dayOfYear": 108,
+      "season": "spring",
+      "dayOfSeason": 108,
+      "secondOfDay": 43200.0,
+      "blend": {
+        "from": "spring",
+        "to": "summer",
+        "t": 0.0050636574074074065
+      },
+      "declinationDeg": 23.174917973478482,
+      "elevationDeg": 54.17491797347848,
+      "azimuthDeg": 180.0,
+      "daylightHours": 18.057934982396503
+    },
+    {
+      "name": "spring blend middle: season day 114",
+      "offsetMs": 164160000,
+      "worldSeconds": 9849600.0,
+      "year": 0,
+      "dayOfYear": 114,
+      "season": "spring",
+      "dayOfSeason": 114,
+      "secondOfDay": 0.0,
+      "blend": {
+        "from": "spring",
+        "to": "summer",
+        "t": 0.5
+      },
+      "declinationDeg": 23.36774230270452,
+      "elevationDeg": -7.632257697295476,
+      "azimuthDeg": 6.498758303539417e-15,
+      "daylightHours": 18.134914268760937
+    },
+    {
+      "name": "autumn blend middle: season day 114",
+      "offsetMs": 509760000,
+      "worldSeconds": 30585600.0,
+      "year": 0,
+      "dayOfYear": 354,
+      "season": "autumn",
+      "dayOfSeason": 114,
+      "secondOfDay": 0.0,
+      "blend": {
+        "from": "autumn",
+        "to": "winter",
+        "t": 0.5
+      },
+      "declinationDeg": -23.36774230270452,
+      "elevationDeg": -54.36774230270452,
+      "azimuthDeg": 1.1056297926241327e-14,
+      "daylightHours": 5.865085731239059
+    },
+    {
+      "name": "winter blend late: day 479, 12:00",
+      "offsetMs": 690480000,
+      "worldSeconds": 41428800.0,
+      "year": 0,
+      "dayOfYear": 479,
+      "season": "winter",
+      "dayOfSeason": 119,
+      "secondOfDay": 43200.0,
+      "blend": {
+        "from": "winter",
+        "to": "spring",
+        "t": 0.9949363425925927
+      },
+      "declinationDeg": -0.15341334595473416,
+      "elevationDeg": 30.846586654045264,
+      "azimuthDeg": 180.0,
+      "daylightHours": 11.965956781439555
+    },
+    {
+      "name": "winter blend start: day 468",
+      "offsetMs": 673920000,
+      "worldSeconds": 40435200.0,
+      "year": 0,
+      "dayOfYear": 468,
+      "season": "winter",
+      "dayOfSeason": 108,
+      "secondOfDay": 0.0,
+      "blend": {
+        "from": "winter",
+        "to": "spring",
+        "t": 0.0
+      },
+      "declinationDeg": -3.6668238605430177,
+      "elevationDeg": -34.66682386054301,
+      "azimuthDeg": 8.513763077968788e-15,
+      "daylightHours": 11.217611515519804
+    },
+    {
+      "name": "negative worldSeconds: one world hour before the epoch",
+      "offsetMs": -60000,
+      "worldSeconds": -3600.0,
+      "year": -1,
+      "dayOfYear": 479,
+      "season": "winter",
+      "dayOfSeason": 119,
+      "secondOfDay": 82800.0,
+      "blend": {
+        "from": "winter",
+        "to": "spring",
+        "t": 0.9999639147430127
+      },
+      "declinationDeg": -0.01278453613701306,
+      "elevationDeg": -29.84661696400183,
+      "azimuthDeg": 342.6385702067126,
+      "daylightHours": 11.965956781439555
+    },
+    {
+      "name": "negative worldSeconds: day -1 noon",
+      "offsetMs": -720000,
+      "worldSeconds": -43200.0,
+      "year": -1,
+      "dayOfYear": 479,
+      "season": "winter",
+      "dayOfSeason": 119,
+      "secondOfDay": 43200.0,
+      "blend": {
+        "from": "winter",
+        "to": "spring",
+        "t": 0.9949363425925927
+      },
+      "declinationDeg": -0.15341334595473416,
+      "elevationDeg": 30.846586654045264,
+      "azimuthDeg": 180.0,
+      "daylightHours": 11.965956781439555
+    },
+    {
+      "name": "a fractional world second (odd real millisecond)",
+      "offsetMs": 1234567891,
+      "worldSeconds": 74074073.46,
+      "year": 1,
+      "dayOfYear": 377,
+      "season": "winter",
+      "dayOfSeason": 17,
+      "secondOfDay": 29273.46,
+      "blend": {
+        "from": "winter",
+        "to": "winter",
+        "t": 0.0
+      },
+      "declinationDeg": -22.838856031680628,
+      "elevationDeg": -4.666854020921753,
+      "azimuthDeg": 128.3353355823772,
+      "daylightHours": 6.070568900430694
+    },
+    {
+      "name": "year 1,000: day 200, 14:00",
+      "offsetMs": 691488840000,
+      "worldSeconds": 41489330400.0,
+      "year": 1000,
+      "dayOfYear": 200,
+      "season": "summer",
+      "dayOfSeason": 80,
+      "secondOfDay": 50400.0,
+      "blend": {
+        "from": "summer",
+        "to": "summer",
+        "t": 0.0
+      },
+      "declinationDeg": 11.5646555659856,
+      "elevationDeg": 37.5042694247043,
+      "azimuthDeg": 218.13213609328085,
+      "daylightHours": 14.66024931507342
+    },
+    {
+      "name": "year 1,000: 3 world seconds before the end of the year",
+      "offsetMs": 691891199950,
+      "worldSeconds": 41513471997.0,
+      "year": 1000,
+      "dayOfYear": 479,
+      "season": "winter",
+      "dayOfSeason": 119,
+      "secondOfDay": 86397.0,
+      "blend": {
+        "from": "winter",
+        "to": "spring",
+        "t": 0.9999999999748826
+      },
+      "declinationDeg": -1.0653780637766934e-5,
+      "elevationDeg": -31.000009834483972,
+      "azimuthDeg": 359.98541708098907,
+      "daylightHours": 11.965956781439555
+    }
+  ]
+}

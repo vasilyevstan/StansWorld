@@ -1,6 +1,6 @@
 # World
 
-Status: `packages/world` holds the world clock, the binary world formats, the walking surface and
+Status: `packages/world` holds the world clock, the calendar and sun (M3-clock), the binary world formats, the walking surface and
 nav sampling, the movement validator, the wake and spawn rules, `worldHash` and a generated test
 world (M2a-2a). Biomes, seasons and weather arrive in M1 to M4; the real island arrives in M4.
 
@@ -16,6 +16,79 @@ The world runs at 60 times real time and is derived from the wall clock, so it i
 
 `worldSeconds(nowMs, epochMs) = (nowMs - epochMs) * 60 / 1000`. The epoch is stored in the database
 at first boot, so time keeps advancing across restarts. The world starts in spring on day 1 at 09:00.
+
+### Calendar and sun (`packages/world/src/clock.ts`)
+
+Everything below is a pure function of `(nowMs, epochMs)`: no `Date`, no randomness, no I/O and no
+dependency beyond the package, so the title screen, the client and the server agree on time of day,
+season and sun with nothing on the wire. The goldens prove it in Node and in Chromium.
+
+- **Indexing.** `worldTime(nowMs, epochMs)` returns `{ seconds, day, dayOfYear, year, secondOfDay,
+hour, season, dayOfSeason, blend }`. Day 1 of the world is `day = 0` (the server sets the world
+  start to `worldSeconds = 9 * 3600`), `dayOfYear = day mod 480` in 0..479, `secondOfDay` in
+  [0, 86,400), `hour = secondOfDay / 3600`. Modulo is floor-modulo, so a client clock before the
+  epoch gives `day = -1`, `dayOfYear = 479`, `year = -1`, never a negative day of year. A
+  non-finite input throws `WorldError('bad_argument')`.
+- **Input domain.** Every time-like argument (`worldTime`'s `nowMs` and `epochMs`, `declinationDeg`'s
+  `tDays`, `sunAt`'s `dayOfYear` and `secondOfDay`, `daylightHours` and `sunriseSunset`'s
+  `dayOfYear`) must be finite and within ±8.64e15, otherwise `WorldError('bad_argument')` naming the
+  argument. For every accepted input all outputs are in range (`secondOfDay` in [0, 86,400),
+  `dayOfYear` in 0..479, azimuth in [0, 360), daylight in [5, 19]). Beyond about year 1,000,000 the
+  low digits of the sun's angles lose accuracy. `daylightHoursFor` keeps its finite-only check
+  (always in [0, 24]); `worldSeconds` is unchecked arithmetic, the checks live in its callers.
+- **Seasons.** `dayOfYear` 0..119 spring, 120..239 summer, 240..359 autumn, 360..479 winter;
+  `dayOfSeason` 0..119. A new season is fully present from its first instant.
+- **Seasonal blend.** `blend = { from, to, t }`. It is `t = 0`, `from == to` until fractional
+  `dayOfSeason` 108 (`BLEND_START_DAY = 120 - BLEND_DAYS`); then `t = smoothstep((f - 108) / 12)`
+  with `to` the next season, reaching 1 at the boundary, where the next season starts with `t = 0`
+  (also winter to spring, the year wrap). The 12 days therefore end at the boundary rather than being
+  centred on it. The world start is pure spring.
+- **Sun.** Latitude `LATITUDE_DEG = 59`, axial tilt `AXIAL_TILT_DEG = 23.44`. With
+  `t = dayOfYear + secondOfDay / 86,400` (fractional days from the vernal equinox at the start of
+  spring), declination is `23.44 sin(2 pi t / 480)` degrees: equinoxes at `t = 0` and 240, summer
+  solstice at 120, winter solstice at 360. Local solar time is `secondOfDay` (solar noon at 12:00
+  exactly); there is no equation of time, longitude, refraction or disc radius. Hour angle is
+  `15 * (hour - 12)` degrees and `sin(el) = sin(phi) sin(d) + cos(phi) cos(d) cos(H)`.
+  `sunAt(time)` returns `{ declinationDeg, hourAngleDeg, elevationDeg, azimuthDeg, direction }`;
+  azimuth is 0 = north, 90 = east, 180 = south, clockwise, in [0, 360). A `secondOfDay` outside
+  [0, 86400) carries whole days into the day count: `{d, s + 86400}` equals `{d + 1, s}` in every
+  field except `hourAngleDeg`, which stays unwrapped and differs by 360 up to the rounding of the
+  angle itself, for every second count in the domain; the time of day is kept at every `dayOfYear`
+  in the domain, whole or fractional.
+- **Daylight.** `daylightHours(dayOfYear)` is `2 acos(-tan(phi) tan(d)) / 15` with the declination of
+  that day's solar noon (a fractional day is floored, a day outside 0..479 wraps), clamped to 24 and
+  0 for polar day and night (`daylightHoursFor(latitudeDeg, declinationDeg)`; 59 N never reaches
+  them). It is about 5.84 h at the winter solstice and 18.16 h at the summer one.
+  `sunriseSunset(day)` returns the times at which the sun's centre is on the geometric horizon for
+  the declination of that day's solar noon (the one `daylightHours` uses): symmetric about 12:00,
+  `sunsetSecondOfDay - sunriseSecondOfDay = 3600 * daylightHours`. The declination moves during
+  the day, so `sunAt` reads up to 0.072 degree from the horizon at these times and the exact
+  crossings are up to 37 world seconds away (measured over all 480 days; a start-of-day or
+  end-of-day declination gives 0.20 degree and 95 s). Use `sunAt` when exact elevation matters.
+  Noon elevation is 54.44 at the summer solstice and 7.56 at the winter one.
+- **Axes.** World +x east, +y up, +z north, the client's camera at yaw 0 looking along +z (the scene
+  maps world (x, y, z) to (x, y, -z), `apps/web/src/render/space.ts`). `sun.direction` is the unit
+  vector from the ground toward the sun, `(cos el sin az, sin el, cos el cos az)`. At summer solstice
+  noon it points south (z < 0); at sunrise x > 0 and at sunset x < 0.
+
+#### Goldens
+
+`packages/world/golden/clock-sun.json` holds 30 rows, each a real-time offset in ms from an epoch
+with the expected calendar, blend, declination, elevation, azimuth and daylight. It is generated by
+`packages/world/golden/clock-sun.gen.py`, an independent formulation (exact rational time, a rotation
+of the equatorial vector into the horizon frame with `atan2`, daylight by bisection) that is not run
+in CI. Regenerate it only when a ruling above changes:
+
+```sh
+python3 packages/world/golden/clock-sun.gen.py > packages/world/golden/clock-sun.json
+npx prettier --write packages/world/golden/clock-sun.json
+```
+
+`clock.test.ts` compares the code with the table (0.001 degree, 1e-6 for times; the plan's 0.5 degree
+bound too) and proves the comparison can fail: a shifted epoch, an elevation off by 0.6 degree, a
+season boundary off by one day and a mirrored azimuth each report failures. `tests/e2e/clock.spec.ts`
+evaluates the same file in Chromium through the dev server (`clock.golden.ts` is not exported from
+the package index, so it never reaches the web bundle).
 
 ## Island (design, built in M1 to M4)
 
