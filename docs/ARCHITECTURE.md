@@ -64,7 +64,9 @@ promise, and total: every step and item runs, and the first error is rethrown as
 A throwing or re-entering `childadded`/`childremoved` or texture `dispose` listener cannot leave a
 holder, texture hold, ghost mesh or invisible band behind (`setBand` always finishes, then rethrows).
 Two hand-offs are left unguarded on purpose: `hooks.ts` `disposeAll` and the error of the teardown
-after a failed build in the instance constructor.
+after a failed build in the instance constructor. Unsupported: a listener on an instance's own root
+that calls `setBand` on that same instance during its swap (both bands stay drawn); nothing is
+attached to an instance after its `dispose()` was called.
 
 ## Server modules (`apps/server/src`)
 

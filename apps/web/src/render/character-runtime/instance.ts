@@ -99,7 +99,7 @@ export class CharacterInstance {
     }
     this.bandNow = band;
     try {
-      this.build(band);
+      if (!this.disposed) this.build(band);
     } catch (error) {
       if (!failed) first = error;
       failed = true;
@@ -252,6 +252,7 @@ export class CharacterInstance {
     let first: unknown;
     // a listener that throws on attach must not leave a mesh out of the band
     const add = (geometry: SkinnedMesh['geometry'], material: Material, name: string): void => {
+      if (this.disposed) return;
       try {
         this.add(geometry, material, name, rig);
       } catch (error) {
@@ -261,6 +262,8 @@ export class CharacterInstance {
     };
     try {
       for (const cls of plan.classes) {
+        // nothing is attached to an instance after its dispose() was called
+        if (this.disposed) break;
         const planned = plan.meshes.filter((m) => m.class === cls && this.parts.includes(m.part));
         if (planned.length === 0) continue;
         const nodes = planned.map((m) => this.asset.meshNode(m.node));
@@ -299,12 +302,13 @@ export class CharacterInstance {
   private teardown(): void {
     const drawn = this.drawn;
     const keys = this.heldGeometries;
+    const skeleton = this.rig().skeleton;
     this.drawn = [];
     this.heldGeometries = [];
     runAll([
       ...drawn.map((mesh) => () => mesh.removeFromParent()),
       ...keys.map((key) => () => this.asset.releaseMerged(key)),
-      () => this.rig().skeleton.dispose(),
+      () => skeleton.dispose(),
     ]);
   }
 }
