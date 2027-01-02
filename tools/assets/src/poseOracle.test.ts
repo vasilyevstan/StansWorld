@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   E2B_MAX_MM,
   E2B_P99_MM,
+  ORACLE_FRAMES,
   ORACLE_MATCH_MM,
   ORACLE_TOLERANCE_MM,
   type PoseOracle,
@@ -12,6 +13,9 @@ import {
 } from './poseOracle';
 import { fixturePack, readPoseFixture } from './poseFixture';
 import { evaluatePose } from './poseEvaluator';
+
+/** The frames the E1 fixture's two clips hold: what the fixture oracle covers. */
+const FIXTURE_FRAMES = { linear: [0, 3, 6, 9, 12], step: [0, 3, 6, 9, 12] };
 
 /** The E1 fixture holds Blender's own depsgraph vertices, which is exactly what the E2 oracle file holds. */
 function oracleFromFixture(): PoseOracle {
@@ -173,13 +177,13 @@ describe('the E2a and E2b paths of the comparer', () => {
 
 describe('the E2 verdict that assets:verify prints and fails on (GA14)', () => {
   it('passes the real Blender vertices of the fixture', async () => {
-    expect(judgeOracle(await fixturePack(), await oracleWithWeights())).toEqual([]);
+    expect(judgeOracle(await fixturePack(), await oracleWithWeights(), FIXTURE_FRAMES)).toEqual([]);
   });
 
   it('fails an evaluator that is 1 mm off in one vertex, and names E2a', async () => {
     const oracle = await oracleWithWeights();
     oracle.objects.body_lod0.clips.linear['6'][4] += 0.001;
-    expect(judgeOracle(await fixturePack(), oracle).join('\n')).toContain('E2a');
+    expect(judgeOracle(await fixturePack(), oracle, FIXTURE_FRAMES).join('\n')).toContain('E2a');
   });
 
   it('fails a pack whose weights are far from Blender, and names E2b', async () => {
@@ -188,7 +192,7 @@ describe('the E2 verdict that assets:verify prints and fails on (GA14)', () => {
       const [a, b] = Object.keys(w);
       if (b) [w[a], w[b]] = [w[b], w[a]];
     }
-    expect(judgeOracle(await fixturePack(), oracle).join('\n')).toMatch(/E2a|E2b/);
+    expect(judgeOracle(await fixturePack(), oracle, FIXTURE_FRAMES).join('\n')).toMatch(/E2a|E2b/);
   });
 
   it('fails a pack whose own weights are far from Blender while its evaluator is exact, and names E2b', async () => {
@@ -200,7 +204,7 @@ describe('the E2 verdict that assets:verify prints and fails on (GA14)', () => {
       }
     }
     const oracle = await oracleWithWeights();
-    const findings = judgeOracle(pack, oracle);
+    const findings = judgeOracle(pack, oracle, FIXTURE_FRAMES);
     expect(findings.join('\n')).not.toContain('E2a');
     expect(findings.join('\n')).toContain('E2b');
   });
@@ -220,5 +224,81 @@ describe('the E2 verdict that assets:verify prints and fails on (GA14)', () => {
     }
     const none = oracleLiars(await fixturePack(), flat);
     expect(none.join('\n')).toContain('bind pose');
+  });
+});
+
+describe('E2 covers the frames it requires (RV4b)', () => {
+  const required = FIXTURE_FRAMES;
+  const drop = (oracle: PoseOracle, clip: string, frame: number) => {
+    oracle.frames[clip] = oracle.frames[clip].filter((f) => f !== frame);
+    delete oracle.objects.body_lod0.clips[clip][String(frame)];
+  };
+
+  it('pins the frame lists of pose_oracle.py', () => {
+    expect(ORACLE_FRAMES).toEqual({
+      idle: [0, 30, 68, 90, 119, 120],
+      lie_down: [0, 11, 22, 33, 44, 45],
+      sleep: [0, 37, 75, 112, 149, 150],
+      get_up: [0, 11, 22, 33, 44, 45],
+    });
+  });
+
+  it('passes the full oracle of the required frames', async () => {
+    expect(judgeOracle(await fixturePack(), await oracleWithWeights(), required)).toEqual([]);
+  });
+
+  it('fails an oracle of the four real clips when the pack has none of them', async () => {
+    const out = judgeOracle(await fixturePack(), await oracleWithWeights()).join('\n');
+    expect(out).toContain('E2: the oracle has no clip idle');
+  });
+
+  it('fails an oracle with a middle frame removed', async () => {
+    const oracle = await oracleWithWeights();
+    drop(oracle, 'step', 6);
+    expect(judgeOracle(await fixturePack(), oracle, required).join('\n')).toContain(
+      'E2: clip step lacks frame 6',
+    );
+  });
+
+  it('fails an oracle with a whole clip removed', async () => {
+    const oracle = await oracleWithWeights();
+    delete oracle.frames.step;
+    delete oracle.objects.body_lod0.clips.step;
+    expect(judgeOracle(await fixturePack(), oracle, required).join('\n')).toContain(
+      'E2: the oracle has no clip step',
+    );
+  });
+
+  it('fails an oracle whose last frame of every clip is removed', async () => {
+    const oracle = await oracleWithWeights();
+    drop(oracle, 'linear', 12);
+    drop(oracle, 'step', 12);
+    const out = judgeOracle(await fixturePack(), oracle, required).join('\n');
+    expect(out).toContain('clip linear lacks frame 12');
+    expect(out).toContain('clip step lacks frame 12');
+  });
+
+  it('fails an oracle with a clip or a frame that is not required', async () => {
+    const extraClip = await oracleWithWeights();
+    extraClip.frames.ghost = [0];
+    expect(judgeOracle(await fixturePack(), extraClip, required).join('\n')).toContain(
+      'E2: the oracle has an unexpected clip ghost',
+    );
+    const extraFrame = await oracleWithWeights();
+    extraFrame.frames.step.push(7);
+    expect(judgeOracle(await fixturePack(), extraFrame, required).join('\n')).toContain(
+      'E2: clip step has an unexpected frame 7',
+    );
+  });
+
+  it('fails when the pack clip is longer than the last frame the oracle takes', async () => {
+    const pack = await fixturePack();
+    for (const channel of pack.animations.find((a) => a.name === 'step')!.channels) {
+      channel.times = Float32Array.from(channel.times, (t, i, all) =>
+        i === all.length - 1 ? t + 1 / 30 : t,
+      );
+    }
+    const out = judgeOracle(pack, await oracleWithWeights(), required).join('\n');
+    expect(out).toContain('E2: clip step is 13 frames long, the oracle ends at frame 12');
   });
 });

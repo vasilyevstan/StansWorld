@@ -1,4 +1,5 @@
 import { type Accessor, Document, type Node } from '@gltf-transform/core';
+import type { DecodedPack } from './decodedPack';
 
 /** Frames of each clip of the synthetic pack. */
 export const GATE_CLIP_FRAMES = { idle: 120, lie_down: 45, sleep: 150, get_up: 45 } as const;
@@ -7,6 +8,27 @@ export const TORSO_VERTICES = 1118;
 type Quat = [number, number, number, number];
 const aboutX = (rad: number): Quat => [Math.sin(rad / 2), 0, 0, Math.cos(rad / 2)];
 const aboutZ = (rad: number): Quat => [0, 0, Math.sin(rad / 2), Math.cos(rad / 2)];
+
+/** The pack with an unskinned node of this name put at index 0, every node index shifted (a decoy for prefix lookups). */
+export function withFirstNode(
+  pack: DecodedPack,
+  name: string,
+  translation: [number, number, number] = [0, 0, 0],
+): DecodedPack {
+  const up = (i: number) => (i < 0 ? i : i + 1);
+  return {
+    nodes: [
+      { name, parent: -1, translation, rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
+      ...pack.nodes.map((node) => ({ ...node, parent: up(node.parent) })),
+    ],
+    skins: pack.skins.map((skin) => ({ ...skin, joints: skin.joints.map(up) })),
+    meshes: pack.meshes.map((mesh) => ({ ...mesh, node: up(mesh.node) })),
+    animations: pack.animations.map((animation) => ({
+      ...animation,
+      channels: animation.channels.map((channel) => ({ ...channel, node: up(channel.node) })),
+    })),
+  };
+}
 
 /**
  * A synthetic pack that passes every pose gate, the way the real pack does: the joint chain
@@ -95,6 +117,7 @@ export function poseGateDocument(): Document {
     vertices: Vertex[],
     alphaMode: 'OPAQUE' | 'BLEND',
     twoSided = false,
+    patches: number[] = [],
   ) => {
     const position = new Float32Array(vertices.length * 3);
     const jointIds = new Uint16Array(vertices.length * 4);
@@ -111,6 +134,7 @@ export function poseGateDocument(): Document {
       }
     });
     const material = doc.createMaterial(`${name}_material`).setAlphaMode(alphaMode);
+    indices.push(...patches);
     const primitive = doc
       .createPrimitive()
       .setAttribute('POSITION', accessor('VEC3', position))
@@ -198,8 +222,21 @@ export function poseGateDocument(): Document {
     }
     lids.push(...separator(joint));
   }
+  // Each lod1 eye patch is 3 x 3 vertices (d over y), four quads of two triangles: 32 lid-only triangles (RV2).
+  const patchTriangles = [0, 1, 2, 3].flatMap((patch) =>
+    [0, 1, 3, 4].flatMap((cell) => {
+      const a = plate.length + patch * 9 + cell;
+      return [a, a + 3, a + 1, a + 1, a + 3, a + 4];
+    }),
+  );
   for (const band of ['lod0', 'lod1', 'lod2'])
-    addMesh(`plate_${band}`, band === 'lod1' ? [...plate, ...hidden] : plate, 'OPAQUE');
+    addMesh(
+      `plate_${band}`,
+      band === 'lod1' ? [...plate, ...hidden] : plate,
+      'OPAQUE',
+      false,
+      band === 'lod1' ? patchTriangles : [],
+    );
   addMesh('body__eyes_lod0', eyes, 'OPAQUE', true);
   addMesh('body__eyelids_lod0', lids, 'OPAQUE', true);
 

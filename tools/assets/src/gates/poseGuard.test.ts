@@ -11,6 +11,28 @@ const lidVertices = (): Vertex[] =>
   LOD1_LID_JOINTS.flatMap((joint) => Array.from({ length: LOD1_LID_PER_JOINT }, () => joint));
 const head = (): Vertex[] => [...lidVertices(), 'j05_head', 'j05_head', 'j30_tail_1'];
 
+/** The 3 x 3 patch of nine vertices from `first`: four quads, eight triangles. */
+const patchQuads = (first: number): number[] =>
+  [0, 1, 3, 4].flatMap((cell) => {
+    const a = first + cell;
+    return [a, a + 1, a + 3, a + 1, a + 4, a + 3];
+  });
+
+/** Triangles for every aligned run of nine vertices carried by one lid joint, as the lod1 eye patches are. */
+function patchTriangles(vertices: Vertex[]): number[] {
+  const lead = (vertex: Vertex) => (Array.isArray(vertex) ? vertex[0] : vertex);
+  const out: number[] = [];
+  for (let first = 0; first + 9 <= vertices.length; first += 9) {
+    const joint = lead(vertices[first]);
+    if (
+      (LOD1_LID_JOINTS as readonly string[]).includes(joint) &&
+      vertices.slice(first, first + 9).every((vertex) => lead(vertex) === joint)
+    )
+      out.push(...patchQuads(first));
+  }
+  return out;
+}
+
 /** A skin of the given joints and named meshes, each with the given vertices. */
 function pack(
   skinJoints: readonly string[],
@@ -53,7 +75,7 @@ function pack(
             positions: new Float32Array(vertices.length * 3),
             joints,
             weights,
-            indices: new Uint32Array(0),
+            indices: Uint32Array.from(patchTriangles(vertices)),
             material: 'atlas',
             alphaMode: 'OPAQUE' as const,
             alphaCutoff: 0.5,
@@ -188,5 +210,64 @@ describe('the lod1 eyelid guard (L59)', () => {
 
   it('does not let an unskinned lod1 mesh hide the lids', () => {
     expect(findings(pack(NAMES, { head_lod1: head() }, false))).toContain('no lod1 mesh');
+  });
+
+  describe('patch membership (RV2)', () => {
+    it('passes the shipped structure: 36 = 4 x 9 lid vertices, 32 lid-only triangles in one primitive', () => {
+      const doc = pack(NAMES, {
+        head_lod1: head(),
+        boots_lod1: ['j05_head', 'j05_head', 'j05_head'],
+      });
+      expect(checkLod1Lids(doc)).toEqual([]);
+      expect(doc.meshes[0].primitives[0].indices.length / 3).toBe(32);
+    });
+
+    it('fails one lid influence moved to a vertex of another lod1 mesh', () => {
+      const vertices = head();
+      vertices[0] = 'j05_head';
+      const doc = pack(NAMES, { head_lod1: vertices, boots_lod1: [['j05_head', 'j22_lid_up_l']] });
+      const out = findings(doc);
+      expect(out).toContain('lid weight in 2 primitives');
+    });
+
+    it('fails when the lid triangles are replaced by ordinary ones and the weights are untouched', () => {
+      const doc = pack(NAMES, { head_lod1: head() });
+      doc.meshes[0].primitives[0].indices = Uint32Array.from([36, 37, 38, 36, 37, 38]);
+      const out = findings(doc);
+      expect(out).toContain('0 lid-only triangles, expected 32');
+      expect(out).toContain('not a corner of a lid-only triangle');
+    });
+
+    it('fails a lid vertex that no lid-only triangle uses', () => {
+      const doc = pack(NAMES, { head_lod1: [...head(), 'j05_head'] });
+      const primitive = doc.meshes[0].primitives[0];
+      // Point one quad of the first patch at the last (non-lid) vertex: its corner vertex loses every lid-only triangle.
+      const last = head().length;
+      primitive.indices = Uint32Array.from(primitive.indices, (i) => (i === 0 ? last : i));
+      const out = findings(doc);
+      expect(out).toContain('not a corner of a lid-only triangle');
+    });
+
+    it('fails lid weight split over two primitives of the head mesh', () => {
+      const doc = pack(NAMES, { head_lod1: head() });
+      const [first] = doc.meshes[0].primitives;
+      doc.meshes[0].primitives = [
+        { ...first, indices: Uint32Array.from(first.indices.slice(0, 48)) },
+        {
+          ...first,
+          joints: first.joints.slice(),
+          weights: first.weights.slice(),
+          indices: Uint32Array.from(first.indices.slice(48)),
+        },
+      ];
+      expect(findings(doc)).toContain('lid weight in 2 primitives');
+    });
+
+    it('fails 33 lid-only triangles', () => {
+      const doc = pack(NAMES, { head_lod1: head() });
+      const primitive = doc.meshes[0].primitives[0];
+      primitive.indices = Uint32Array.from([...primitive.indices, 0, 1, 3]);
+      expect(findings(doc)).toContain('33 lid-only triangles, expected 32');
+    });
   });
 });

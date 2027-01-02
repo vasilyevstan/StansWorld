@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { type DecodedPack, readDecodedPack } from '../decodedPack';
+import { poseGateDocument, withFirstNode } from '../poseGateTesting';
 import {
   POSE_LIMITS as L,
+  checkPoseMotion,
   judgeBreath,
   judgeFloor,
   judgeLying,
@@ -84,5 +87,45 @@ describe('the limits of the pose gates sit where the ruling put them (GA4 to GA6
     expect(judgeBreath(breath(10, 2, 4, 1117), breath(3, 1, 5))[0]).toContain(
       '1117 torso vertices',
     );
+  });
+});
+
+describe('joints are found by exact name (RV1)', () => {
+  const real = () => readDecodedPack(poseGateDocument());
+  const shiftPelvis = (pack: DecodedPack, clip: string) => {
+    const pelvis = pack.nodes.findIndex((n) => n.name === 'j01_pelvis');
+    const channel = pack.animations
+      .find((a) => a.name === clip)!
+      .channels.find((c) => c.node === pelvis && c.path === 'translation')!;
+    for (let i = 0; i < channel.values.length; i += 3) channel.values[i] += 0.025;
+  };
+  const plan = (pack: DecodedPack) => checkPoseMotion(pack).filter((f) => f.startsWith('gate 4: '));
+
+  it('reports the pelvis plan offset of the real pelvis, not of an unskinned j01 decoy at node 0', () => {
+    const shifted = real();
+    shiftPelvis(shifted, 'idle');
+    expect(plan(shifted).join('\n')).toContain('idle frame');
+    const decoyed = real();
+    shiftPelvis(decoyed, 'idle');
+    expect(plan(withFirstNode(decoyed, 'j01_decoy', [0, 0.239, 0])).join('\n')).toContain(
+      'idle frame',
+    );
+  });
+
+  it('fails two nodes named j01_pelvis', () => {
+    expect(() => checkPoseMotion(withFirstNode(real(), 'j01_pelvis'))).toThrow(/j01_pelvis/);
+  });
+
+  it('fails a pack with no j05_head, whatever j05 decoy it has', () => {
+    const pack = withFirstNode(real(), 'j05_decoy');
+    pack.nodes.find((n) => n.name === 'j05_head')!.name = 'j05_neck';
+    expect(() => checkPoseMotion(pack)).toThrow(/j05_head/);
+  });
+
+  it('fails a joint that is not a joint of the lod0 skin', () => {
+    const pack = real();
+    const arm = pack.nodes.findIndex((n) => n.name === 'j07_upper_arm_l');
+    pack.skins[0].joints = pack.skins[0].joints.filter((node) => node !== arm);
+    expect(() => checkPoseMotion(pack)).toThrow(/j07_upper_arm_l/);
   });
 });

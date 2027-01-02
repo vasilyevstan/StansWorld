@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readDecodedPack } from '../decodedPack';
 import { evaluatePose } from '../poseEvaluator';
-import { poseGateDocument } from '../poseGateTesting';
+import { poseGateDocument, withFirstNode } from '../poseGateTesting';
 import {
   EyeProbe,
   VIEWS,
@@ -169,6 +169,24 @@ describe('VIEWS', () => {
       { name: 'up30', yaw: 0, pitch: 30 },
       { name: 'down20', yaw: 0, pitch: -20 },
     ]);
+  });
+});
+
+describe('EyeProbe finds the head by exact name (RV1)', () => {
+  const real = () => readDecodedPack(poseGateDocument());
+
+  it('measures the same with an unskinned j05 decoy at node 0', () => {
+    const plain = new EyeProbe(real()).measure('sleep', 0);
+    const decoyed = new EyeProbe(withFirstNode(real(), 'j05_decoy', [0, 3, 0])).measure('sleep', 0);
+    expect(plain.some((v) => v.visible > 0)).toBe(true);
+    expect(decoyed).toEqual(plain);
+  });
+
+  it('fails a pack with no j05_head and one with two', () => {
+    const none = withFirstNode(real(), 'j05_decoy');
+    none.nodes.find((n) => n.name === 'j05_head')!.name = 'j05_neck';
+    expect(() => new EyeProbe(none)).toThrow(/j05_head/);
+    expect(() => new EyeProbe(withFirstNode(real(), 'j05_head'))).toThrow(/j05_head/);
   });
 });
 
