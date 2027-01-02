@@ -19,7 +19,7 @@ import mathutils
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib import atlas, rigspec, shapes  # noqa: E402
+from lib import atlas, rigspec, shapes, lids as lids_mod  # noqa: E402
 from lib.shapes import Shape, capsule, card, disc, ellipsoid, path_tube, pillbox, stations_loft  # noqa: E402
 
 BAND_DETAIL = {'lodH': 1.0, 'lod0': 0.45, 'lod1': 0.24, 'lod2': 0.06}
@@ -87,7 +87,7 @@ def skin_rules():
         'legs': (pick('pelvis', 'thigh', 'shin', 'foot_'), None),
         'feet': (pick('shin', 'foot_', 'toe'), None),
         'boot': (pick('shin', 'foot_', 'toe'), {'j15_shin_l': 1.5, 'j19_shin_r': 1.5}),
-        'rigid_head': (['j05_head'], None),
+        'rigid_head': (['j05_head'], None), **lids_mod.SKIN_RULES,
         'hair': (['j05_head'], None),
         'pack': (['j03_spine2'], None),
         'antenna': (['j03_spine2', 'j41_antenna_1', 'j42_antenna_2'], None),
@@ -126,6 +126,19 @@ def head_surface_y(x, z):
     return HEAD_C[1] - HEAD_R[1] * f * math.sqrt(max(inside, 0.0))
 
 
+def front_skin_probe(shape):
+    """Ray cast of the front (-Y) skin of a shape as built: (x, z) -> y, or None where no face is hit."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    tris = [(f[0], f[i], f[i + 1]) for f in shape.faces for i in range(1, len(f) - 1)]
+    tree = BVHTree.FromPolygons([tuple(p) for p in shape.points()], tris)
+
+    def probe(x, z):
+        hit = tree.ray_cast(Vector((x, -0.6, z)), Vector((0, 1, 0)))
+        return None if hit[0] is None else hit[0].y
+    return probe
+
+
 TORSO = [  # z, half width, half depth of the bare torso; the top closes into the neck
     (0.335, 0.0, 0.0), (0.345, 0.075, 0.056), (0.385, 0.130, 0.056), (0.40, 0.138, 0.058), (0.425, 0.145, 0.060),
     (0.445, 0.142, 0.076), (0.47, 0.138, 0.092), (0.50, 0.135, 0.100), (0.60, 0.145, 0.108), (0.68, 0.152, 0.106), (0.722, 0.125, 0.090),
@@ -156,6 +169,7 @@ class Parts:
         self.det = {}
         self.sink = Shape('sink')  # primitives a band does not keep land here and are dropped
         self.marks = {}
+        self.lid_patches = []  # lod1: one record per closed-eye patch half (weights, bind clearances, closed positions)
 
     def d(self, name, keep_level=None):
         """Target for a detail. At lodH and lod0 it is its own node; below that it is baked into the
@@ -282,10 +296,17 @@ def build_body(b):
 
     # eyes: sunk into the head so about 37 percent of the eyeball shows
     eyes, lids = out.d('eyes'), out.d('eyelids')
+    skin_y = front_skin_probe(out.main) if b.level == 1 else None
     rX, rY, rZ = 0.024, 0.024, EYE_RZ
     for s in (1, -1):
         x, z = EYE_X * s, 0.975
         cy = head_surface_y(x, z) + 0.30 * rY
+        if skin_y is not None:
+            head = out.marks['head']
+            out.lid_patches.extend(lids_mod.lod1_patches(
+                out.main, (x, cy, z), 'l' if s > 0 else 'r',
+                lambda dx, h, x=x, cy=cy, z=z, s=s: (lambda y: None if y is None else (y - cy) * 1000.0)(skin_y(x + s * dx / 1000.0, z + h / 1000.0)),
+                head, (out.main.islands[head]['w'], out.main.islands[head]['h'])))
         ey = cy - rY
         ellipsoid(eyes, (x, cy, z), (rX, rY, rZ), S(20), R(12), 'eye_white', 'rigid_head')
         ellipsoid(eyes, (x, ey + 0.002, z), (0.0165, 0.005, 0.0165), S(20), R(10), 'iris', 'rigid_head')
@@ -293,11 +314,11 @@ def build_body(b):
         ellipsoid(eyes, (x + 0.0062, ey + 0.0005, z + 0.0068), (0.0052, 0.005, 0.0052), S(10), R(6), 'eye_hi',
                   'rigid_head')
         ellipsoid(lids, (x, cy, z), (rX * 1.07, rY * 1.20, rZ * 1.07), S(24), R(8), 'skin', 'rigid_head',
-                  phi=(37.0, 90.0))
+                  phi=(37.0, 90.0)); lids_mod.lid_shells(lids, (x, cy, z), 'l' if s > 0 else 'r', S(24), R(8), out.marks['head'], (sh.islands[out.marks['head']]['w'], sh.islands[out.marks['head']]['h']), b.level)
     brows = out.d('brows')
     for s in (1, -1):
         brow = brow_path(s)
-        path_tube(brows, brow, BROW_R, S(8), 'hair', 'rigid_head')
+        path_tube(brows, brow, BROW_R, S(8), 'hair', 'rigid_head'); lids_mod.lash_ribbon(lids, (EYE_X * s, head_surface_y(EYE_X * s, 0.975) + 0.30 * 0.024, 0.975), 'l' if s > 0 else 'r', b.level, brows, next(iter(brows.islands)))
     ellipsoid(out.d('nose'), (0, head_surface_y(0, 0.945) + 0.002, 0.945), (0.016, 0.019, 0.016), S(14), R(8),
               'skin', 'rigid_head')
     smile = []
@@ -994,7 +1015,10 @@ def prepare(out_dir):
             for label, isl in shape.islands.items():
                 # An island whose surface is larger than its UV footprint is scaled up so every island reaches the density.
                 need = atlas.MIN_DENSITY.get(atlas.page_of(isl['mat']), 0.0) / atlas.DENSITY[atlas.page_of(isl['mat'])]
-                islands[f'{node}|{label}'] = dict(isl, scale=max(1.0, need / quality.get(label, 1.0)))
+                key = f'{node}|{label}'
+                if key in islands and shape.name.endswith('eyelids'):
+                    continue  # the lids share the head island and must not re-scale it
+                islands[key] = dict(isl, scale=max(1.0, need / quality.get(label, 1.0)))
     layout = atlas.Layout.pack(islands)
     faces = {}
 
@@ -1072,6 +1096,11 @@ def skin_shape(shape, band):
     remap = rigspec.remap_for(band)
     for tag in sorted(set(tags)):
         idx = np.nonzero(tags == tag)[0]
+        if '@' in tag:  # a lid patch vertex that follows its lid joint only partly; the rest stays on the head
+            base, share = tag.split('@')
+            for i in idx:
+                weights[i] = {rules[base][0][0]: float(share), 'j05_head': 1.0 - float(share)}
+            continue
         allowed, prefer = rules[tag]
         if len(allowed) == 1:
             for i in idx:
@@ -1518,7 +1547,8 @@ def hair_gate_report(bands=('lodH', 'lod0')):
 
 
 def lock_report(bands=('lod0',)):
-    """Lock stand-off gate (lib/lock_gate.py) on the lod0 main hair mesh; the 7fbb69c locks, one lock moved 30 mm down, a
+    """Lock stand-off gate (lib/lock_gate.py) on the lod0 main hair mesh; the 7fbb69c locks, one lock moved 30 mm outward
+    (a lock that slides down stays on the head and neck skin, so the gate correctly passes it), a
     lock merged into the cap piece and an empty judged set must fail."""
     global LEGACY_LOCKS
     from lib import lock_gate as lg
@@ -1551,13 +1581,13 @@ def lock_report(bands=('lod0',)):
         assert lg.check(band, old), 'the 7fbb69c lod0 locks pass the lock gate'
         _c, locks = lg.pieces(pts, faces)
 
-        def lower(p, f):
+        def outward(p, f):
             p = p.copy()
             out = p[locks[0]] - HAIR_C
             p[locks[0]] = p[locks[0]] + 0.03 * out / np.linalg.norm(out, axis=1, keepdims=True)
             return p, f
 
-        moved, _p, _f = measure(band, lower)
+        moved, _p, _f = measure(band, outward)
         print(f'LOCK_GATE_CONTROL one_lock_30mm_out {band} max_mm={max(moved) * 1000:.1f}', 'FAILS' if lg.check(band, moved) else 'PASSES')
         assert lg.check(band, moved), 'a lock moved 30 mm off the head passes the lock gate'
 
@@ -1682,6 +1712,98 @@ def measure_height(objects):
     return high - low, high_all - min(low, low_all)
 
 
+LID_JOINTS = {'l': ('j22_lid_up_l', 'j23_lid_lo_l'), 'r': ('j24_lid_up_r', 'j25_lid_lo_r')}
+
+
+def lid1_gate_report(assets, arm, objects):
+    """Gate 6b: painted-eye pixels visible in the front view of the posed lod1 head, closed against open. Every control
+    goes through the same measuring call (`count`) and changes only the pose, the patch faces or the patch weights."""
+    from lib import lid_gate as lg
+    from lib import png
+    obj = next(o for o in objects['lod1'] if o.name.startswith('body_'))
+    exported = png.read_png(assets.paths['atlas']['baseColor'])
+    size = exported.shape[0]
+    colours = [atlas.rgb(atlas.CLASSES[k][0]) for k in ('iris', 'pupil', 'eye_hi')]
+    groups = {g.index: g.name for g in obj.vertex_groups}
+    lid_names = {j for pair in LID_JOINTS.values() for j in pair}
+    weights = [{groups[g.group]: g.weight for g in v.groups} for v in obj.data.vertices]
+    patch_faces = {p.index for p in obj.data.polygons if all(lid_names & set(weights[i]) for i in p.vertices)}
+    heads = rigspec.joint_positions()
+
+    def pose(up, lo):
+        for pb in arm.pose.bones:
+            pb.matrix_basis = mathutils.Matrix.Identity(4)
+        bpy.context.view_layer.update()
+        for side, (ju, jl) in LID_JOINTS.items():
+            for name, deg in ((ju, up), (jl, -lo)):
+                head = mathutils.Vector(heads[name][0])
+                rot = mathutils.Matrix.Translation(head) @ mathutils.Matrix.Rotation(math.radians(deg), 4, 'X') @ mathutils.Matrix.Translation(-head)
+                arm.pose.bones[name].matrix = rot @ arm.pose.bones[name].matrix
+        bpy.context.view_layer.update()
+
+    def count(up, lo, drop=False):
+        pose(up, lo)
+        ev = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        mesh = ev.to_mesh()
+        mesh.calc_loop_triangles()
+        pts = np.array([tuple(obj.matrix_world @ v.co) for v in mesh.vertices])
+        uv = np.array([tuple(d.uv) for d in mesh.uv_layers[0].data])
+        tris, uvs = [], []
+        for t in mesh.loop_triangles:
+            if drop and t.polygon_index in patch_faces:
+                continue
+            tris.append(pts[list(t.vertices)])
+            uvs.append(np.stack([uv[i] * size * np.array([1.0, -1.0]) + np.array([0.0, size]) for i in t.loops]))
+        ev.to_mesh_clear()
+        tris, uvs = np.array(tris), np.array(uvs)
+        return sum(lg.visible_eye_pixels(exported, tris, uvs, colours, s) for s in ('l', 'r'))
+
+    def regroup(fn):
+        patch_verts = {i for p in obj.data.polygons if p.index in patch_faces for i in p.vertices}
+        saved = {i: weights[i] for i in patch_verts}
+        for i, w in saved.items():
+            for g in obj.vertex_groups:
+                g.remove([i])
+            for name, value in fn(w).items():
+                obj.vertex_groups[name].add([i], value, 'REPLACE')
+        return saved
+
+    def restore(saved):
+        for i, w in saved.items():
+            for g in obj.vertex_groups:
+                g.remove([i])
+            for name, value in w.items():
+                obj.vertex_groups[name].add([i], value, 'REPLACE')
+
+    closed = lids_mod.PATH_KEYS[-1]
+    opened = count(0, 0)
+    assert opened >= lg.OPEN_MIN, f'GATE_6B open count {opened} under {lg.OPEN_MIN}: the painted eye is not visible at lod1 open'
+    rows = {'shipped closed': count(*closed), 'patches removed': count(*closed, drop=True),
+            'upper only': count(closed[0], 0), 'lid keys (60,63)': count(60.0, 63.0), 'lid keys (75,70)': count(75.0, 70.0)}
+
+    up_to = {'j23_lid_lo_l': 'j22_lid_up_l', 'j25_lid_lo_r': 'j24_lid_up_r'}
+    saved = regroup(lambda w: {up_to.get(j, j): v for j, v in w.items()})
+    rows['lower weighted to upper'] = count(*closed)
+    restore(saved)
+    saved = regroup(lambda w: {'j05_head': 1.0})
+    rows['weights left on j05'] = count(*closed)
+    restore(saved)
+    print(f'GATE_6B raw {opened} {rows}', flush=True)
+    again = count(*closed)
+    assert again == rows['shipped closed'], f'GATE_6B control restore changed the shipped count: {again} vs {rows["shipped closed"]}; rows {rows}'
+    pose(0, 0)
+
+    print(f'GATE_6B open {opened} px (min {lg.OPEN_MIN}); patch faces {len(patch_faces)}')
+    shipped = rows['shipped closed'] / opened
+    assert shipped <= lg.LIMIT, f'GATE_6B closed {rows["shipped closed"]} px = {shipped:.1%} of open, limit {lg.LIMIT:.0%}'
+    for name, n in rows.items():
+        frac = n / opened
+        side = 'under' if frac <= lg.LIMIT else 'over'
+        print(f'GATE_6B {name}: {n} px = {frac:.1%} of open ({side} the {lg.LIMIT:.0%} limit; margin {frac / lg.LIMIT - 1:+.0%})')
+    for name in ('patches removed', 'upper only', 'lower weighted to upper', 'weights left on j05'):
+        assert rows[name] / opened > lg.LIMIT * 1.19, f'GATE_6B control "{name}" does not fail the limit with a 19 % margin: {rows[name]} px'
+
+
 def main():
     from lib import cli, export, scene
     args = cli.parse_args(lambda parser: parser.add_argument('--out', required=True))
@@ -1705,6 +1827,7 @@ def main():
     decal_report()
     card_report(assets)
     face_gate_report(assets)
+    lid1_gate_report(assets, arm, objects)
     hair_gate_report()
     lock_report()
     bare, total = measure_height(objects['lodH'])
@@ -1713,6 +1836,8 @@ def main():
     print(f'HEIGHT bare={bare:.4f} shell_apex={shell_top:.4f} composition={total:.4f}')
     assert abs(bare - 1.2) <= 0.05 and abs(total - 1.262) <= 0.003 and total <= shell_top + 0.001, (bare, shell_top, total)
     print(f'BINDPOSE {rigspec.BIND_POSE}')
+    from characters import clips
+    clips.author(arm, objects['lod0'])
     export.export_glb(out_dir / 'cosmonaut.glb')
     (out_dir / 'cosmonaut.materials.json').write_text(json.dumps(assets.materials_json, indent=2, sort_keys=True) + '\n')
     print('COSMONAUT_OK', out_dir / 'cosmonaut.glb')

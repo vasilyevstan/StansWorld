@@ -11,7 +11,10 @@ import { encodeKtx2 } from './ktx';
 import { createIO } from './loader';
 import type { Manifest } from './manifest';
 import { optimise } from './optimise';
+import { checkPipelineFidelity } from './gates/poseFidelity';
 import { repoRoot, runtimeAssetsDir } from './paths';
+import { verifyPoseFixture } from './poseFixtureVerify';
+import { verifyPoseOracle } from './poseOracleVerify';
 import { assembleTree, promoteTree } from './release';
 import { type BuildEnvironment, preflight } from './scratch';
 import { type Target, checksForTarget, loadChecks } from './targets';
@@ -76,6 +79,13 @@ export async function buildTarget(
   });
   if (optimised.findings.length > 0) return failed(optimised.findings);
 
+  if (target.checksClipFidelity) {
+    const io = await createIO();
+    const intermediate = await io.readBinary(await readInside(stageDir, `${target.stem}.glb`));
+    const written = await io.read(path.join(out, optimised.gltf));
+    const drift = checkPipelineFidelity(intermediate, written);
+    if (drift.length > 0) return failed(drift);
+  }
   const pack = await checkRuntimePack(optimised.gltf, diskReader(out));
   if (pack.findings.length > 0) return failed(pack.findings);
 
@@ -138,6 +148,12 @@ export async function verifyTarget(
   const first = await buildTarget(target, environment, { promote: false, keep: true });
   const second = await buildTarget(target, environment, { promote: false, keep: true });
   const findings = [...first.findings, ...second.findings];
+  if (target.verifiesPoseFixture) findings.push(...(await verifyPoseFixture(environment)));
+  if (target.verifiesPoseOracle && first.findings.length === 0) {
+    findings.push(
+      ...(await verifyPoseOracle(environment, path.join(first.tree, `${target.pack}.gltf`))),
+    );
+  }
   try {
     if (first.manifest && second.manifest) {
       findings.push(...compareBuilds(first.manifest, second.manifest));

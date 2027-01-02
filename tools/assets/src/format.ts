@@ -1,7 +1,7 @@
 import { constants as bufferConstants } from 'node:buffer';
 import path from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
-import { type JSONDocument, Logger } from '@gltf-transform/core';
+import { type Document, type JSONDocument, Logger } from '@gltf-transform/core';
 import {
   KHR_DF_MODEL_ETC1S,
   KHR_DF_MODEL_UASTC,
@@ -201,6 +201,8 @@ export interface PackCheck {
   uses: Map<string, Set<TextureUse>>;
   /** The parsed .gltf, or null when it is missing, not JSON, malformed or unreadable by the loader. */
   json: GltfJson | null;
+  /** The pack as the loader decoded it, or null when a finding stopped the load. */
+  document: Document | null;
 }
 
 /** The uncompressed twin of the meshopt data: declared in the .gltf, never stored as a file. */
@@ -233,14 +235,14 @@ interface MeshoptView {
 async function loaderRejects(
   json: GltfJson,
   resources: Record<string, Uint8Array>,
-): Promise<{ reason: string } | null> {
+): Promise<{ reason: string } | { document: Document }> {
   try {
     const io = (await createIO()).setLogger(new Logger(Logger.Verbosity.SILENT));
-    await io.readJSON({
+    const document = await io.readJSON({
       json: structuredClone(json) as unknown as JSONDocument['json'],
       resources: resources as JSONDocument['resources'],
     });
-    return null;
+    return { document };
   } catch (error) {
     return { reason: reason(error) };
   }
@@ -256,7 +258,9 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
   let parsed: unknown;
   // Null until the file is known to have the shape every later check reads.
   let json: GltfJson | null = null;
-  const done = (): PackCheck => ({ findings, files: [...files], textures, uses, json });
+  // The pack as the loader decoded it; null until every other check has passed.
+  let document: Document | null = null;
+  const done = (): PackCheck => ({ findings, files: [...files], textures, uses, json, document });
 
   const source = await readFile(gltfPath);
   if (!source) {
@@ -430,11 +434,11 @@ export async function checkRuntimePack(gltfPath: string, readFile: ReadFile): Pr
       const data = stored.get(index);
       if (buffer.uri !== undefined && data) resources[buffer.uri] = data;
     }
-    const unreadable = await loaderRejects(json, resources);
-    if (unreadable !== null) {
-      fail(`the glTF loader cannot read this pack (${unreadable.reason})`);
+    const loaded = await loaderRejects(json, resources);
+    if ('reason' in loaded) {
+      fail(`the glTF loader cannot read this pack (${loaded.reason})`);
       json = null;
-    }
+    } else document = loaded.document;
   }
   return done();
 }

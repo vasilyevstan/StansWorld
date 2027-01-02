@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:f
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Document } from '@gltf-transform/core';
 import { type PackChecks, checkRuntimeAssets } from './check';
 import {
   type BuildRecord,
@@ -50,6 +51,18 @@ describe('assets:check on a runtime folder', () => {
   it('accepts a complete pack (the control every other case is measured against)', async () => {
     await built();
     expect(await run()).toEqual({ findings: [] });
+  });
+
+  it('reads a committed pack into a decoded document for the extra hook (the build and CI share it)', async () => {
+    await built();
+    const seen: number[] = [];
+    const extra = (_json: unknown, decoded?: Document) => {
+      seen.push(decoded?.getRoot().listNodes().length ?? -1);
+      return decoded ? [] : ['no decoded pack'];
+    };
+    expect(await run({ ...tinyChecks, extra })).toEqual({ findings: [] });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBeGreaterThan(0);
   });
 
   it('reports a folder with no assets, or no folder at all, as nothing committed', async () => {

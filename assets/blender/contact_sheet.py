@@ -24,14 +24,95 @@ from mathutils import Vector  # noqa: E402
 
 from lib import cli, contact, scene  # noqa: E402
 import cosmonaut  # noqa: E402
+import clips  # noqa: E402
 
-SOURCES = [ROOT / 'characters' / 'cosmonaut.py', ROOT / 'lib' / 'rigspec.py', ROOT / 'lib' / 'shapes.py',
+SOURCES = [ROOT / 'characters' / 'cosmonaut.py', ROOT / 'characters' / 'clips.py', ROOT / 'lib' / 'rigspec.py', ROOT / 'lib' / 'shapes.py',
            ROOT / 'lib' / 'atlas.py', ROOT / 'lib' / 'contact.py', ROOT / 'contact_sheet.py',
            ROOT / 'characters' / 'humanoid_rig.json']
 GREY = 0.46
 NECK_Z = 0.77  # top of the suit collar
 STRIP_SPACING = 1.0
 DIST_ALIAS = {'fargrey': 'far'}
+# A pose sheet frames the lying figure (about 1 m long, head toward +X), so its crops are landscape.
+POSE_FOCUS = (0.05, 0.0, 0.14)
+POSE_DISTANCES = {'close': (1.8, 1440, 540, 1), 'mid': (8.0, 200, 100, 4), 'far': (40.0, 48, 32, 12)}
+POSE_VIEWS = {'front': 0.0, 'threeq': 40.0, 'back': 180.0, 'top': None}
+STRIP_TILES = 8
+STRIP_FOCUS = (0.25, 0.0, 0.6)
+STRIP_DISTANCE, STRIP_CROP = 3.0, (360, 500)
+
+
+def place_pose_camera(cam, lights, look, view, distance, focus):
+    if POSE_VIEWS[view] is not None:
+        contact.place_rig(cam, lights, look, POSE_VIEWS[view], distance, focus)
+        return
+    contact.place_rig(cam, lights, look, 0.0, distance, focus)
+    cam.location = (focus[0], focus[1] - 0.001 * distance, focus[2] + distance)  # straight down, head to the right
+    contact.aim(cam, focus)
+
+
+def lowest_vertex(arm, meshes, clip, frame):
+    """Lowest world z (mm) of each mesh's evaluated vertices, the floor at z = 0."""
+    clips.use_clip(arm, clip, frame)
+    graph = bpy.context.evaluated_depsgraph_get()
+    lows = []
+    for o in meshes:
+        ev = o.evaluated_get(graph)
+        m = ev.to_mesh()
+        z = [(ev.matrix_world @ v.co).z for v in m.vertices]
+        ev.to_mesh_clear()
+        if z:
+            lows.append((min(z), o.name))
+    low = min(lows)
+    return 1000 * low[0], low[1]
+
+
+def print_lowest(arm, meshes, band, spec):
+    for item in spec.split(','):
+        clip, _, frame = item.partition(':')
+        mm, name = lowest_vertex(arm, meshes, clip, int(frame or 0))
+        print(f'LOWEST {band} {clip} f{frame or 0}: {mm:+.2f} mm ({name})')
+
+
+def pose_sheets(args, out, assets, cam, lights, look, digest, short, nodes):
+    """`--pose clip:frame` renders the posed character per band; `--pose-strip clip` renders STRIP_TILES frames of a clip."""
+    strip = bool(args.pose_strip)
+    clip, _, frame = (args.pose_strip or args.pose).partition(':')
+    frame = int(frame) if frame else 0
+    for band in args.bands.split(','):
+        arm, built, _stats = cosmonaut.build_character((band,), assets, suffix=f'_{band}', location=(0, 0, 0), nodes=nodes)
+        for o in built[band]:
+            if any(f'__{t}_' in o.name for t in args.noshadow.split(',') if t):
+                o.visible_shadow = False
+        clips.author(arm, [o for o in built[band] if o.type == 'MESH'])
+        arm.hide_render = True
+        if args.lowest:
+            print_lowest(arm, [o for o in built[band] if o.type == 'MESH'], band, args.lowest)
+        if strip:
+            frames = [round(i * clips.FRAMES[clip] / (STRIP_TILES - 1)) for i in range(STRIP_TILES)]
+            tiles = []
+            for f in frames:
+                clips.use_clip(arm, clip, f)
+                contact.place_rig(cam, lights, look, 0.0, STRIP_DISTANCE, STRIP_FOCUS)
+                img = contact.render_crop(cam, STRIP_DISTANCE, *STRIP_CROP, out / f'strip_{clip}_{band}_f{f:03d}.png')
+                tiles.append((f'{clip} f{f}', img))
+            title = [f'cosmonaut {band} {clip} strip, front, {STRIP_DISTANCE:g} m look={args.look}', f'inputs sha256 {short}']
+            contact.save_srgb(out / f'sheet_strip_{clip}_{band}_{args.look}.png', contact.make_sheet(title, tiles))
+        else:
+            clips.use_clip(arm, clip, frame)
+            for dist_name in args.distances.split(','):
+                distance, cw, ch, k = POSE_DISTANCES[dist_name]
+                tiles = []
+                for view in (v for v in args.views.split(',') if v in POSE_VIEWS):
+                    place_pose_camera(cam, lights, look, view, distance, POSE_FOCUS)
+                    img = contact.render_crop(cam, distance, cw, ch, out / f'{band}_{clip}{frame}_{dist_name}_{view}_{args.look}_1to1.png')
+                    tiles.append((f'{view}  {distance:g} m  x{k}', contact.zoom(img, k)))
+                title = [f'cosmonaut {band} {clip} frame {frame} {dist_name} {distance:g} m look={args.look}',
+                         f'inputs sha256 {short}']
+                contact.save_srgb(out / f'sheet_{band}_{clip}{frame}_{dist_name}_{args.look}.png', contact.make_sheet(title, tiles))
+        for o in [o for o in bpy.data.objects if o.name.endswith(f'_{band}')]:
+            bpy.data.objects.remove(o)
+    print('CONTACT_OK', short)
 
 
 def skin_pixels(cam, band, distance, crop_w, crop_h, out):
@@ -70,6 +151,9 @@ def main():
         p.add_argument('--views', default='front,threeq,back')
         p.add_argument('--strip', action='store_true')
         p.add_argument('--skincheck', action='store_true')
+        p.add_argument('--pose', default='')  # clip:frame, e.g. sleep:0
+        p.add_argument('--pose-strip', default='')  # a clip name: STRIP_TILES frames of it
+        p.add_argument('--lowest', default='sleep:0,lie_down:22,lie_down:33')  # clip:frame list; prints the lowest vertex per band
         p.add_argument('--noshadow', default='eyes,eyelids,brows')  # detail nodes that do not cast in the sheet rig
         p.add_argument('--sun-angle', type=float, default=4.0)  # degrees; the game has one coarse sun shadow
 
@@ -91,6 +175,10 @@ def main():
     digest = contact.sha256_of(SOURCES, ' '.join(sheet_args))
     short = digest[:10]
     nodes = [n for n in cosmonaut.NODES if n != 'hair_03_short_cropped']
+
+    if args.pose or args.pose_strip:
+        pose_sheets(args, out, assets, cam, lights, look, digest, short, nodes)
+        return
 
     if args.strip:
         for i, band in enumerate(bands):

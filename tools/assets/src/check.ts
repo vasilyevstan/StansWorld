@@ -1,3 +1,4 @@
+import type { Document } from '@gltf-transform/core';
 import { type DensityRule, checkDensityCoverage, judgeDensity, reconcileDensity } from './density';
 import { diskReader, listFiles } from './files';
 import { type KtxInfo, type ReadFile, type TextureUse, checkRuntimePack } from './format';
@@ -31,19 +32,32 @@ export interface PackChecks {
   rig: RigContract;
   /** G9: minimum texel density per material and band. */
   density: DensityRule[];
-  /** Target-specific gates on the glTF JSON (each lives in its own file under `gates/`). */
-  extra?: (json: GltfJson) => string[];
+  /**
+   * Target-specific gates on the glTF JSON (each lives in its own file under `gates/`). The second
+   * argument is the pack as the loader decoded it and is present only at the `'pack'` stage (the tree
+   * check); a target whose gates need it must fail when it is missing. `optimise` calls the hook once
+   * on the float-weight intermediate with the stage `'intermediate'` and no document: gates calibrated
+   * on the 8-bit pack run only at the `'pack'` stage.
+   */
+  extra?: (json: GltfJson, decoded?: Document, stage?: CheckStage) => string[];
 }
 
+export type CheckStage = 'pack' | 'intermediate';
+
 /** G3, G2, G8 (bindings) and the structural half of G5 on glTF JSON; the same function runs at build time and in CI. */
-export function checkPackStructure(json: GltfJson, checks: PackChecks): string[] {
+export function checkPackStructure(
+  json: GltfJson,
+  checks: PackChecks,
+  decoded?: Document,
+  stage: CheckStage = 'pack',
+): string[] {
   const counts = measureTriangles(json, checks.composition, checks.bands);
   return [
     ...checkParts(json, checks.parts),
     ...judgeTriangles(counts, checks.bands),
     ...checkMaterialBindings(json),
     ...checkRigStructure(json, checks.rig),
-    ...(checks.extra?.(json) ?? []),
+    ...(checks.extra?.(json, decoded, stage) ?? []),
   ];
 }
 
@@ -119,7 +133,7 @@ async function checkPack(
       return findings;
     }
     findings.push(
-      ...checkPackStructure(result.json, checks).map(named),
+      ...checkPackStructure(result.json, checks, result.document ?? undefined).map(named),
       ...checkMaterialTextures(result.json).map(named),
       ...reconcileDensity(result.json, pack.density).map(named),
       ...judgeDensity(pack.density, checks.density).map(named),

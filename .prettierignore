@@ -7,5 +7,6 @@ package-lock.json
 playwright-report
 test-results
 data
+assets/blender/fixtures/pose_fixture.json
 # Built by `npm run assets:build`; their hashes are pinned, so they are not reformatted.
 tests/fixtures/assets

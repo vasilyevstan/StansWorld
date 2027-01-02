@@ -76,7 +76,7 @@ clothing slots; bytes 12 to 18 are their colourways; bytes 19 to 23 are reserved
   otherwise its archetype's preset in the same body, or the Small Cosmonaut (archetype 1) when the
   archetype is unknown.
 
-## Rig (draft v0, locked at M1c-3)
+## Rig (draft v0, locked at the end of M1c-5)
 
 One 64-joint humanoid rig serves every archetype (`assets/blender/characters/humanoid_rig.json`; positions
 are computed from the bind-pose proportions in `assets/blender/lib/rigspec.py`). Joint ids are stable and
@@ -269,3 +269,33 @@ Height 1.2000 m bare, 1.2620 m dome shell apex, 1.2625 m composition. Atlas page
 of the page used
 (1,888 of 2,048 rows): the opaque atlas is nearly full at this density, so the wardrobe of M3 and M5 needs more pages
 or a lower density (2048² at 768 px/m holds about 7.1 m² of surface). Glass 512², 25 % used; hair 512², 1.4 %.
+
+### Clips and the sleep pose (M1c-2a)
+
+Four clips at 30 fps, LINEAR keys, rotation tracks plus a pelvis translation: `idle` 4.0 s (120 frames, two 2.0 s
+breaths per loop, plus a blink), `lie_down` 1.5 s (45), `sleep` 5.0 s (150, one breath per loop, lids closed) and `get_up`
+1.5 s (45). Body tracks live in `assets/blender/characters/clips.py`; the lid tracks call `lids.lid_angles(alpha)` and
+copy none of its numbers. The lying pose: pelvis at the origin, spine horizontal, head toward +X, left side down,
+pelvis on the floor within the gate band. Gates (constants in `gates/poseMotion.ts` `POSE_LIMITS`, each with a
+control that fails it): gate 1 track structure; gate 2 seams at most 1.0 mm and any-phase joins (lids excluded) idle
+to lie_down 45 mm, sleep to get_up 20 mm; gate 3 torso surface peak to peak, idle p95 in [6.3, 24] mm, sleep p95 at
+least 2.7 mm, sleep/idle at most 0.66, breath period ratio at least 1.8; gate 4 lowest visible and opaque vertex in
+[-2, +3] mm at every key of the lying clips and the pelvis within 20 mm of its origin in all four; gate 5 the
+optimised clips against the export (in the build, right after `optimise`, not in the tree check); gate 6 eye visibility (`gates/poseEyes.ts`, `poseEyeGate.ts`: the lod0 eye rasterised
+in five head-relative views, each lid pose against the open reference: closed at most 8.9 % in sleep, at the end of
+lie_down and at the start of get_up; one idle blink of 3 to 15 frames reaching at most 30 %; lie_down and get_up
+monotone within 2 points; at least 5,000 open reference pixels per view, none skipped; a lid pivot moved along the hinge
+axis changes nothing visible and is not judged; the closed limit is one-sided, so a pivot moved down still passes at 3 and
+6 mm (it fails at 12 mm), while one moved 3 mm up, forward or back fails it) and the lod1 lid
+guard (four lid joints; 36 = 4 x 9 lid-weighted lod1 vertices, all in one primitive of one mesh, the head's four 3 x 3
+patches, every one a corner of a lid-only triangle, 32 such triangles; no lid weight elsewhere); gate 7 lod1 p95 at most 7.6 mm, lod2
+p95 at most 6.6 mm, p99 at most 20 mm (bind-pose surface transfer; lod1 is judged without its lid-weighted vertices, the
+all-vertices figure is printed beside it); gate 9 spine within 20 degrees of horizontal, arm
+fraction at least 0.80, head within 20 degrees of +X. E1 (the Blender-derived pose fixture) and E2 (the pack against
+Blender's depsgraph, with Blender's weights at most 0.5 mm, with the pack's 8-bit weights within the E2b ceilings;
+the frames it requires per clip are listed once in `poseOracle.ts` `ORACLE_FRAMES`, and a missing or extra clip or
+frame, or a clip whose last frame is not the pack's, fails) run under `assets:verify` for the cosmonaut (`verifiesPoseFixture`, `verifiesPoseOracle`); CI has no Blender and runs
+only their unit tests. The pose gates (1 to 4, 6, 7 and 9, the lod1 guard included) run only on the decoded optimised pack,
+in the tree check (`assets:check`, and the end of `assets:build`); `optimise` calls the `extra` hook once on the
+float-weight intermediate with the stage `'intermediate'` and no decoded document, where only the M1c-1 gates run.
+Remapping a joint that no clip moves is not observable until M1c-5.

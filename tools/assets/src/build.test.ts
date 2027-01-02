@@ -14,11 +14,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildTarget, rigBaseline, verifyTarget } from './build';
 import { checkRuntimeAssets } from './check';
 import { parseRigContract } from './gates/rigContract';
+import { checkPipelineFidelity } from './gates/poseFidelity';
 import { encodeKtx2 } from './ktx';
 import { createIO } from './loader';
 import type { RgbaImage } from './maps';
 import { type MapSlot, MaterialsError } from './materials';
 import { snapshot } from './packTesting';
+import { verifyPoseFixture } from './poseFixtureVerify';
+import { verifyPoseOracle } from './poseOracleVerify';
 import { testContract } from './rigTesting';
 import { type BuildEnvironment, PreflightError } from './scratch';
 import { MAPS, exportedDocument, png, stage } from './stageTesting';
@@ -74,6 +77,17 @@ vi.mock('./ktx', async () => {
 vi.mock('./verify', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./verify')>();
   return { ...actual, undetectedMutations: vi.fn(actual.undetectedMutations) };
+});
+
+// The fixture re-derivation runs Blender on its own script; only the wiring is tested here.
+vi.mock('./poseFixtureVerify', () => ({ verifyPoseFixture: vi.fn(async () => []) }));
+// The same for the E2 oracle: Blender runs its own script on the pack the verify build just made.
+vi.mock('./poseOracleVerify', () => ({ verifyPoseOracle: vi.fn(async () => []) }));
+
+// Gate 5 is the real function, wrapped so that a test can see its arguments and make it report.
+vi.mock('./gates/poseFidelity', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./gates/poseFidelity')>();
+  return { ...actual, checkPipelineFidelity: vi.fn(actual.checkPipelineFidelity) };
 });
 
 // Blender is not available in CI either: this script copies a prepared stage into `--out`, or
@@ -148,6 +162,9 @@ beforeEach(async () => {
   delete process.env.FAKE_KTX_LEVELS;
   vi.mocked(encodeKtx2).mockClear();
   vi.mocked(undetectedMutations).mockClear();
+  vi.mocked(verifyPoseFixture).mockClear();
+  vi.mocked(verifyPoseOracle).mockClear();
+  vi.mocked(checkPipelineFidelity).mockClear();
 });
 
 afterEach(async () => {
@@ -166,6 +183,40 @@ async function linkTemplateFile(name: string): Promise<void> {
 }
 
 describe('buildTarget', () => {
+  it('compares the optimised clips with the exported intermediate after the optimiser (gate 5)', async () => {
+    vi.mocked(checkPipelineFidelity).mockReturnValueOnce(['gate 5: a clip moved in the pipeline']);
+    const result = await buildTarget(
+      { ...target, checksClipFidelity: true },
+      environment(),
+      options,
+    );
+
+    expect(result.findings).toEqual(['gate 5: a clip moved in the pipeline']);
+    expect(result.promoted).toBe(false);
+    expect(checkPipelineFidelity).toHaveBeenCalledTimes(1);
+    const [intermediate, optimised] = vi.mocked(checkPipelineFidelity).mock.calls[0];
+    // The exported GLB is uncompressed; the optimised pack carries the meshopt extension.
+    expect(
+      intermediate
+        .getRoot()
+        .listExtensionsUsed()
+        .map((e) => e.extensionName),
+    ).not.toContain('EXT_meshopt_compression');
+    expect(
+      optimised
+        .getRoot()
+        .listExtensionsUsed()
+        .map((e) => e.extensionName),
+    ).toContain('KHR_texture_basisu');
+  });
+
+  it('does not run gate 5 for a target that declares no clips to keep', async () => {
+    const result = await buildTarget(target, environment(), options);
+
+    expect(result.findings).toEqual([]);
+    expect(checkPipelineFidelity).not.toHaveBeenCalled();
+  });
+
   it('promotes a build that passed every gate, and clears its run folder', async () => {
     const result = await buildTarget(target, environment(), options);
 
@@ -401,6 +452,30 @@ describe('verifyTarget', () => {
 
     expect(await readdir(sandbox.scratch)).toEqual([]);
     expect(existsSync(sandbox.runtime)).toBe(false);
+  });
+
+  it('re-derives the pose fixture for a target that asks for it, and reports what it finds', async () => {
+    expect(await verifyTarget(target, environment())).toEqual([]);
+    expect(verifyPoseFixture).not.toHaveBeenCalled();
+
+    vi.mocked(verifyPoseFixture).mockResolvedValueOnce(['the pose fixture is stale']);
+    const findings = await verifyTarget({ ...target, verifiesPoseFixture: true }, environment());
+
+    expect(verifyPoseFixture).toHaveBeenCalledTimes(1);
+    expect(findings).toEqual(['the pose fixture is stale']);
+  });
+
+  it('runs the E2 oracle on the first build for a target that asks for it, and fails on a finding', async () => {
+    expect(await verifyTarget(target, environment())).toEqual([]);
+    expect(verifyPoseOracle).not.toHaveBeenCalled();
+
+    vi.mocked(verifyPoseOracle).mockResolvedValueOnce(['E2a: the evaluator differs from Blender']);
+    const findings = await verifyTarget({ ...target, verifiesPoseOracle: true }, environment());
+
+    expect(verifyPoseOracle).toHaveBeenCalledTimes(1);
+    const [, packFile] = vi.mocked(verifyPoseOracle).mock.calls[0];
+    expect(packFile).toMatch(/tree[\\/]characters[\\/]fixture\.gltf$/);
+    expect(findings).toEqual(['E2a: the evaluator differs from Blender']);
   });
 
   it('reports two builds of the same sources that differ, and keeps both run folders', async () => {

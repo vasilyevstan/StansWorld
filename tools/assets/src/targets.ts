@@ -4,6 +4,7 @@ import type { PackChecks } from './check';
 import { checkBodyHeight } from './gates/bodyHeight';
 import { checkBodyRegions } from './gates/bodyRegions';
 import { checkHairLocks } from './gates/hairLocks';
+import { checkPoseGates } from './gates/poseGates';
 import { checkSubmissionClasses } from './gates/submissions';
 import type { RigContract } from './gates/rig';
 import { parseRigContract } from './gates/rigContract';
@@ -27,6 +28,12 @@ export interface Target {
   rigLods: RigContract['lods'];
   /** Bits for texture coordinates after quantising (characters need 14 to keep a 2K atlas sharp). */
   quantiseTexcoord?: number;
+  /** `assets:verify` also re-derives the E1 pose fixture with Blender. */
+  verifiesPoseFixture?: boolean;
+  /** `assets:verify` also compares the pack it just built with Blender's own depsgraph result (E2a and E2b). */
+  verifiesPoseOracle?: boolean;
+  /** The build compares the optimised clips with the exported intermediate (gate 5). */
+  checksClipFidelity?: boolean;
   checks: Omit<PackChecks, 'rig'>;
 }
 
@@ -131,6 +138,9 @@ export const TARGETS: Record<string, Target> = {
     rig: 'assets/blender/characters/cosmonaut.rig.json',
     rigLods: { lod1: humanoidRig.lods.lod1, lod2: humanoidRig.lods.lod2 },
     quantiseTexcoord: 14,
+    verifiesPoseFixture: true,
+    verifiesPoseOracle: true,
+    checksClipFidelity: true,
     checks: {
       parts: {
         required: COSMONAUT_REQUIRED,
@@ -146,7 +156,7 @@ export const TARGETS: Record<string, Target> = {
         { material: /^cosmo_glass$/, min: { lodH: 300, lod0: 300, lod1: 300, lod2: 300 } },
         { material: /^cosmo_hair$/, min: { lodH: 1400, lod0: 1400, lod1: 1400, lod2: 1400 } },
       ],
-      extra: (json) => [
+      extra: (json, decoded, stage) => [
         ...checkBodyRegions(json, COSMONAUT_BANDS),
         ...checkSubmissionClasses(json, COSMONAUT_PARTS, COSMONAUT_BANDS, {
           atlas: 'cosmo_atlas',
@@ -155,6 +165,8 @@ export const TARGETS: Record<string, Target> = {
         }),
         ...checkBodyHeight(json, COSMONAUT_PARTS, COSMONAUT_TOTAL_HEIGHT),
         ...checkHairLocks(json),
+        // The pose limits were measured on the 8-bit pack: never judged on the float intermediate (L64).
+        ...(stage === 'intermediate' ? [] : checkPoseGates(decoded)),
       ],
     },
   },

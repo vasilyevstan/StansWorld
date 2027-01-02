@@ -31,7 +31,7 @@ UPPER_ARM, FOREARM, HAND = 0.17, 0.15, 0.10
 KNEE_Z = 0.20
 ANKLE_Z = 0.075
 LEG_X = 0.085
-EYE_X, EYE_Y, EYE_Z = 0.075, -0.150, 0.975
+EYE_X, EYE_Y, EYE_Z = 0.050, -0.1533, 0.975  # eyeball centres of the male cosmonaut: the lid pivots follow the face
 
 
 def load_spec():
@@ -104,8 +104,8 @@ def joint_positions():
 
         lid = 22 if side == 'l' else 24
         eye = np.array([EYE_X * s, EYE_Y, EYE_Z])
-        put(f'j{lid:02d}_lid_up_{side}', eye + (0, 0, 0.012), eye + (0, -0.02, 0.012))
-        put(f'j{lid + 1:02d}_lid_lo_{side}', eye - (0, 0, 0.012), eye + (0, -0.02, -0.012))
+        put(f'j{lid:02d}_lid_up_{side}', eye, eye + (0, -0.02, 0.004))
+        put(f'j{lid + 1:02d}_lid_lo_{side}', eye, eye + (0, -0.02, -0.004))
 
         ear = 26 if side == 'l' else 28
         put(f'j{ear:02d}_ear_{side}1', (0.09 * s, 0.0, 1.15), (0.125 * s, 0.0, 1.235))
