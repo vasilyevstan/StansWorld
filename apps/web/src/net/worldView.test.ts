@@ -245,6 +245,16 @@ describe('WorldView ties', () => {
     expect(view.awakeInRange(50, 50, 100).map((p) => p.slot)).toEqual([2, 3, 4, 1]);
   });
 
+  it('measures an awake player at the last snapshot, not the first of its track', () => {
+    const view = new WorldView();
+    view.apply(enter(1, 10, 10, 10), 10_000);
+    view.apply(update(101, 1, 10), 10_050);
+    view.apply(update(102, 1, 100), 10_150);
+    expect(view.players.get(1)?.snapshots).toHaveLength(2);
+    expect(view.awakeInRange(100, 10, 1).map((p) => p.id)).toEqual([10]);
+    expect(view.awakeInRange(10, 10, 1)).toEqual([]);
+  });
+
   it('measures an awake player at the last snapshot, not the drawn pose', () => {
     const view = new WorldView();
     view.apply(enter(1, 10, 10, 10), 10_000);

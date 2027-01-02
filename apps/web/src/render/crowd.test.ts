@@ -342,4 +342,32 @@ describe('the frame the character layer receives', () => {
     const { bodies } = planFrame({ ...input, ownId: undefined });
     expect(bodies.map((b) => b.id)).toEqual([2, 3]);
   });
+
+  it('draws the own id once even when it is a listed and wanted sleeper', () => {
+    const { bodies } = planFrame({
+      ...input,
+      wanted: [1, 2, 3],
+      sleepers: [sleeper(1, 100, 100), sleeper(3, 104, 104)],
+    });
+    expect(bodies.filter((b) => b.id === 1)).toHaveLength(1);
+    expect(bodies.map((b) => b.id)).toEqual([1, 2, 3]);
+  });
+
+  it('lists the markers nearest the own position first', () => {
+    const { plan } = planFrame({
+      ...input,
+      wanted: [],
+      remotes: [],
+      sleepers: [sleeper(11, 10, 100), sleeper(12, 130, 100)],
+    });
+    expect(plan.markers.map((m) => Math.round(m.x))).toEqual([130, 10]);
+  });
+
+  it('draws an awake body at the heading of its remote pose', () => {
+    const { bodies } = planFrame({
+      ...input,
+      remotes: [{ id: 2, pose: { x: 103, z: 100, heading: 64 } }],
+    });
+    expect(bodies.find((b) => b.id === 2)?.heading).toBe(64);
+  });
 });

@@ -500,14 +500,15 @@ test('a reload inside the grace takes the live character over, where it walked t
     await enter(a.page, 'Edda');
     await enter(b.page, 'Emil');
     const spawn = await own(a.page);
-    await a.page.keyboard.down('KeyD');
+    const walk = pickWalk(spawn, (x, z) => isWalkable(world, x, z));
+    await a.page.keyboard.down(walk.key);
     let walked = 'nothing read yet';
     try {
       await expect
         .poll(async () => {
           const now = await own(a.page);
-          walked = `own (${now.x.toFixed(3)}, ${now.z.toFixed(3)}) from spawn (${spawn.x.toFixed(3)}, ${spawn.z.toFixed(3)})`;
-          return now.x - spawn.x;
+          walked = `own (${now.x.toFixed(3)}, ${now.z.toFixed(3)}) from spawn (${spawn.x.toFixed(3)}, ${spawn.z.toFixed(3)}) walking ${walk.key}`;
+          return distance(now, spawn);
         }, POLL)
         .toBeGreaterThan(2);
     } catch (error) {
@@ -516,7 +517,7 @@ test('a reload inside the grace takes the live character over, where it walked t
         { cause: error },
       );
     }
-    await a.page.keyboard.up('KeyD');
+    await a.page.keyboard.up(walk.key);
     // Emil sees her at rest where she stands: the server has the position. The reload follows at
     // once, well inside the server's 5 s checkpoint, so the saved row is still the spawn.
     await expectSeenAsMoverIs(b.page, a.page, 'Edda');
