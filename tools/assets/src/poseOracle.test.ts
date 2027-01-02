@@ -191,6 +191,20 @@ describe('the E2 verdict that assets:verify prints and fails on (GA14)', () => {
     expect(judgeOracle(await fixturePack(), oracle).join('\n')).toMatch(/E2a|E2b/);
   });
 
+  it('fails a pack whose own weights are far from Blender while its evaluator is exact, and names E2b', async () => {
+    const pack = await fixturePack();
+    for (const primitive of pack.meshes.find((m) => m.name === 'body_lod0')!.primitives) {
+      for (let v = 0; v < primitive.weights.length / 4; v++) {
+        const w = primitive.weights;
+        [w[v * 4], w[v * 4 + 1]] = [w[v * 4 + 1], w[v * 4]];
+      }
+    }
+    const oracle = await oracleWithWeights();
+    const findings = judgeOracle(pack, oracle);
+    expect(findings.join('\n')).not.toContain('E2a');
+    expect(findings.join('\n')).toContain('E2b');
+  });
+
   it('says so when a liar does not separate: the bind pose, the late frame and the 6-bit weights each get a finding', async () => {
     const still = await oracleWithWeights();
     const findings = oracleLiars(await fixturePack(), still);

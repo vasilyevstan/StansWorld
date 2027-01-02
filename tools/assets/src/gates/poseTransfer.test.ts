@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { DecodedPack } from '../decodedPack';
 import {
   SurfaceIndex,
+  measureTransfer,
   TRANSFER_LIMITS,
   judgeTransfer,
   transferCoordinates,
@@ -132,6 +134,93 @@ describe('gate 7: the bind-pose surface transfer', () => {
     expect(() => new SurfaceIndex([flat.positions], [flat.indices])).toThrow(/no triangle/);
   });
 
+  describe('measureTransfer pools per pose and takes the worst pose', () => {
+    /** lod0: one triangle on j00, which slides 0.5 m in z at t = 1; lod1: 100 vertices on the triangle, `still` of them on the static j02. */
+    const pack = (still: number): DecodedPack => {
+      const rest = { rotation: [0, 0, 0, 1], scale: [1, 1, 1] } as const;
+      const positions: number[] = [];
+      const joints: number[] = [];
+      const weights: number[] = [];
+      for (let i = 0; i < 100; i++) {
+        positions.push(0.2 + (i % 10) * 0.01, 0.2 + Math.floor(i / 10) * 0.01, 0);
+        joints.push(i >= 100 - still ? 1 : 0, 0, 0, 0);
+        weights.push(1, 0, 0, 0);
+      }
+      const primitive = (p: number[], j: number[], w: number[], idx: number[]) => ({
+        positions: Float32Array.from(p),
+        joints: Uint16Array.from(j),
+        weights: Float32Array.from(w),
+        indices: Uint32Array.from(idx),
+        material: 'm',
+        alphaMode: 'OPAQUE' as const,
+        alphaCutoff: 0.5,
+      });
+      const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+      return {
+        nodes: [
+          { name: 'j00_root', parent: -1, translation: [0, 0, 0], ...rest },
+          { name: 'j02_still', parent: -1, translation: [0, 0, 0], ...rest },
+          { name: 'body', parent: -1, translation: [0, 0, 0], ...rest },
+        ],
+        skins: [{ joints: [0, 1], inverseBind: Float64Array.from([...identity, ...identity]) }],
+        meshes: [
+          {
+            node: 2,
+            name: 'body_lod0',
+            skin: 0,
+            primitives: [
+              primitive(
+                [0, 0, 0, 1, 0, 0, 0, 1, 0],
+                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+                [0, 1, 2],
+              ),
+            ],
+          },
+          {
+            node: 2,
+            name: 'body_lod1',
+            skin: 0,
+            primitives: [primitive(positions, joints, weights, [0, 1, 2])],
+          },
+          {
+            node: 2,
+            name: 'body_lod2',
+            skin: 0,
+            primitives: [primitive(positions, joints, weights, [0, 1, 2])],
+          },
+        ],
+        animations: [
+          {
+            name: 'slide',
+            channels: [
+              {
+                node: 0,
+                path: 'translation',
+                interpolation: 'LINEAR',
+                times: Float32Array.from([0, 1]),
+                values: Float32Array.from([0, 0, 0, 0, 0, 0.5]),
+                stride: 3,
+              },
+            ],
+          },
+        ],
+      } as DecodedPack;
+    };
+    const poses = [
+      ['slide', 0],
+      ['slide', 1],
+    ] as const;
+    it('takes the p99 at 0.99 and the worst pose, not the best', () => {
+      const a = measureTransfer(pack(4), poses);
+      expect(a.lod1.vertices).toBe(100);
+      expect(a.lod1.p95).toBeLessThan(1);
+      expect(a.lod1.p99).toBeGreaterThan(400);
+      const b = measureTransfer(pack(10), poses);
+      expect(b.lod1.p95).toBeGreaterThan(400);
+    });
+  });
+
   describe('the limits (GA7): lod1 p95 7.6 mm, lod2 p95 6.6 mm, p99 20 mm for both', () => {
     const measure = (p95: number, p99: number) => ({ p95, p99, vertices: 100 });
     it('pins each limit at its boundary', () => {
@@ -150,6 +239,11 @@ describe('gate 7: the bind-pose surface transfer', () => {
         'lod2 p99',
       );
       expect(judgeTransfer({ lod1: measure(Number.NaN, 1), lod2: measure(1, 1) }, [])).toHaveLength(
+        1,
+      );
+    });
+    it('judges a NaN p99 on its own', () => {
+      expect(judgeTransfer({ lod1: measure(1, Number.NaN), lod2: measure(1, 1) }, [])).toHaveLength(
         1,
       );
     });
