@@ -285,7 +285,8 @@ optimised clips against the export (in the build, right after `optimise`, not in
 in five head-relative views, each lid pose against the open reference: closed at most 8.9 % in sleep, at the end of
 lie_down and at the start of get_up; one idle blink of 3 to 15 frames reaching at most 30 %; lie_down and get_up
 monotone within 2 points; at least 5,000 open reference pixels per view, none skipped; a lid pivot moved along the hinge
-axis changes nothing visible and is not judged, any other displacement of 3 mm fails the closed limit) and the lod1 lid
+axis changes nothing visible and is not judged; the closed limit is one-sided, so a pivot moved down still passes at 3 and
+6 mm (it fails at 12 mm), while one moved 3 mm up, forward or back fails it) and the lod1 lid
 guard (four lid joints; 36 = 4 x 9 lid-weighted lod1 vertices, all in one primitive of one mesh, the head's four 3 x 3
 patches, every one a corner of a lid-only triangle, 32 such triangles; no lid weight elsewhere); gate 7 lod1 p95 at most 7.6 mm, lod2
 p95 at most 6.6 mm, p99 at most 20 mm (bind-pose surface transfer; lod1 is judged without its lid-weighted vertices, the
