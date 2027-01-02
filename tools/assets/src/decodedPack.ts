@@ -24,6 +24,7 @@ export interface DecodedPrimitive {
   indices: Uint32Array;
   material: string;
   alphaMode: 'OPAQUE' | 'MASK' | 'BLEND';
+  alphaCutoff: number;
 }
 
 export interface DecodedMesh {
@@ -116,6 +117,7 @@ export function readDecodedPack(doc: Document): DecodedPack {
             : Uint32Array.from({ length: positions.length / 3 }, (_, i) => i),
           material: material?.getName() ?? '',
           alphaMode: material?.getAlphaMode() ?? 'OPAQUE',
+          alphaCutoff: material?.getAlphaCutoff() ?? 0.5,
         };
       }),
     });

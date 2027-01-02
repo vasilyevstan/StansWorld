@@ -48,6 +48,9 @@ function checkChannel(
       `${where}: ${times.length} times but ${values.length / stride} outputs (${stride} values each)`,
     );
   }
+  if (times.some((time) => !Number.isFinite(time))) {
+    return add(`${where}: has a time that is not a number`);
+  }
   if (Math.abs(times[0]) > GRID_TOLERANCE) add(`${where}: starts at ${fixed(times[0])} s, not 0`);
   for (let i = 0; i < times.length; i++) {
     const frame = times[i] * FPS;
@@ -106,7 +109,8 @@ export function checkClipStructure(pack: DecodedPack): string[] {
       }
       seen.add(key);
       checkChannel(clip, channel, pack, jointNodes, add);
-      if (channel.times.length > 0) ends.add(fixed(channel.times[channel.times.length - 1]));
+      const last = channel.times[channel.times.length - 1];
+      if (channel.times.length > 0 && Number.isFinite(last)) ends.add(fixed(last));
     }
     if (ends.size > 1) {
       add(`clip "${clip}": its tracks end at different times (${[...ends].sort().join(', ')} s)`);

@@ -3,6 +3,14 @@ import type { DecodedChannel, DecodedPack } from './decodedPack';
 /** Column-major 4x4 (glTF). */
 export type Mat4 = Float64Array;
 
+/** A pack the evaluator cannot pose: an unknown clip or a cyclic node hierarchy. */
+export class PoseEvaluationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PoseEvaluationError';
+  }
+}
+
 export interface PosedMesh {
   node: number;
   name: string;
@@ -99,7 +107,7 @@ export function worldMatrices(pack: DecodedPack, clip: string | null, t: number)
   }));
   if (clip !== null) {
     const animation = pack.animations.find((candidate) => candidate.name === clip);
-    if (!animation) throw new Error(`the pack has no clip "${clip}"`);
+    if (!animation) throw new PoseEvaluationError(`the pack has no clip "${clip}"`);
     for (const channel of animation.channels) {
       const target = local[channel.node];
       if (!target) continue;
@@ -112,7 +120,7 @@ export function worldMatrices(pack: DecodedPack, clip: string | null, t: number)
   const resolve = (index: number, depth = 0): Mat4 => {
     const cached = worlds[index];
     if (cached) return cached;
-    if (depth > pack.nodes.length) throw new Error('the node hierarchy has a cycle');
+    if (depth > pack.nodes.length) throw new PoseEvaluationError('the node hierarchy has a cycle');
     const { t: tr, r, s } = local[index];
     const matrix = composeTrs(tr, r, s, new Float64Array(16));
     const parent = pack.nodes[index].parent;
