@@ -94,6 +94,18 @@ describe('the cosmonaut target wires its own gates', () => {
     ]);
   });
 
+  it('runs the lod0 hair lock ceiling (MW9): the lower lock rows that hung free are not back', () => {
+    const json = cosmonautPack();
+    const hair = nodeNamed(json, 'hair_03_short_lod0');
+    const primitive = json.meshes![hair.mesh!].primitives[0];
+    json.accessors![primitive.indices!].count = 740 * 3;
+    expect(extra(json)).toEqual([]);
+    json.accessors![primitive.indices!].count = 820 * 3;
+    expect(extra(json)).toEqual([
+      'lod0: the main hair mesh has 820 triangles, over the 740 the lock rows allow (the 7fbb69c lower lock rows made 820)',
+    ]);
+  });
+
   it('pins the bands, the detail bands, the catalog detail lists and the density floors (MW5-MW8)', () => {
     expect(bands).toEqual(['lodH', 'lod0', 'lod1', 'lod2']);
     expect(parts.detailBands).toEqual(['lodH', 'lod0']);
