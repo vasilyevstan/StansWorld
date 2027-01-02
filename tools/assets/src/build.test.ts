@@ -19,6 +19,7 @@ import { createIO } from './loader';
 import type { RgbaImage } from './maps';
 import { type MapSlot, MaterialsError } from './materials';
 import { snapshot } from './packTesting';
+import { verifyPoseFixture } from './poseFixtureVerify';
 import { testContract } from './rigTesting';
 import { type BuildEnvironment, PreflightError } from './scratch';
 import { MAPS, exportedDocument, png, stage } from './stageTesting';
@@ -75,6 +76,9 @@ vi.mock('./verify', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./verify')>();
   return { ...actual, undetectedMutations: vi.fn(actual.undetectedMutations) };
 });
+
+// The fixture re-derivation runs Blender on its own script; only the wiring is tested here.
+vi.mock('./poseFixtureVerify', () => ({ verifyPoseFixture: vi.fn(async () => []) }));
 
 // Blender is not available in CI either: this script copies a prepared stage into `--out`, or
 // fails like Blender does, and can hand a different stage to every run after the first.
@@ -148,6 +152,7 @@ beforeEach(async () => {
   delete process.env.FAKE_KTX_LEVELS;
   vi.mocked(encodeKtx2).mockClear();
   vi.mocked(undetectedMutations).mockClear();
+  vi.mocked(verifyPoseFixture).mockClear();
 });
 
 afterEach(async () => {
@@ -401,6 +406,17 @@ describe('verifyTarget', () => {
 
     expect(await readdir(sandbox.scratch)).toEqual([]);
     expect(existsSync(sandbox.runtime)).toBe(false);
+  });
+
+  it('re-derives the pose fixture for a target that asks for it, and reports what it finds', async () => {
+    expect(await verifyTarget(target, environment())).toEqual([]);
+    expect(verifyPoseFixture).not.toHaveBeenCalled();
+
+    vi.mocked(verifyPoseFixture).mockResolvedValueOnce(['the pose fixture is stale']);
+    const findings = await verifyTarget({ ...target, verifiesPoseFixture: true }, environment());
+
+    expect(verifyPoseFixture).toHaveBeenCalledTimes(1);
+    expect(findings).toEqual(['the pose fixture is stale']);
   });
 
   it('reports two builds of the same sources that differ, and keeps both run folders', async () => {

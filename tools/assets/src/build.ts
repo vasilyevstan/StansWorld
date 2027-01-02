@@ -12,6 +12,7 @@ import { createIO } from './loader';
 import type { Manifest } from './manifest';
 import { optimise } from './optimise';
 import { repoRoot, runtimeAssetsDir } from './paths';
+import { verifyPoseFixture } from './poseFixtureVerify';
 import { assembleTree, promoteTree } from './release';
 import { type BuildEnvironment, preflight } from './scratch';
 import { type Target, checksForTarget, loadChecks } from './targets';
@@ -138,6 +139,7 @@ export async function verifyTarget(
   const first = await buildTarget(target, environment, { promote: false, keep: true });
   const second = await buildTarget(target, environment, { promote: false, keep: true });
   const findings = [...first.findings, ...second.findings];
+  if (target.verifiesPoseFixture) findings.push(...(await verifyPoseFixture(environment)));
   try {
     if (first.manifest && second.manifest) {
       findings.push(...compareBuilds(first.manifest, second.manifest));

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { checkParts } from './gates/parts';
 import type { GltfJson } from './gltfJson';
 import { characterJson } from './testing';
+import { clipDocument } from './poseTesting';
 import { TARGETS } from './targets';
 
 const { parts, composition, bands } = TARGETS.cosmonaut.checks;
@@ -56,7 +57,7 @@ describe('the cosmonaut target wires its own gates', () => {
 
   it('accepts a well-formed synthetic pack', () => {
     const json = cosmonautPack();
-    expect(extra(json)).toEqual([]);
+    expect(extra(json, clipDocument())).toEqual([]);
     expect(checkParts(json, parts)).toEqual([]);
   });
 
@@ -64,7 +65,7 @@ describe('the cosmonaut target wires its own gates', () => {
     const json = cosmonautPack();
     const body = json.meshes![nodeNamed(json, 'body_lodH').mesh!].primitives;
     [body[0], body[1]] = [body[1], body[0]];
-    expect(extra(json)).toEqual([
+    expect(extra(json, clipDocument())).toEqual([
       '"body_lodH" region "torso" is not below "head": the regions are out of catalog order',
     ]);
   });
@@ -73,12 +74,14 @@ describe('the cosmonaut target wires its own gates', () => {
     const fourth = cosmonautPack();
     materialsOf(fourth).push({ name: 'cosmo_extra', alphaMode: 'MASK' });
     fourth.meshes![nodeNamed(fourth, 'hair_03_short_lodH').mesh!].primitives[0].material = 3;
-    expect(extra(fourth).join('\n')).toContain(
+    expect(extra(fourth, clipDocument()).join('\n')).toContain(
       'lodH: material "cosmo_extra" is not one of the atlas, hair and glass materials',
     );
     const swapped = cosmonautPack();
     [materialsOf(swapped)[0].alphaMode, materialsOf(swapped)[2].alphaMode] = ['BLEND', undefined];
-    expect(extra(swapped).join('\n')).toContain('"cosmo_atlas" is BLEND, expected OPAQUE');
+    expect(extra(swapped, clipDocument()).join('\n')).toContain(
+      '"cosmo_atlas" is BLEND, expected OPAQUE',
+    );
   });
 
   it('runs the height gate against the recorded total (MW3, MW4)', () => {
@@ -89,7 +92,7 @@ describe('the cosmonaut target wires its own gates', () => {
         max: number[];
       }
     ).max[1] = 1.6;
-    expect(extra(tall)).toEqual([
+    expect(extra(tall, clipDocument())).toEqual([
       'lodH: the bare body is 0.945 m of a 1.262 m composition, expected 1.2 m +/- 0.05',
     ]);
   });
@@ -99,10 +102,25 @@ describe('the cosmonaut target wires its own gates', () => {
     const hair = nodeNamed(json, 'hair_03_short_lod0');
     const primitive = json.meshes![hair.mesh!].primitives[0];
     json.accessors![primitive.indices!].count = 740 * 3;
-    expect(extra(json)).toEqual([]);
+    expect(extra(json, clipDocument())).toEqual([]);
     json.accessors![primitive.indices!].count = 820 * 3;
-    expect(extra(json)).toEqual([
+    expect(extra(json, clipDocument())).toEqual([
       'lod0: the main hair mesh has 820 triangles, over the 740 the lock rows allow (the 7fbb69c lower lock rows made 820)',
+    ]);
+  });
+
+  it('fails closed when the pose gates get no decoded pack (GT2)', () => {
+    expect(extra(cosmonautPack())).toEqual(['the pose gates need the decoded pack']);
+  });
+
+  it('runs the clip structure gate on the decoded pack (gate 1)', () => {
+    const json = cosmonautPack();
+    const decoded = clipDocument();
+    const [clip] = decoded.getRoot().listAnimations();
+    clip.setName('walk');
+    expect(extra(json, decoded)).toEqual([
+      'the pack has 0 clips named "idle", expected 1',
+      'the pack has a clip "walk", which is not one of the four',
     ]);
   });
 

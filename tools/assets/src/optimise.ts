@@ -183,7 +183,7 @@ export async function optimise(options: OptimiseOptions): Promise<OptimiseResult
   const density = measureDensity(doc, sizes).sort(byName);
   findings.push(...judgeDensity(density, checks.density));
   const before = (await io.writeJSON(doc)).json as unknown as GltfJson;
-  findings.push(...checkPackStructure(before, checks));
+  findings.push(...checkPackStructure(before, checks, doc));
   // A measurement that could not be made because of a failure above would only repeat that failure.
   if (findings.length === 0) findings.push(...checkDensityCoverage(density, checks.density));
   const verticesBefore = vertexTotal(doc);

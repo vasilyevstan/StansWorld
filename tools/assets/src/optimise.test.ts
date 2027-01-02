@@ -127,6 +127,22 @@ function unreferencedAccessors(json: GltfJson): number[] {
 }
 
 describe('optimise: a good export', () => {
+  it('gives the extra hook the decoded intermediate at build time', async () => {
+    await stage(at('stage'));
+    let decoded = 0;
+    const { result } = await run(at('stage'), at('out'), {
+      checks: {
+        ...checks,
+        extra: (_json, doc) => {
+          decoded = doc?.getRoot().listSkins().length ?? -1;
+          return [];
+        },
+      },
+    });
+    expect(result.findings).toEqual([]);
+    expect(decoded).toBeGreaterThan(0);
+  });
+
   it('writes a pack that passes every runtime check, and a tree the checker accepts', async () => {
     await stage(at('stage'));
     const { result, calls } = await run(at('stage'), at('out'));
