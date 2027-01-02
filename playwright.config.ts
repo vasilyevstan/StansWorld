@@ -1,5 +1,6 @@
 import { defineConfig } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { e2eDataDir } from './tests/e2e/owned-dir';
 import { TEST_TIMERS } from './tests/e2e/timers';
@@ -31,6 +32,27 @@ const serverEnv = {
   VITE_STANSWORLD_TEST_TIMERS: JSON.stringify(TEST_TIMERS.client),
 };
 
+// The character runtime's spec has a server and a database of its own (inside the suite's data
+// directory, so the teardown removes it): a spawn comes from the character id, and the characters
+// it makes must not move the ids, nor leave sleepers and props, in front of world.spec.ts.
+const charactersServerPort = 3402;
+const charactersWebPort = 5403;
+const charactersDataDir = join(dataDir, 'characters');
+mkdirSync(charactersDataDir, { recursive: true });
+const charactersEnv = {
+  ...serverEnv,
+  PORT: String(charactersServerPort),
+  WEB_PORT: String(charactersWebPort),
+  DATA_DIR: charactersDataDir,
+};
+
+const browserUse = {
+  // Software WebGL, so browser tests render the same on CI and on a laptop.
+  launchOptions: {
+    args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+  },
+};
+
 export default defineConfig({
   testDir: './tests/e2e',
   testMatch: '**/*.spec.ts',
@@ -39,19 +61,35 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 10_000 },
   use: {
-    baseURL: `http://127.0.0.1:${webPort}`,
-    // Software WebGL, so browser tests render the same on CI and on a laptop.
-    launchOptions: {
-      args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-    },
     trace: { mode: 'retain-on-failure', screenshots: false },
     screenshot: 'only-on-failure',
   },
+  projects: [
+    {
+      name: 'app',
+      testIgnore: '**/characters.spec.ts',
+      use: { ...browserUse, baseURL: `http://127.0.0.1:${webPort}` },
+    },
+    {
+      name: 'characters',
+      testMatch: '**/characters.spec.ts',
+      use: { ...browserUse, baseURL: `http://127.0.0.1:${charactersWebPort}` },
+    },
+  ],
   webServer: [
     {
       command: 'npm run dev',
       url: `http://127.0.0.1:${webPort}`,
       env: serverEnv,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+    {
+      // The same as `npm run dev`; Vite is told to bypass its one-dev-server-a-project lock.
+      command:
+        'npx concurrently -k -n server,web "npm run dev -w @stansworld/server" "npm run dev -w @stansworld/web -- --bypass-lock"',
+      url: `http://127.0.0.1:${charactersWebPort}`,
+      env: charactersEnv,
       reuseExistingServer: false,
       timeout: 60_000,
     },

@@ -7,3 +7,5 @@ package-lock.json
 playwright-report
 test-results
 data
+# Built by `npm run assets:build`; their hashes are pinned, so they are not reformatted.
+tests/fixtures/assets
