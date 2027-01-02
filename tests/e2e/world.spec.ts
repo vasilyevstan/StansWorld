@@ -646,8 +646,22 @@ const project = (page: Page, x: number, y: number, z: number) =>
     ([px, py, pz]) => (window as unknown as RenderWin).__stansworld.render.project(px, py, pz),
     [x, y, z],
   );
-const setYaw = (page: Page, rad: number) =>
-  page.evaluate((r) => (window as unknown as RenderWin).__stansworld.render.setCameraYaw(r), rad);
+// The scene chunk loads lazily, so on a slow runner the first frames have no counters yet: the
+// yaw is applied, and awaited, only once the scene exists.
+async function setYaw(page: Page, rad: number) {
+  await expect
+    .poll(async () => {
+      if (!(await counters3(page))) return 'the scene is not created yet';
+      await page.evaluate(
+        (r) => (window as unknown as RenderWin).__stansworld.render.setCameraYaw(r),
+        rad,
+      );
+      return Math.abs(((await counters3(page))?.camera.yaw ?? NaN) - rad) < 1e-5
+        ? 'set'
+        : 'the camera yaw has not reached the value yet';
+    }, POLL)
+    .toBe('set');
+}
 const colourGap = (a: Rgba, b: Rgba) =>
   Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
 const SKY: Rgba = [0x9c, 0xc9, 0xe8, 255];
