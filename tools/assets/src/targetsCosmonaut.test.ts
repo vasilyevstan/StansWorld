@@ -161,6 +161,8 @@ describe('the cosmonaut target wires its own gates', () => {
   it('asks assets:verify to re-derive the E1 pose fixture', () => {
     expect(TARGETS.cosmonaut.verifiesPoseFixture).toBe(true);
     expect(TARGETS.cosmonaut.verifiesPoseOracle).toBe(true);
+    expect(TARGETS.cosmonaut.verifiesBand).toBe(true);
+    expect(TARGETS.fixture.verifiesBand).toBeUndefined();
     expect(TARGETS.fixture.verifiesPoseOracle).toBeUndefined();
     expect(TARGETS.cosmonaut.checksClipFidelity).toBe(true);
     expect(TARGETS.fixture.verifiesPoseFixture).toBeUndefined();
