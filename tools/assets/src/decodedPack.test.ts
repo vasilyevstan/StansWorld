@@ -89,4 +89,33 @@ describe('the decoded-pack reader on data compressed by the real encoder', () =>
       expect(error).toBeLessThan(0.5);
     }
   });
+
+  // P55: gate 6 decides what occludes from the material's alpha mode and cutoff.
+  it('reads the alpha mode and cutoff of every primitive material', () => {
+    const doc = skinnedDocument();
+    const [mesh] = doc.getRoot().listMeshes();
+    const [base] = mesh.listPrimitives();
+    base.setMaterial(doc.createMaterial('solid').setAlphaMode('OPAQUE'));
+    const added: [string, 'MASK' | 'BLEND', number][] = [
+      ['cut', 'MASK', 0.3],
+      ['glass', 'BLEND', 0.5],
+    ];
+    for (const [name, mode, cutoff] of added) {
+      mesh.addPrimitive(
+        doc
+          .createPrimitive()
+          .setAttribute('POSITION', base.getAttribute('POSITION')!)
+          .setAttribute('JOINTS_0', base.getAttribute('JOINTS_0')!)
+          .setAttribute('WEIGHTS_0', base.getAttribute('WEIGHTS_0')!)
+          .setIndices(base.getIndices())
+          .setMaterial(doc.createMaterial(name).setAlphaMode(mode).setAlphaCutoff(cutoff)),
+      );
+    }
+    const primitives = readDecodedPack(doc).meshes[0].primitives;
+    expect(primitives.map((p) => [p.material, p.alphaMode, p.alphaCutoff])).toEqual([
+      ['solid', 'OPAQUE', 0.5],
+      ['cut', 'MASK', 0.3],
+      ['glass', 'BLEND', 0.5],
+    ]);
+  });
 });

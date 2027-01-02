@@ -163,4 +163,108 @@ describe('gate 1: the clip set and its structure', () => {
     for (const channel of clip(doc, 'idle').listChannels()) channel.dispose();
     expect(findings(doc)).toEqual(['clip "idle" has no tracks']);
   });
+
+  const retime = (doc: Document, name: string, times: number[]) => {
+    for (const channel of clip(doc, name).listChannels()) {
+      channel.getSampler()!.getInput()!.setArray(Float32Array.from(times));
+    }
+  };
+  const valuesOf = (doc: Document, name: string, path: string) =>
+    track(doc, name, path).getSampler()!.getOutput()!;
+
+  // P05: the grid tolerance is a sixth of a millisecond.
+  it('allows a key 1e-4 s off the grid and rejects one 2.5e-4 s off', () => {
+    const near = clipDocument();
+    track(near, 'idle', 'rotation')
+      .getSampler()!
+      .getInput()!
+      .setArray(Float32Array.from([0, 2 + 1e-4, 4]));
+    expect(findings(near)).toEqual([]);
+    const far = clipDocument();
+    track(far, 'idle', 'rotation')
+      .getSampler()!
+      .getInput()!
+      .setArray(Float32Array.from([0, 2 + 2.5e-4, 4]));
+    expect(findings(far)).toEqual([
+      expect.stringContaining('key 1 at 2.0003 s is off the 30 fps grid'),
+    ]);
+  });
+
+  // P09b: the maximum of each range is enforced, and the maximum itself passes.
+  it('rejects a clip one step over its maximum duration and accepts the maximum', () => {
+    for (const [name, max, over] of [
+      ['idle', 6, 6.5],
+      ['lie_down', 2.5, 2.6],
+      ['sleep', 6, 6.5],
+      ['get_up', 2.5, 2.6],
+    ] as const) {
+      const exact = clipDocument();
+      retime(exact, name, [0, 1, max]);
+      expect(findings(exact)).toEqual([]);
+      const long = clipDocument();
+      retime(long, name, [0, 1, over]);
+      expect(findings(long)).toEqual([
+        `clip "${name}" lasts ${over.toFixed(4)} s, expected ${CLIP_DURATIONS[name].join(' to ')} s`,
+      ]);
+    }
+  });
+
+  // P11
+  it('rejects two tracks on one node and path and names the joint and the path', () => {
+    const doc = clipDocument();
+    const original = track(doc, 'idle', 'rotation');
+    clip(doc, 'idle').addChannel(
+      doc
+        .createAnimationChannel()
+        .setTargetNode(original.getTargetNode()!)
+        .setTargetPath('rotation')
+        .setSampler(original.getSampler()!),
+    );
+    expect(findings(doc)).toEqual(['clip "idle": two tracks on j02_spine1.rotation']);
+  });
+
+  // P16
+  it('rejects NaN and Infinity in translation and rotation values, and a NaN quaternion that passes the unit test', () => {
+    for (const [path, stride, joint] of [
+      ['translation', 3, 'j01_pelvis'],
+      ['rotation', 4, 'j02_spine1'],
+    ] as const) {
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        const doc = clipDocument();
+        const output = valuesOf(doc, 'idle', path);
+        const array = Float32Array.from(output.getArray()!);
+        array[stride + 1] = bad;
+        output.setArray(array);
+        expect(findings(doc)).toContain(
+          `clip "idle", track ${joint}.${path}: has a value that is not a number`,
+        );
+      }
+    }
+    const quaternion = clipDocument();
+    const output = valuesOf(quaternion, 'idle', 'rotation');
+    const array = Float32Array.from(output.getArray()!);
+    array[4] = Number.NaN;
+    output.setArray(array);
+    expect(findings(quaternion)).toEqual([
+      'clip "idle", track j02_spine1.rotation: has a value that is not a number',
+    ]);
+  });
+
+  it('rejects a NaN time, also on a one-key channel, with its own message', () => {
+    const one = clipDocument();
+    const translation = track(one, 'idle', 'translation').getSampler()!;
+    translation.getInput()!.setArray(Float32Array.from([Number.NaN]));
+    translation.getOutput()!.setArray(Float32Array.from([0, 0.5, 0]));
+    expect(findings(one)).toEqual([
+      'clip "idle", track j01_pelvis.translation: has a time that is not a number',
+    ]);
+    const middle = clipDocument();
+    track(middle, 'sleep', 'rotation')
+      .getSampler()!
+      .getInput()!
+      .setArray(Float32Array.from([0, Number.NaN, 4]));
+    expect(findings(middle)).toEqual([
+      'clip "sleep", track j02_spine1.rotation: has a time that is not a number',
+    ]);
+  });
 });
