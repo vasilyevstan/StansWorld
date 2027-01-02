@@ -23,17 +23,18 @@ import numpy as np  # noqa: E402
 from lib import cli, contact, rigspec, scene  # noqa: E402
 import cosmonaut  # noqa: E402
 
-SPACING = 0.9
+SPACING = 0.9  # 0.75 with three bodies
 # name: (distance m, crop w, crop h, zoom); wider than contact.DISTANCES so two bodies fit
-DIST = {'close': (1.5, 1500, 1000, 1), 'three': (3.0, 1000, 500, 1), 'mid': (8.0, 320, 200, 3), 'far': (40.0, 80, 48, 10)}
+DIST = {'close': (1.5, 1900, 1000, 1), 'three': (3.0, 900, 500, 1), 'mid': (8.0, 360, 200, 3), 'far': (40.0, 80, 48, 10)}
 POSE_DIST = {'close': (1.5, 1300, 520, 1), 'six': (6.0, 400, 160, 3)}
 POSE_FOCUS = (0.05, 0.0, 0.14)
 SLICES = {'shoulder': 0.69, 'chest': 0.60, 'waist': 0.50, 'hip': 0.40, 'thigh': 0.28, 'knee': 0.20}
 
 
-def build_pair(band, assets, nodes):
+def build_pair(band, assets, nodes, bodies=('male', 'female')):
     pair = {}
-    for body, x in (('male', -SPACING / 2), ('female', SPACING / 2)):
+    for i, body in enumerate(bodies):
+        x = (i - (len(bodies) - 1) / 2) * SPACING
         arm, objs, _stats = cosmonaut.build_character((band,), assets, suffix=f'_{body}_{band}', location=(x, 0, 0),
                                                       nodes=nodes, body=body)
         arm.hide_render = True
@@ -137,6 +138,7 @@ def main():
         p.add_argument('--sheets', default='close:lodH,close:lod0,mid:lod0,far:lod0')
         p.add_argument('--views', default='front,threeq,back')
         p.add_argument('--measure', action='store_true')
+        p.add_argument('--bodies', default='male,female')  # the figures of a sheet, left to right
         p.add_argument('--pose', default='')  # clip:frame, e.g. sleep:0
 
     args = cli.parse_args(configure)
@@ -151,6 +153,8 @@ def main():
     nodes = [n for n in cosmonaut.NODES if n != 'hair_03_short_cropped']
     short = contact.sha256_of([ROOT / 'characters' / 'cosmonaut.py', ROOT / 'lib' / 'bodies.py', ROOT / 'lib' / 'rigspec.py',
                                ROOT / 'body_sheet.py'], ' '.join(sys.argv[sys.argv.index('--') + 1:]))[:10]
+    if args.bodies.count(',') == 2:
+        globals()['SPACING'] = 0.75
     if args.pose:
         clip, _, frame = args.pose.partition(':')
         pose_pair('lod0', assets, nodes, clip, int(frame or 0), out, args.look, cam, lights, look)
@@ -161,7 +165,8 @@ def main():
         dist, band = item.split(':')
         wanted.setdefault(band, []).append(dist)
     for band, dists in wanted.items():
-        pair = build_pair(band, assets, nodes)
+        figures = tuple(args.bodies.split(','))
+        pair = build_pair(band, assets, nodes, figures)
         for dist in dists:
             distance, cw, ch, k = DIST[dist]
             tiles = []
@@ -169,7 +174,7 @@ def main():
                 turn(pair, contact.VIEWS[view])
                 contact.place_rig(cam, lights, look, 0.0, distance, (0, 0, contact.FOCUS_Z))
                 img = contact.render_crop(cam, distance, cw, ch, out / f'{band}_{dist}_{view}_{args.look}_1to1.png')
-                tiles.append((f'{view}  {distance:g} m  x{k}  (male left, female right)', contact.zoom(img, k)))
+                tiles.append((f'{view}  {distance:g} m  x{k}  ({" | ".join(figures)})', contact.zoom(img, k)))
             title = [f'cosmonaut bodies {band}  {dist} {distance:g} m  look={args.look}', f'inputs sha256 {short}']
             contact.save_srgb(out / f'sheet_{band}_{dist}_{args.look}.png', contact.make_sheet(title, tiles))
         if args.measure and band == 'lod0':

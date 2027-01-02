@@ -14,15 +14,21 @@ TORSO_MALE = [
     (0.722, 0.125, 0.090), (0.738, 0.066, 0.058), (0.745, 0.0, 0.0),
 ]
 # Female: the same rows (so the same loft stations), narrower shoulders and waist, wider hips, a softer chest.
-_FEMALE_W = (1.0, 1.06, 1.06, 1.06, 1.06, 0.94, 0.90, 0.90, 0.92, 0.89, 0.90, 0.95, 1.0)
-_FEMALE_D = (1.0, 0.92, 0.92, 0.92, 0.95, 1.0, 1.0, 1.0, 1.05, 1.03, 1.0, 1.0, 1.0)
+_FEMALE_A_W = (1.0, 1.06, 1.06, 1.06, 1.06, 0.94, 0.90, 0.90, 0.92, 0.89, 0.90, 0.95, 1.0)
+_FEMALE_A_D = (1.0, 0.92, 0.92, 0.92, 0.95, 1.0, 1.0, 1.0, 1.05, 1.03, 1.0, 1.0, 1.0)
+TORSO_FEMALE_A = [(z, round(w * kw, 4), round(d * kd, 4)) for (z, w, d), kw, kd in zip(TORSO_MALE, _FEMALE_A_W, _FEMALE_A_D)]
+# B: shoulder line -14 %, waist -13 %, hips +8 %, chest depth as A; the crotch rows are shallower with the thinner thighs.
+_FEMALE_W = (1.0, 1.08, 1.08, 1.08, 1.08, 0.95, 0.87, 0.87, 0.90, 0.86, 0.87, 0.93, 1.0)
+_FEMALE_D = (1.0, 0.88, 0.88, 0.88, 0.92, 1.0, 1.0, 1.0, 1.05, 1.03, 1.0, 1.0, 1.0)
 TORSO_FEMALE = [(z, round(w * kw, 4), round(d * kd, 4)) for (z, w, d), kw, kd in zip(TORSO_MALE, _FEMALE_W, _FEMALE_D)]
 
 BODIES = {
-    'male': dict(name='male', appearance_bit=0, shoulder_x=0.17, clav_x=0.05, leg_x=0.085, limb=1.0,
+    'male': dict(name='male', appearance_bit=0, shoulder_x=0.17, clav_x=0.05, leg_x=0.085, limb=(1.0, 1.0, 1.0), pack_x=1.0, belt_dz=0.0, belt_fit=False,
                  torso=TORSO_MALE),
-    'female': dict(name='female', appearance_bit=1, shoulder_x=0.153, clav_x=0.045, leg_x=0.089, limb=0.94,
-                   torso=TORSO_FEMALE),
+    'female_a': dict(name='female_a', appearance_bit=1, shoulder_x=0.153, clav_x=0.045, leg_x=0.089, limb=(0.94, 0.94, 0.94), pack_x=1.0, belt_dz=0.0, belt_fit=False,
+                   torso=TORSO_FEMALE_A),
+    'female': dict(name='female', appearance_bit=1, shoulder_x=0.146, clav_x=0.043, leg_x=0.089,
+                   limb=(0.88, 0.92, 0.97), pack_x=0.92, belt_dz=0.012, belt_fit=True, torso=TORSO_FEMALE),
 }
 
 _current = 'male'
