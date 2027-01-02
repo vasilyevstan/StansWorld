@@ -35,6 +35,25 @@ describe('mergeClass', () => {
     expect(a.getAttribute('position').count).toBe(4);
   });
 
+  it('refuses each way two parts can differ, and names the class mismatch', () => {
+    const base = (): BufferGeometry => part(4, 2, 1);
+    const flat = base();
+    flat.setIndex(null);
+    const wideJoints = base();
+    wideJoints.setAttribute('skinIndex', new BufferAttribute(new Uint16Array(4 * 2), 2));
+    const normalized = base();
+    normalized.setAttribute(
+      'skinIndex',
+      new BufferAttribute(new Uint16Array(4 * 4).fill(1), 4, true),
+    );
+    const otherSize = base();
+    otherSize.setAttribute('position', new BufferAttribute(new Float32Array(4 * 2), 2));
+    for (const odd of [flat, wideJoints, normalized, otherSize]) {
+      expect(() => mergeClass([base(), odd])).toThrow(/differ in attributes/);
+      expect(() => mergeClass([odd, base()])).toThrow(/differ in attributes/);
+    }
+  });
+
   it('refuses parts whose attributes do not match, and an empty list', () => {
     const odd = part(4, 2, 2);
     odd.deleteAttribute('skinWeight');

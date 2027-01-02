@@ -6,6 +6,11 @@ import { TIER_CAP_BYTES, tierVerdict } from './tier';
 const MIB = 1024 * 1024;
 
 describe('textureBytes', () => {
+  it('counts a level that has shrunk past one texel as one texel', () => {
+    // 4x4, 2x2, 1x1 and a fourth level that is still 1x1
+    expect(textureBytes('RGBA8', 4, 4, 4)).toBe((16 + 4 + 1 + 1) * 4);
+  });
+
   it('counts 4 bytes a texel over the whole mip chain for RGBA8', () => {
     expect(textureBytes('RGBA8', 4, 4, 1)).toBe(64);
     // 256*256 + 128*128 + ... + 1 texels

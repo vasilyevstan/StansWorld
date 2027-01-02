@@ -669,6 +669,61 @@ test('T4 disposing twice is harmless and using a disposed instance throws the ty
   });
 });
 
+// ---- T2 and T4 additions -----------------------------------------------------------------------------
+
+test('T2 a playing character moves with the running scene, with no advance from the test', async ({
+  browser,
+}) => {
+  await withPlayer(browser, 'Tessp', async ({ page }) => {
+    const id = await call(page, 'spawnCharacter', {
+      pack: PACK_A,
+      band: 'lod0',
+      at: await placeInView(page),
+    });
+    await call(page, 'playCharacter', id, 'wave', 0);
+    const start = await call(page, 'jointRotation', id, 'j05_hand_l');
+    await expect
+      .poll(
+        async () => angleBetween(await call(page, 'jointRotation', id, 'j05_hand_l'), start) > 0.05,
+        { ...POLL, message: `the hand of a playing wave never left its first rotation ${start}` },
+      )
+      .toBe(true);
+    await call(page, 'disposeCharacter', id);
+  });
+});
+
+test('T4 a pack that stays loaded does not grow while other instances come and go', async ({
+  browser,
+}) => {
+  await withPlayer(browser, 'Tessq', async ({ page }) => {
+    const at = await placeInView(page);
+    const keep = await call(page, 'spawnCharacter', { pack: PACK_A, band: 'lod0', at });
+    await nextFrames(page);
+    const base = await resident(page);
+    for (let i = 0; i < 12; i++) {
+      const id = await call(page, 'spawnCharacter', {
+        pack: PACK_A,
+        band: BANDS[i % BANDS.length],
+        at,
+        parts: i % 3 === 0 ? ['body'] : undefined,
+      });
+      if (i === 0)
+        expect(
+          (await call(page, 'characterLedger')).assets,
+          'two instances of one pack share one loaded pack',
+        ).toBe(1);
+      await nextFrames(page);
+      await call(page, 'disposeCharacter', id);
+    }
+    const end = await resident(page);
+    expect(end.geometries, 'geometries').toBe(base.geometries);
+    expect(end.textures, 'textures').toBe(base.textures);
+    expect(end.ledger.mergedGeometries, 'merged geometries').toBe(base.ledger.mergedGeometries);
+    expect(end.ledger.instances, 'instances').toBe(1);
+    await call(page, 'disposeCharacter', keep);
+  });
+});
+
 // ---- T5: what loads, and when ------------------------------------------------------------------------
 
 test('T5 the runtime and the decoders are fetched at the first pack, not before', async ({
