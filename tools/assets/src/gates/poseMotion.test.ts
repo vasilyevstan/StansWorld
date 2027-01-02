@@ -71,6 +71,8 @@ describe('the limits of the pose gates sit where the ruling put them (GA4 to GA6
     expect(judgeBreath(breath(10, 2, 4), breath(2.7, 1, 5))).toEqual([]);
     expect(judgeBreath(breath(10, 2, 4), breath(6.61, 1, 5))[0]).toContain('of idle');
     expect(judgeBreath(breath(10, 2, 4), breath(6.6, 1, 5))).toEqual([]);
+    expect(judgeBreath(breath(10, 2, 4), breath(3, 0, 5)).join('\n')).toContain('no breath');
+    expect(judgeBreath(breath(10, 0, 4), breath(3, 1, 5)).join('\n')).toContain('no breath');
     // periods 2.0 s (idle) and 5.0 s (sleep): ratio 2.5. Two breaths in the sleep loop make 1.25.
     expect(judgeBreath(breath(10, 2, 4), breath(3, 2, 5))[0]).toContain('period');
     expect(judgeBreath(breath(10, 2, 4), breath(3, 1, 3.6))).toEqual([]);

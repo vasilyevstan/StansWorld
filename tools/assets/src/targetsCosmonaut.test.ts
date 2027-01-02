@@ -253,5 +253,155 @@ describe('the cosmonaut target wires its own gates', () => {
       expect(gate(3, doc).join('\n')).toContain('of idle');
       expect(gate(3, clipDocument())).toEqual([]);
     });
+
+    describe('liars of the gate 4, 9 and 2 rulings (GA4 to GA6), one edit each on the base pack', () => {
+      type Q = [number, number, number, number];
+      const about = (axis: 'x' | 'y' | 'z', degrees: number): Q => {
+        const s = Math.sin((degrees * Math.PI) / 360);
+        const c = Math.cos((degrees * Math.PI) / 360);
+        return axis === 'x' ? [s, 0, 0, c] : axis === 'y' ? [0, s, 0, c] : [0, 0, s, c];
+      };
+      const mul = (a: Q, b: Q): Q => [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+      ];
+      const lie = (q: Q) => (doc: Document) =>
+        edit(doc, 'sleep', 'j01_pelvis', 'rotation', (v) => {
+          for (let i = 0; i < v.length; i += 4) v.set(q, i);
+        });
+      const shift =
+        (clip: string, axis: 0 | 1 | 2, metres: number, keys?: number[]) => (doc: Document) =>
+          edit(doc, clip, 'j01_pelvis', 'translation', (v) => {
+            for (let i = axis; i < v.length; i += 3) {
+              if (!keys || keys.includes(i / 3)) v[i] += metres;
+            }
+          });
+      const base = about('z', -90);
+      const findings = (n: number, liar: (doc: Document) => void): string => {
+        const doc = clipDocument();
+        liar(doc);
+        return gate(n, doc).join('\n');
+      };
+
+      it('gate 9: the right side down, the head toward -X, the head below the pelvis, supine, prone', () => {
+        // Each pose keeps every other gate 9 condition true, so only its own measure can fail.
+        expect(findings(9, lie(mul(about('x', 180), base)))).toContain('arm fraction');
+        const headMinusX = findings(9, lie(mul(about('y', 180), base)));
+        expect(headMinusX).toContain('from +X');
+        expect(headMinusX).not.toContain('arm fraction');
+        const headBelow = findings(9, lie(about('z', -120)));
+        expect(headBelow).toContain('from horizontal');
+        expect(headBelow).not.toContain('arm fraction');
+        expect(findings(9, lie(mul(about('x', 90), base)))).toContain('arm fraction');
+        expect(findings(9, lie(mul(about('x', -90), base)))).toContain('arm fraction');
+        expect(findings(9, lie(base))).toBe('');
+      });
+
+      it('gate 4: get_up and lie_down hovering like sleep does', () => {
+        expect(findings(4, shift('get_up', 1, 0.02))).toContain('get_up frame');
+        expect(findings(4, shift('lie_down', 1, 0.02))).toContain('lie_down frame');
+      });
+
+      it('gate 4: the idle pelvis 25 mm off in x, and in z', () => {
+        expect(findings(4, shift('idle', 0, 0.025))).toContain('idle frame');
+        expect(findings(4, shift('idle', 2, 0.025))).toContain('idle frame');
+        expect(findings(4, shift('idle', 0, 0.019))).toBe('');
+      });
+
+      it('gate 4: a cutout below the floor is a visible finding, not an opaque one', () => {
+        const doc = clipDocument();
+        const mesh = doc
+          .getRoot()
+          .listMeshes()
+          .find((m) => m.getName() === 'dome_lod0')!;
+        const primitive = mesh.listPrimitives()[0];
+        primitive.getMaterial()!.setAlphaMode('MASK');
+        const position = primitive.getAttribute('POSITION')!;
+        const values = Float32Array.from(position.getArray()!);
+        for (let i = 0; i < values.length; i += 3) values[i] += 0.1;
+        position.setArray(values);
+        const out = gate(4, doc).join('\n');
+        expect(out).toContain('lowest visible');
+        expect(out).not.toContain('lowest opaque');
+      });
+
+      it('gate 4: a lod1 or lod2 mesh below the floor is not judged', () => {
+        const doc = clipDocument();
+        // Lowering is in x because the lying pose turns x into height; the plates stay small so gate 7 stays cheap.
+        for (const name of ['plate_lod1', 'plate_lod2']) {
+          const mesh = doc
+            .getRoot()
+            .listMeshes()
+            .find((m) => m.getName() === name)!;
+          const position = mesh.listPrimitives()[0].getAttribute('POSITION')!;
+          position.setArray(
+            Float32Array.from(position.getArray()!, (v, i) => (i % 3 === 0 ? v + 0.1 : v)),
+          );
+        }
+        expect(gate(4, doc)).toEqual([]);
+      }, 30_000);
+
+      it('gate 2: a get_up that does not end where idle begins', () => {
+        const last = 45;
+        const out = findings(2, shift('get_up', 0, 0.01, [last]));
+        expect(out).toContain('get_up end to idle frame 0');
+      });
+
+      it('gate 2: an any-phase join that is bad only at a later frame of the from-clip', () => {
+        const body = findings(2, shift('idle', 0, 0.06, [10]));
+        expect(body).toContain('join idle to lie_down frame 0');
+        expect(body).not.toContain('seam idle loop');
+      });
+
+      it('gate 2: a lid-only edit of the same size does not fail the join', () => {
+        const doc = clipDocument();
+        const idle = doc
+          .getRoot()
+          .listAnimations()
+          .find((a) => a.getName() === 'idle')!;
+        const lid = doc
+          .getRoot()
+          .listNodes()
+          .find((n) => n.getName() === 'j22_lid_up_l')!;
+        // Lid vertices sit 0.5 m from their joint in both bands, so a 10 degree turn moves them about 87 mm.
+        for (const name of ['body__eyelids_lod0', 'body__eyelids_lod1']) {
+          const position = doc
+            .getRoot()
+            .listMeshes()
+            .find((m) => m.getName() === name)!
+            .listPrimitives()[0]
+            .getAttribute('POSITION')!;
+          position.setArray(
+            Float32Array.from(position.getArray()!, (v, i) => (i % 3 === 1 ? v + 0.5 : v)),
+          );
+        }
+        const times = idle.listSamplers()[0].getInput()!;
+        const out = new Float32Array(times.getCount() * 4);
+        for (let k = 0; k < times.getCount(); k++) {
+          const half = k === 10 ? (10 * Math.PI) / 360 : 0;
+          out.set([Math.sin(half), 0, 0, Math.cos(half)], k * 4);
+        }
+        const sampler = doc
+          .createAnimationSampler()
+          .setInterpolation('LINEAR')
+          .setInput(times)
+          .setOutput(
+            doc.createAccessor().setType('VEC4').setArray(out).setBuffer(times.getBuffer()),
+          );
+        idle
+          .addSampler(sampler)
+          .addChannel(
+            doc
+              .createAnimationChannel()
+              .setTargetNode(lid)
+              .setTargetPath('rotation')
+              .setSampler(sampler),
+          );
+        // Every gate, so a finding of gate 1 that stops the motion gates cannot pass this test vacuously.
+        expect(extra(cosmonautPack(), doc)).toEqual([]);
+      });
+    });
   });
 });
