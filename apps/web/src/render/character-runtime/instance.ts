@@ -89,9 +89,22 @@ export class CharacterInstance {
   setBand(band: Band): void {
     this.live();
     if (band === this.bandNow) return;
-    this.teardown();
+    let failed = false;
+    let first: unknown;
+    try {
+      this.teardown();
+    } catch (error) {
+      failed = true;
+      first = error;
+    }
     this.bandNow = band;
-    this.build(band);
+    try {
+      this.build(band);
+    } catch (error) {
+      if (!failed) first = error;
+      failed = true;
+    }
+    if (failed) throw first;
   }
 
   // Starts a clip from its beginning; the one playing fades out over `fadeS` seconds while this
@@ -182,6 +195,11 @@ export class CharacterInstance {
   dispose(): Promise<void> {
     if (this.done) return this.done;
     this.disposed = true;
+    // the memo exists before any user code runs, so a listener that disposes again gets this one
+    let settle!: (result: Promise<void>) => void;
+    this.done = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
     let failed = false;
     let first: unknown;
     try {
@@ -204,13 +222,15 @@ export class CharacterInstance {
     } catch (error) {
       giveBack = Promise.reject(error);
     }
-    this.done = giveBack.then(
-      () => {
-        if (failed) throw first;
-      },
-      (error: unknown) => {
-        throw failed ? first : error;
-      },
+    settle(
+      giveBack.then(
+        () => {
+          if (failed) throw first;
+        },
+        (error: unknown) => {
+          throw failed ? first : error;
+        },
+      ),
     );
     return this.done;
   }
@@ -228,27 +248,43 @@ export class CharacterInstance {
     const plan = this.asset.plan.bands[band];
     const rig = this.rigs.get(band) as Rig;
     const selection = selectionKey(this.asset.plan.parts, this.options.parts);
-    for (const cls of plan.classes) {
-      const planned = plan.meshes.filter((m) => m.class === cls && this.parts.includes(m.part));
-      if (planned.length === 0) continue;
-      const nodes = planned.map((m) => this.asset.meshNode(m.node));
-      if (this.options.merge === false) {
-        for (const node of nodes)
-          this.add(node.geometry, node.material as Material, node.name, rig);
-        continue;
+    let failed = false;
+    let first: unknown;
+    // a listener that throws on attach must not leave a mesh out of the band
+    const add = (geometry: SkinnedMesh['geometry'], material: Material, name: string): void => {
+      try {
+        this.add(geometry, material, name, rig);
+      } catch (error) {
+        if (!failed) first = error;
+        failed = true;
       }
-      const material = nodes[0].material as Material;
-      if (nodes.some((n) => n.material !== material))
-        throw new CharacterRuntimeError(
-          'material-mismatch',
-          `the ${cls} parts of band ${band} do not share one material, so they cannot be one draw`,
+    };
+    try {
+      for (const cls of plan.classes) {
+        const planned = plan.meshes.filter((m) => m.class === cls && this.parts.includes(m.part));
+        if (planned.length === 0) continue;
+        const nodes = planned.map((m) => this.asset.meshNode(m.node));
+        if (this.options.merge === false) {
+          for (const node of nodes) add(node.geometry, node.material as Material, node.name);
+          continue;
+        }
+        const material = nodes[0].material as Material;
+        if (nodes.some((n) => n.material !== material))
+          throw new CharacterRuntimeError(
+            'material-mismatch',
+            `the ${cls} parts of band ${band} do not share one material, so they cannot be one draw`,
+          );
+        const held = this.asset.acquireMerged(band, selection, cls, () =>
+          mergeClass(nodes.map((n) => n.geometry)),
         );
-      const held = this.asset.acquireMerged(band, selection, cls, () =>
-        mergeClass(nodes.map((n) => n.geometry)),
-      );
-      this.heldGeometries.push(held.key);
-      this.add(held.geometry, material, `${band}_${cls}`, rig);
+        this.heldGeometries.push(held.key);
+        add(held.geometry, material, `${band}_${cls}`);
+      }
+    } catch (error) {
+      if (!failed) first = error;
+      failed = true;
     }
+    if (failed) throw first;
   }
 
   private add(geometry: SkinnedMesh['geometry'], material: Material, name: string, rig: Rig): void {
@@ -256,8 +292,8 @@ export class CharacterInstance {
     mesh.name = name;
     mesh.frustumCulled = this.options.culled === true;
     mesh.bind(rig.skeleton, rig.bindMatrix);
-    this.root.add(mesh);
     this.drawn.push(mesh);
+    this.root.add(mesh);
   }
 
   private teardown(): void {

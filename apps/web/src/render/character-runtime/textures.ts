@@ -15,6 +15,7 @@ import {
 import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { CharacterRuntimeError } from './errors';
 import type { TextureInfo, TextureLedger } from './ledger';
+import { runAll } from './total';
 
 const LABELS = new Map<number, string>([
   [RGBA_ASTC_4x4_Format, 'ASTC_4x4'],
@@ -88,14 +89,17 @@ export class TexturePool {
   }
 
   drop(key: string): void {
-    this.decoded.get(key)?.dispose();
+    const texture = this.decoded.get(key);
     this.decoded.delete(key);
     this.pending.delete(key);
+    texture?.dispose();
   }
 
+  // Every texture is disposed even when a dispose listener throws; the first error is rethrown.
   dispose(): void {
-    for (const key of [...this.decoded.keys()]) this.drop(key);
+    const keys = [...this.decoded.keys()];
     this.pending.clear();
+    runAll(keys.map((key) => () => this.drop(key)));
   }
 }
 
@@ -129,10 +133,18 @@ export class TextureLease {
   // Lets go of what commit took, or cleans up after a pack that failed before it.
   release(): void {
     const held = this.held;
+    const requested = [...this.requested];
     this.held = [];
-    for (const key of held) if (this.pool.ledger.release(key)) this.pool.drop(key);
-    for (const key of this.requested)
-      if (!held.includes(key) && !this.pool.ledger.holds(key)) this.pool.drop(key);
     this.requested.clear();
+    runAll([
+      ...held.map((key) => () => {
+        if (this.pool.ledger.release(key)) this.pool.drop(key);
+      }),
+      ...requested
+        .filter((key) => !held.includes(key))
+        .map((key) => () => {
+          if (!this.pool.ledger.holds(key)) this.pool.drop(key);
+        }),
+    ]);
   }
 }

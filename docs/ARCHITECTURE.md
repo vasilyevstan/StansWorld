@@ -57,6 +57,15 @@ tier verdict (`tier.ts`) stops the scene with an alert when the total is over th
 are not frustum-culled by default, because Three.js takes their bounds from the first pose drawn.
 The test hooks (`hooks.ts`, `window.__stansworld.characters`) exist in development builds only.
 
+Lifecycle guarantees: a spawn owns its pack holder until the instance exists, then the instance
+does, and the holder goes back exactly once. `dispose()` (runtime, instance, asset, texture lease
+and pool) is idempotent from its first instruction, so a listener that disposes again gets the same
+promise, and total: every step and item runs, and the first error is rethrown as the same object.
+A throwing or re-entering `childadded`/`childremoved` or texture `dispose` listener cannot leave a
+holder, texture hold, ghost mesh or invisible band behind (`setBand` always finishes, then rethrows).
+Two hand-offs are left unguarded on purpose: `hooks.ts` `disposeAll` and the error of the teardown
+after a failed build in the instance constructor.
+
 ## Server modules (`apps/server/src`)
 
 | Module               | Role                                                                                                                                                                                                                                                      |
