@@ -116,7 +116,14 @@ export function createHooks(runtime: CharacterRuntime, probe: RegionProbe): Char
     async bindSphereOf(id) {
       const s = get(id).cullingSphere();
       const [x, y, z] = toScene(s.center.x, s.center.y, s.center.z).toArray();
-      return { x, y, z, radius: s.radius, inFrustum: probe.sphereInFrustum(x, y, z, s.radius) };
+      // The hook reports world axes (what `project` takes); the camera's frustum is in scene axes.
+      return {
+        x,
+        y,
+        z,
+        radius: s.radius,
+        inFrustum: probe.sphereInFrustum(s.center.x, s.center.y, s.center.z, s.radius),
+      };
     },
   };
 }

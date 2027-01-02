@@ -218,6 +218,34 @@ describe('CharacterRuntime.dispose', () => {
     expect(mocks.log.lastIndexOf('instance')).toBeLessThan(mocks.log.indexOf('pool'));
   });
 
+  it('disposing at any microtask after the load finishes leaves nothing, whichever side of the spawn it lands on', async () => {
+    const outcomes = new Set<string>();
+    for (let ticks = 0; ticks < 14; ticks++) {
+      mocks.log.length = 0;
+      mocks.loads.length = 0;
+      const { parent, runtime } = make();
+      const spawned = code(runtime.spawn('a', {} as never));
+      await tick();
+      mocks.loads[0].finish(pack('a'));
+      for (let i = 0; i < ticks; i++) await Promise.resolve();
+      const done = runtime.dispose();
+      outcomes.add(await spawned);
+      await done;
+      const at = `after ${ticks} microtasks`;
+      expect(closedState(runtime, parent), at).toEqual(EMPTY);
+      expect(
+        mocks.log.filter((e) => e === 'asset a'),
+        at,
+      ).toHaveLength(1);
+      expect(mocks.log.slice(-2), at).toEqual(['pool', 'loader']);
+      expect(mocks.log.filter((e) => e === 'instance').length, at).toBeLessThanOrEqual(1);
+    }
+    expect([...outcomes].sort(), 'both sides of the race were visited').toEqual([
+      'disposed',
+      'resolved',
+    ]);
+  });
+
   it('does nothing in update() once closed', async () => {
     const { runtime } = make();
     await runtime.dispose();

@@ -893,15 +893,18 @@ async function slideDiff(
   expect(lift, 'the slide clip lifts the root').toBeGreaterThan(4);
   // Close to the camera, so five metres of height are more than the screen: the bind sphere is
   // below it while the posed mesh is in view. How far the camera stands behind the player depends
-  // on what is behind him (it is pulled in by an obstacle), so the distance is picked from what
-  // the camera sees: the first one that puts the sphere below the screen and the posed mesh on it.
+  // on what is behind him (it is pulled in by an obstacle), so the place is picked from where the
+  // camera stands: the first distance ahead of it that puts the sphere below the screen and the
+  // posed mesh on it.
   const size = page.viewportSize() as { width: number; height: number };
   const height = size.height;
   let chosen: { id: number; at: { x: number; y: number; z: number } } | undefined;
   let posed: { x: number; y: number; front: boolean } | undefined;
   const tried: string[] = [];
-  for (const dz of [-2.5, -2, -1.5, -1, -3]) {
-    const view = await placeInView(page, 0.8, dz);
+  const camera = (await nextFrames(page)).camera;
+  const own = await ownPose(page);
+  for (const ahead of [2.5, 2, 1.5, 3, 3.5, 1, 4]) {
+    const view = await placeInView(page, 0.8, camera.z + ahead - own.z);
     const at = { x: view.x, y: view.y - lift + 0.6, z: view.z };
     const id = await call(page, 'spawnCharacter', { pack: PACK_A, band: 'lod0', at, culled });
     await call(page, 'seekCharacter', id, 'slide', 0);
@@ -919,7 +922,7 @@ async function slideDiff(
       candidate.y > 100 &&
       candidate.y < height - 100;
     tried.push(
-      `dz ${dz}: sphere outside frustum ${outside} (inFrustum ${sphere.inFrustum}), below screen ${belowScreen}, posed point ${
+      `${ahead} m ahead of the camera: sphere outside frustum ${outside} (inFrustum ${sphere.inFrustum}), below screen ${belowScreen}, posed point ${
         candidate ? `${candidate.x.toFixed(0)},${candidate.y.toFixed(0)}` : 'absent'
       } in view ${inView}`,
     );
@@ -959,6 +962,23 @@ test('T7 a posed skinned mesh stays drawn when its bind-pose sphere is outside t
     const run = await slideDiff(page, oracle, false);
     expect(run.offscreen, 'precondition: the bind-pose sphere is below the view').toBe(true);
     expect(run.diff, 'pixels the posed mesh adds').toBeGreaterThan(PIXEL_FLOOR);
+  });
+});
+
+test('T7 the frustum reading agrees with the camera: a character placed in view is inside it', async ({
+  browser,
+}) => {
+  await withPlayer(browser, 'Tessv', async ({ page }) => {
+    const id = await call(page, 'spawnCharacter', {
+      pack: PACK_A,
+      band: 'lod0',
+      at: await placeInView(page),
+    });
+    await nextFrames(page, 3);
+    const sphere = await bindSphere(page, id);
+    const centre = await project(page, sphere.x, sphere.y, sphere.z);
+    expect(centre?.front, 'precondition: the sphere centre is in front of the camera').toBe(true);
+    expect(sphere.inFrustum, `sphere at ${JSON.stringify(sphere)} is in view`).toBe(true);
   });
 });
 
