@@ -142,6 +142,7 @@ export const TARGETS: Record<string, Target> = {
     quantiseTexcoord: 14,
     verifiesPoseFixture: true,
     verifiesPoseOracle: true,
+    verifiesBand: true,
     checksClipFidelity: true,
     checks: {
       parts: {

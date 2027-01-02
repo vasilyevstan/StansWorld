@@ -159,7 +159,7 @@ describe('judgeRim', () => {
 });
 
 describe('hardwareClearanceDeg', () => {
-  const copyStart = 201 - 53;
+  const copyStart = spec.copies[0].centreDeg - 52;
   it('is the angle between the copy and the nearest hardware within the strip height', () => {
     const near = hardwareClearanceDeg(packWith({ hardware: [{ fromDeg: 120, toDeg: 130 }] }), spec, 0);
     expect(near).toBeGreaterThan(copyStart - 130 - 2);
@@ -168,7 +168,7 @@ describe('hardwareClearanceDeg', () => {
   });
 
   it('counts the hardware on either end, and wraps round the face', () => {
-    const behind = hardwareClearanceDeg(packWith({ hardware: [{ fromDeg: 280, toDeg: 290 }] }), spec, 0);
+    const behind = hardwareClearanceDeg(packWith({ hardware: [{ fromDeg: 300, toDeg: 310 }] }), spec, 0);
     expect(behind).toBeGreaterThan(20);
     expect(behind).toBeLessThan(35);
     const inside = hardwareClearanceDeg(packWith({ hardware: [{ fromDeg: 190, toDeg: 200 }] }), spec, 0);
@@ -248,7 +248,7 @@ describe('headSkinMatrix', () => {
 
 describe('copyFacingDeg', () => {
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-  const centre = 201 * RAD;
+  const centre = spec.copies[0].centreDeg * RAD;
   const normal: [number, number, number] = [Math.sin(centre), 0, Math.cos(centre)];
 
   it('is the angle between the copy normal and the direction to the camera', () => {
@@ -277,7 +277,7 @@ describe('judgeFacing', () => {
 describe('visibleFraction', () => {
   // A copy seen from a camera behind the sleeper; a plate between them hides it.
   const plate = (y0: number, y1: number, across: number): DecodedMesh => {
-    const centre = 201 * RAD;
+    const centre = spec.copies[0].centreDeg * RAD;
     const out = [Math.sin(centre), 0, Math.cos(centre)];
     const side = [Math.cos(centre), 0, -Math.sin(centre)];
     const at = (u: number, y: number): number[] => [
@@ -290,14 +290,14 @@ describe('visibleFraction', () => {
     const c = at(across, y1);
     const d = at(-across, y1);
     // Faces the camera direction (outward).
-    return mesh('plate_lod0', 1, [...a, ...b, ...c, ...d], 'OPAQUE', [0, 2, 1, 0, 3, 2]);
+    return mesh('plate_lod0', 0, [...a, ...b, ...c, ...d], 'OPAQUE', [0, 1, 2, 0, 2, 3]);
   };
 
   it('is about 1 with nothing in front, and falls when an opaque plate covers the copy', () => {
     const free = visibleFraction(packWith(), spec, 0, 'sleep', 0);
     expect(free).toBeGreaterThan(0.95);
     const covered = packWith();
-    covered.meshes.push(plate(0.7, 0.9, 0.3));
+    covered.meshes.push(plate(0.7, 0.95, 0.3));
     expect(visibleFraction(covered, spec, 0, 'sleep', 0)).toBeLessThan(0.1);
     const half = packWith();
     half.meshes.push(plate(0.7, 0.797, 0.3));

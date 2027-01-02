@@ -81,8 +81,9 @@ describe('measureBand', () => {
     expect(m.lengthPx).toBeGreaterThan(38);
     expect(m.lengthPx).toBeLessThan(41);
     expect(m.pitchPx).toBeCloseTo(m.lengthPx / 8, 6);
-    const solid = measureBand(draw({ letterPx: 7, pitchPx: 1 }));
-    expect(solid.lengthPx).toBeGreaterThan(6);
+    const merged = measureBand(draw({ letterPx: 7, pitchPx: 2 }));
+    expect(merged.lengthPx).toBeGreaterThan(14);
+    expect(merged.lengthPx).toBeLessThan(16);
   });
 
   it('finds the direction of the text', () => {
@@ -139,7 +140,7 @@ describe('legibleCone', () => {
       return {
         azimuthDeg: az,
         measure: measure({
-          heightPx: ok ? 7.7 - Math.abs(az - best) * 0.01 : 2,
+          heightPx: ok ? 7.7 - Math.min(Math.abs(az - best), 360 - Math.abs(az - best)) * 0.01 : 2,
           pitchPx: ok ? 5 : 1,
         }),
       };

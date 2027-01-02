@@ -57,8 +57,10 @@ export const SLEEP_BAND_SPECS: Readonly<Record<number, BandSpec>> = {
     cellWidthM: 0.037,
     gapM: 0.007,
     strokeM: 0.01,
-    padM: 0.004,
-    copies: [{ centreDeg: 201 }],
+    padM: 0.002,
+    // The back arc of the lying head, between the backpack antenna (about 158 degrees) and the
+    // nearest lamp (about 274 degrees), 5 degrees clear of each; see docs/CHARACTERS.md.
+    copies: [{ centreDeg: 216 }],
     backing: '#2f6fbd',
     ink: '#c9d2d9',
   },
