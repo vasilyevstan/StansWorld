@@ -30,6 +30,8 @@ export interface Target {
   quantiseTexcoord?: number;
   /** `assets:verify` also re-derives the E1 pose fixture with Blender. */
   verifiesPoseFixture?: boolean;
+  /** The build compares the optimised clips with the exported intermediate (gate 5). */
+  checksClipFidelity?: boolean;
   checks: Omit<PackChecks, 'rig'>;
 }
 
@@ -96,6 +98,7 @@ export const TARGETS: Record<string, Target> = {
     rigLods: { lod1: humanoidRig.lods.lod1, lod2: humanoidRig.lods.lod2 },
     quantiseTexcoord: 14,
     verifiesPoseFixture: true,
+    checksClipFidelity: true,
     checks: {
       parts: {
         required: COSMONAUT_REQUIRED,

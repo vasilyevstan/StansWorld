@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildTarget, rigBaseline, verifyTarget } from './build';
 import { checkRuntimeAssets } from './check';
 import { parseRigContract } from './gates/rigContract';
+import { checkPipelineFidelity } from './gates/poseFidelity';
 import { encodeKtx2 } from './ktx';
 import { createIO } from './loader';
 import type { RgbaImage } from './maps';
@@ -79,6 +80,12 @@ vi.mock('./verify', async (importOriginal) => {
 
 // The fixture re-derivation runs Blender on its own script; only the wiring is tested here.
 vi.mock('./poseFixtureVerify', () => ({ verifyPoseFixture: vi.fn(async () => []) }));
+
+// Gate 5 is the real function, wrapped so that a test can see its arguments and make it report.
+vi.mock('./gates/poseFidelity', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./gates/poseFidelity')>();
+  return { ...actual, checkPipelineFidelity: vi.fn(actual.checkPipelineFidelity) };
+});
 
 // Blender is not available in CI either: this script copies a prepared stage into `--out`, or
 // fails like Blender does, and can hand a different stage to every run after the first.
@@ -153,6 +160,7 @@ beforeEach(async () => {
   vi.mocked(encodeKtx2).mockClear();
   vi.mocked(undetectedMutations).mockClear();
   vi.mocked(verifyPoseFixture).mockClear();
+  vi.mocked(checkPipelineFidelity).mockClear();
 });
 
 afterEach(async () => {
@@ -171,6 +179,40 @@ async function linkTemplateFile(name: string): Promise<void> {
 }
 
 describe('buildTarget', () => {
+  it('compares the optimised clips with the exported intermediate after the optimiser (gate 5)', async () => {
+    vi.mocked(checkPipelineFidelity).mockReturnValueOnce(['gate 5: a clip moved in the pipeline']);
+    const result = await buildTarget(
+      { ...target, checksClipFidelity: true },
+      environment(),
+      options,
+    );
+
+    expect(result.findings).toEqual(['gate 5: a clip moved in the pipeline']);
+    expect(result.promoted).toBe(false);
+    expect(checkPipelineFidelity).toHaveBeenCalledTimes(1);
+    const [intermediate, optimised] = vi.mocked(checkPipelineFidelity).mock.calls[0];
+    // The exported GLB is uncompressed; the optimised pack carries the meshopt extension.
+    expect(
+      intermediate
+        .getRoot()
+        .listExtensionsUsed()
+        .map((e) => e.extensionName),
+    ).not.toContain('EXT_meshopt_compression');
+    expect(
+      optimised
+        .getRoot()
+        .listExtensionsUsed()
+        .map((e) => e.extensionName),
+    ).toContain('KHR_texture_basisu');
+  });
+
+  it('does not run gate 5 for a target that declares no clips to keep', async () => {
+    const result = await buildTarget(target, environment(), options);
+
+    expect(result.findings).toEqual([]);
+    expect(checkPipelineFidelity).not.toHaveBeenCalled();
+  });
+
   it('promotes a build that passed every gate, and clears its run folder', async () => {
     const result = await buildTarget(target, environment(), options);
 

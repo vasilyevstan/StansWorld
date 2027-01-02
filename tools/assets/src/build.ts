@@ -11,6 +11,7 @@ import { encodeKtx2 } from './ktx';
 import { createIO } from './loader';
 import type { Manifest } from './manifest';
 import { optimise } from './optimise';
+import { checkPipelineFidelity } from './gates/poseFidelity';
 import { repoRoot, runtimeAssetsDir } from './paths';
 import { verifyPoseFixture } from './poseFixtureVerify';
 import { assembleTree, promoteTree } from './release';
@@ -77,6 +78,13 @@ export async function buildTarget(
   });
   if (optimised.findings.length > 0) return failed(optimised.findings);
 
+  if (target.checksClipFidelity) {
+    const io = await createIO();
+    const intermediate = await io.readBinary(await readInside(stageDir, `${target.stem}.glb`));
+    const written = await io.read(path.join(out, optimised.gltf));
+    const drift = checkPipelineFidelity(intermediate, written);
+    if (drift.length > 0) return failed(drift);
+  }
   const pack = await checkRuntimePack(optimised.gltf, diskReader(out));
   if (pack.findings.length > 0) return failed(pack.findings);
 
