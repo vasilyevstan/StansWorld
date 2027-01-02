@@ -126,6 +126,19 @@ def head_surface_y(x, z):
     return HEAD_C[1] - HEAD_R[1] * f * math.sqrt(max(inside, 0.0))
 
 
+def front_skin_probe(shape):
+    """Ray cast of the front (-Y) skin of a shape as built: (x, z) -> y, or None where no face is hit."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    tris = [(f[0], f[i], f[i + 1]) for f in shape.faces for i in range(1, len(f) - 1)]
+    tree = BVHTree.FromPolygons([tuple(p) for p in shape.points()], tris)
+
+    def probe(x, z):
+        hit = tree.ray_cast(Vector((x, -0.6, z)), Vector((0, 1, 0)))
+        return None if hit[0] is None else hit[0].y
+    return probe
+
+
 TORSO = [  # z, half width, half depth of the bare torso; the top closes into the neck
     (0.335, 0.0, 0.0), (0.345, 0.075, 0.056), (0.385, 0.130, 0.056), (0.40, 0.138, 0.058), (0.425, 0.145, 0.060),
     (0.445, 0.142, 0.076), (0.47, 0.138, 0.092), (0.50, 0.135, 0.100), (0.60, 0.145, 0.108), (0.68, 0.152, 0.106), (0.722, 0.125, 0.090),
@@ -156,6 +169,7 @@ class Parts:
         self.det = {}
         self.sink = Shape('sink')  # primitives a band does not keep land here and are dropped
         self.marks = {}
+        self.lid_patches = []  # lod1: one record per closed-eye patch half (weights, bind clearances, closed positions)
 
     def d(self, name, keep_level=None):
         """Target for a detail. At lodH and lod0 it is its own node; below that it is baked into the
@@ -282,10 +296,17 @@ def build_body(b):
 
     # eyes: sunk into the head so about 37 percent of the eyeball shows
     eyes, lids = out.d('eyes'), out.d('eyelids')
+    skin_y = front_skin_probe(out.main) if b.level == 1 else None
     rX, rY, rZ = 0.024, 0.024, EYE_RZ
     for s in (1, -1):
         x, z = EYE_X * s, 0.975
         cy = head_surface_y(x, z) + 0.30 * rY
+        if skin_y is not None:
+            head = out.marks['head']
+            out.lid_patches.extend(lids_mod.lod1_patches(
+                out.main, (x, cy, z), 'l' if s > 0 else 'r',
+                lambda dx, h, x=x, cy=cy, z=z, s=s: (lambda y: None if y is None else (y - cy) * 1000.0)(skin_y(x + s * dx / 1000.0, z + h / 1000.0)),
+                head, (out.main.islands[head]['w'], out.main.islands[head]['h'])))
         ey = cy - rY
         ellipsoid(eyes, (x, cy, z), (rX, rY, rZ), S(20), R(12), 'eye_white', 'rigid_head')
         ellipsoid(eyes, (x, ey + 0.002, z), (0.0165, 0.005, 0.0165), S(20), R(10), 'iris', 'rigid_head')
@@ -1075,6 +1096,11 @@ def skin_shape(shape, band):
     remap = rigspec.remap_for(band)
     for tag in sorted(set(tags)):
         idx = np.nonzero(tags == tag)[0]
+        if '@' in tag:  # a lid patch vertex that follows its lid joint only partly; the rest stays on the head
+            base, share = tag.split('@')
+            for i in idx:
+                weights[i] = {rules[base][0][0]: float(share), 'j05_head': 1.0 - float(share)}
+            continue
         allowed, prefer = rules[tag]
         if len(allowed) == 1:
             for i in idx:
