@@ -472,6 +472,8 @@ describe('worldTime: indexing', () => {
     for (const e of [8.6e15, -8.6e15]) expect(worldTime(e + 1, e).seconds).toBe(0.06);
     expect(Math.abs(worldTime(0.1, 0).seconds - 0.006)).toBeLessThan(1e-12);
     expect(Math.abs(worldTime(0.5, 0).seconds - 0.03)).toBeLessThan(1e-12);
+    expect(Math.abs(worldTime(0.1, 0).secondOfDay - 0.006)).toBeLessThan(1e-12);
+    expect(Math.abs(worldTime(0.5, 0).secondOfDay - 0.03)).toBeLessThan(1e-12);
     for (const e of [1e12, 1e15, -1e15]) {
       expect(worldTime(e + 1234.5, e).secondOfDay).toBeCloseTo(74.07, 9);
     }
@@ -688,6 +690,57 @@ describe('the sun: declination, hour angle, elevation, azimuth', () => {
       180.00000657339018,
       9,
     );
+  });
+
+  // Exact reference time in days within the year, by BigInt arithmetic on the inputs scaled by
+  // 2^100 (exact for a finite double). Not the implementation's float formula.
+  function exactTDays(dayOfYear: number, secondOfDay: number): number {
+    const scale = 2n ** 100n;
+    const exact = (x: number) => (x === 0 ? 0n : BigInt(x * 2 ** 100));
+    const total = exact(dayOfYear) * 86_400n + exact(secondOfDay);
+    const modulus = 480n * 86_400n * scale;
+    const reduced = ((total % modulus) + modulus) % modulus;
+    return Number(reduced) / Number(86_400n * scale);
+  }
+
+  it('reduces a fractional day index exactly, with or without carried days (BigInt oracle)', () => {
+    const cases: [number, number][] = [
+      [-(2 ** 52) + 0.5, -0.1],
+      [2 ** 52 - 0.5, 86_400.1],
+    ];
+    const days = [
+      0.5,
+      123.25,
+      1e9 + 0.5,
+      1e12 + 0.123456,
+      4e15 + 0.5,
+      -(2 ** 52) + 0.5,
+      -4e15 - 0.5,
+    ];
+    const seconds = [0.3, 86_400.7, -0.1, 1e9 + 0.5, -1e12 - 0.5, 7.776e15 + 0.5];
+    for (const d of days) for (const s of seconds) cases.push([d, s]);
+    for (const [d, s] of cases) {
+      const reference = declinationDeg(exactTDays(d, s));
+      const sun = sunAt({ dayOfYear: d, secondOfDay: s });
+      expect(Math.abs(sun.declinationDeg - reference), `d=${d} s=${s}`).toBeLessThan(1e-9);
+      // Only the seconds set the hour angle; the fraction of dayOfYear moves the declination.
+      const second = ((s % 86_400) + 86_400) % 86_400;
+      const hourAngle = (second / 3600 - 12) * 15 * rad;
+      const delta = reference * rad;
+      const phi = LATITUDE_DEG * rad;
+      const elevation =
+        Math.asin(
+          Math.sin(phi) * Math.sin(delta) + Math.cos(phi) * Math.cos(delta) * Math.cos(hourAngle),
+        ) / rad;
+      expect(Math.abs(sun.elevationDeg - elevation), `el d=${d} s=${s}`).toBeLessThan(1e-9);
+    }
+  });
+
+  it('folds an azimuth that rounds to 360 back to 0 (a tiny negative second)', () => {
+    const { azimuthDeg } = sunAt({ dayOfYear: 0, secondOfDay: -1e-13 });
+    expect(azimuthDeg).toBeGreaterThanOrEqual(0);
+    expect(azimuthDeg).toBeLessThan(360);
+    expect(azimuthDeg).toBe(0);
   });
 
   it('carries whole days out of any second count in the domain, exactly', () => {
