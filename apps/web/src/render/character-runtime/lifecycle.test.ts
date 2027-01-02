@@ -592,6 +592,24 @@ describe('user code that throws in a lifecycle step (E9)', () => {
       nothingLeft(runtime, parent, asset);
     });
 
+    it('a childadded listener disposes while a merged band attaches: the loop-top guard stops the acquisition', async () => {
+      const { runtime } = make();
+      const { asset } = makeAsset('a');
+      const a = await load(runtime, 'a', asset, true);
+      const b = await runtime.spawn('a', { band: 'lod0', merge: true });
+      const before = asset.mergedGeometries;
+      let fired = 0;
+      a.root.addEventListener('childadded', () => {
+        if (fired++ === 0) void a.dispose();
+      });
+      a.setBand('lod1');
+      await tick();
+      expect(fired, 'the listener ran once').toBe(1);
+      expect(asset.mergedGeometries, 'no merged geometry acquired for the disposed A').toBe(before);
+      await b.dispose();
+      expect(asset.mergedGeometries).toBe(0);
+    });
+
     it('R7d: a childadded listener disposes while the new band attaches: no further mesh is added', async () => {
       const { parent, runtime } = make();
       const { asset } = makeAsset('a');
