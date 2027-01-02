@@ -843,19 +843,39 @@ async function slideDiff(
     oracle.jointPositions('lod0', 'slide', oracle.keyTimes('slide')[1]).j00_root[1] -
     oracle.jointPositions('lod0', 'slide', 0).j00_root[1];
   expect(lift, 'the slide clip lifts the root').toBeGreaterThan(4);
-  // Close to the camera (which stands five metres behind the player), so five metres of height
-  // are more than the screen: the bind sphere is below it while the posed mesh is in view.
-  const view = await placeInView(page, 0.8, -2.5);
-  const at = { x: view.x, y: view.y - lift + 0.6, z: view.z };
-  const id = await call(page, 'spawnCharacter', { pack: PACK_A, band: 'lod0', at, culled });
-  await call(page, 'seekCharacter', id, 'slide', 0);
-  await nextFrames(page, 3);
-  const sphere = await bindSphere(page, id);
-  const top = await project(page, sphere.x, sphere.y + sphere.radius, sphere.z);
-  const height = (page.viewportSize() as { height: number }).height;
-  const offscreen = !top || !top.front || top.y > height + 5;
-  const posed = await project(page, at.x, at.y + lift + 0.6, at.z);
+  // Close to the camera, so five metres of height are more than the screen: the bind sphere is
+  // below it while the posed mesh is in view. How far the camera stands behind the player depends
+  // on what is behind him (it is pulled in by an obstacle), so the distance is picked from what
+  // the camera sees: the first one that puts the sphere below the screen and the posed mesh on it.
   const size = page.viewportSize() as { width: number; height: number };
+  const height = size.height;
+  let chosen: { id: number; at: { x: number; y: number; z: number } } | undefined;
+  let offscreen = false;
+  let posed: { x: number; y: number; front: boolean } | undefined;
+  for (const dz of [-2.5, -2, -1.5, -1, -3]) {
+    const view = await placeInView(page, 0.8, dz);
+    const at = { x: view.x, y: view.y - lift + 0.6, z: view.z };
+    const id = await call(page, 'spawnCharacter', { pack: PACK_A, band: 'lod0', at, culled });
+    await call(page, 'seekCharacter', id, 'slide', 0);
+    await nextFrames(page, 3);
+    const sphere = await bindSphere(page, id);
+    const top = await project(page, sphere.x, sphere.y + sphere.radius, sphere.z);
+    offscreen = !top || !top.front || top.y > height + 5;
+    posed = (await project(page, at.x, at.y + lift + 0.6, at.z)) ?? undefined;
+    chosen = { id, at };
+    const inView =
+      posed !== undefined &&
+      posed.front &&
+      posed.x > 100 &&
+      posed.x < size.width - 100 &&
+      posed.y > 100 &&
+      posed.y < height - 100;
+    if (offscreen && inView) break;
+    await call(page, 'disposeCharacter', id);
+    chosen = undefined;
+  }
+  if (!chosen) return { diff: 0, offscreen };
+  const { id } = chosen;
   const x = Math.max(0, Math.round((posed?.x ?? 0) - 100));
   const y = Math.max(0, Math.round((posed?.y ?? 0) - 100));
   await call(
