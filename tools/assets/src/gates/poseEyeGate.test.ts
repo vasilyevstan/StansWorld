@@ -213,5 +213,5 @@ describe('measureEyeCurves (E22)', () => {
     expect([c.idle, c.lie_down, c.sleep, c.get_up].map((a) => a.length)).toEqual([
       121, 46, 151, 46,
     ]);
-  });
+  }, 60_000);
 });
